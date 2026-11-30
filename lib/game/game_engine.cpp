@@ -186,6 +186,9 @@ void GameEngine::onHit(uint8_t laneIndex, uint8_t zone, uint32_t hitMs, uint32_t
   if (state_ != GameState::Running || laneIndex >= kLaneCount || zone >= kZoneCount) return;
   Lane& lane = lanes_[laneIndex];
   if (!lane.inUse) return;
+  // A zone this mannequin doesn't use (no piezo wired, or switched off by the admin)
+  // can only report noise: it neither scores nor counts as a wrong shot.
+  if ((lane.zoneMask & zoneBit(zone)) == 0) return;
 
   if (lane.phase == LanePhase::Active && zone == lane.target) {
     if (mode_ == GameMode::Ipsc && lane.taps == 0) {
@@ -424,7 +427,12 @@ void GameEngine::finish(EndReason reason, uint32_t nowMs) {
 
 void GameEngine::allLanesLeds(const LedSteady& steady, LedColor flash, uint16_t flashMs) {
   for (uint8_t l = 0; l < kLaneCount; ++l) {
-    if (lanes_[l].inUse) listener_.setLaneLeds(l, kAllZonesMask, steady, flash, flashMs);
+    const Lane& lane = lanes_[l];
+    if (!lane.inUse) continue;
+    // Only the zones in play blink; the unused ones stay dark so players aren't misled.
+    listener_.setLaneLeds(l, lane.zoneMask, steady, flash, flashMs);
+    const uint8_t unused = kAllZonesMask & static_cast<uint8_t>(~lane.zoneMask);
+    if (unused != 0) listener_.setLaneLeds(l, unused, kOff, LedColor::Off, 0);
   }
 }
 

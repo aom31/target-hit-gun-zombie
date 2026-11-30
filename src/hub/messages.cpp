@@ -45,6 +45,12 @@ void gameSettings(JsonObject g, const GameSettings& s) {
   }
 }
 
+// Zones each mannequin plays (bit z = zone z), so every screen can grey out the rest.
+void laneZones(JsonDocument& doc, const HubSettings& s) {
+  JsonArray a = doc["lane_zones"].to<JsonArray>();
+  for (const NodeTuning& n : s.nodes) a.add(n.zonesEnabled);
+}
+
 template <typename T>
 void array5(JsonObject o, const char* key, const T& values) {
   JsonArray a = o[key].to<JsonArray>();
@@ -65,6 +71,7 @@ String hello(const HubSettings& s, bool admin) {
   if (s.cloud.enabled) doc["public_url"] = cloud::kPublicUrl;
   gameSettings(doc["game"].to<JsonObject>(), s.game);
   pricingToJson(doc["pricing"].to<JsonObject>(), s.pricing);
+  laneZones(doc, s);
   return serialize(doc);
 }
 
@@ -73,6 +80,7 @@ String publicConfig(const HubSettings& s) {
   doc["t"] = "config";
   gameSettings(doc["game"].to<JsonObject>(), s.game);
   pricingToJson(doc["pricing"].to<JsonObject>(), s.pricing);
+  laneZones(doc, s);
   return serialize(doc);
 }
 

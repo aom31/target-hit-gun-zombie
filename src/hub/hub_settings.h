@@ -69,6 +69,8 @@ struct HubSettings {
   bool applyPricing(JsonObjectConst in, String& error);
   bool applyHardware(JsonObjectConst in, String& error);
   bool applyNodeTuning(uint8_t lane, JsonObjectConst in, String& error);
+  // Which zones (piezos) this mannequin plays: at least one, any combination.
+  bool applyNodeZones(uint8_t lane, JsonObjectConst in, String& error);
   bool applyWifi(JsonObjectConst in, String& error);
   bool applyPin(const String& pin, String& error);
   // Empty password/secret keeps the stored one, so the admin form never has to show it.

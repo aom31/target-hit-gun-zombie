@@ -6,6 +6,8 @@
 //
 //   l  cycle each zone through red / green / blue (checks wiring and colour order)
 //   o  cycle colour order RGB -> GRB -> BRG -> ...     p  toggle 800/400 kHz pixel timing
+//   g  data-line probe: GPIO25 toggles HIGH/LOW every 3 s so a multimeter can follow
+//      the signal through the level shifter (any key ends it)
 //   c  recalibrate the baseline (keep the mannequin still)
 //   t  toggle tuning mode (trigger just above the noise floor)
 //   s  print baseline / noise / trigger per channel
@@ -60,6 +62,27 @@ void ledCycle() {
   }
 }
 
+// Slow square wave on the pixel data pin, for tracing the data path with a multimeter.
+void dataLineProbe() {
+  Serial.printf("# data-line probe on GPIO%u: HIGH/LOW every 3 s, press any key to stop\n", pins::kPixelData);
+  rmtDeinit(pins::kPixelData);
+  pinMode(pins::kPixelData, OUTPUT);
+  bool high = false;
+  while (Serial.available() == 0) {
+    high = !high;
+    digitalWrite(pins::kPixelData, high ? HIGH : LOW);
+    Serial.printf("#   %s  (expect: GPIO25 %s, 74AHCT125 pin 2 %s, pin 3 %s)\n", high ? "HIGH" : "LOW ",
+                  high ? "~3.3V" : "0V", high ? "~3.3V" : "0V", high ? "~5V" : "0V");
+    const uint32_t until = millis() + 3000;
+    while (millis() < until && Serial.available() == 0) delay(10);
+  }
+  while (Serial.available() > 0) Serial.read();
+  digitalWrite(pins::kPixelData, LOW);
+  leds.begin(pins::kPixelData, pins::kPixelsPerZone, protocol);
+  leds.configure(255, colorOrder, protocol);
+  Serial.println("# probe stopped, LED driver back on");
+}
+
 void printStats() {
   const io::SensorStats s = sensor.stats();
   Serial.printf("# calibrated=%d tuning=%d detections=%lu\n", s.calibrated, s.tuning,
@@ -83,6 +106,7 @@ void handleKey(char key) {
       leds.configure(255, colorOrder, protocol);
       ledCycle();
       break;
+    case 'g': dataLineProbe(); break;
     case 'c':
       Serial.println("# recalibrating, keep still");
       sensor.requestCalibration();
@@ -126,7 +150,7 @@ void setup() {
   player.setVolume(volume);
   delay(800);
   printStats();
-  Serial.println("# keys: l=LED test o=colour order p=pixel speed c=calibrate t=tuning s=stats m=sound +/-=volume 1..9=threshold x100");
+  Serial.println("# keys: l=LED test o=colour order p=pixel speed g=data-line probe c=calibrate t=tuning s=stats m=sound +/-=volume 1..9=threshold x100");
   ledCycle();
 }
 

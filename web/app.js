@@ -482,6 +482,8 @@
   const offlineIds = () => [1, 2].filter((id) => !onlineIds().includes(id));
   // A mannequin sits out a game when the hub left it out at start (solo with one offline).
   const laneUsed = (lane) => S.game?.lanes?.[lane]?.in_use !== false;
+  // Zones a mannequin plays (bit z = zone z), set per mannequin on the admin page.
+  const laneZones = (lane) => S.settings?.nodes?.[lane]?.zones_enabled ?? S.hello?.lane_zones?.[lane] ?? (1 << ZONES.length) - 1;
   const gameNodesOnline = () => [0, 1].every((l) => !laneUsed(l) || onlineIds().includes(l + 1));
   const anySim = () => S.nodes.some((n) => n.sim);
   // Tap-to-shoot on a lane: demo, admin with the toggle, or anyone while that mannequin is simulated.
@@ -630,6 +632,7 @@
         if (S.hello) {
           S.hello.game = m.game;
           S.hello.pricing = m.pricing;
+          if (m.lane_zones) S.hello.lane_zones = m.lane_zones;
         }
         if (route() === 'setup') render();
         break;
@@ -1735,8 +1738,7 @@
         el.classList.toggle('lit', lit && !flashing);
         el.classList.toggle('hit', flashing === 'hit');
         el.classList.toggle('wrong', flashing === 'wrong');
-        const enabled = S.settings?.nodes?.[lane]?.zones_enabled;
-        el.classList.toggle('disabled', enabled != null && !(enabled & (1 << zone)));
+        el.classList.toggle('disabled', !(laneZones(lane) & (1 << zone)));
       });
       for (let lane = 0; lane < LANES; lane++) {
         const ret = $(`#ret-${lane}`);
@@ -2963,6 +2965,26 @@
             <div class="stack" id="nodes-detail"></div>
           </details>
 
+          <details class="card" id="zones-card">
+            <summary>จุดที่ให้ยิงของแต่ละหุ่น</summary>
+            <div class="stack">
+              <p class="muted small">เลือกจุดที่ต่อ piezo ไว้และต้องการให้ยิง หุ่นแต่ละตัวตั้งได้ไม่เหมือนกัน อย่างน้อย 1 จุด เกมจะสุ่มไฟเฉพาะจุดที่เลือก จุดที่ไม่ได้เลือกจะไม่นับคะแนนและไม่หักคะแนน</p>
+              ${Array.from({ length: LANES }, (_, l) => l + 1)
+                .map(
+                  (id) => `<div data-zone-node="${id}">
+                    <div class="row"><b>หุ่น ${id}</b><span class="muted small" id="zone-sum-${id}"></span></div>
+                    <div class="chips" style="margin-top:6px">${ZONES.map(
+                      (z, i) => `<button class="chip" type="button" data-zone-pick="${id}:${i}" aria-pressed="true">${i + 1} ${z}</button>`,
+                    ).join('')}</div>
+                    <button class="btn primary small" type="button" data-zone-save="${id}" style="margin-top:8px">บันทึกหุ่น ${id}</button>
+                  </div>`,
+                )
+                .join('')}
+              <p class="small" id="zone-duel-note" hidden>หมายเหตุ: หุ่นสองตัวตั้งจุดไม่เหมือนกัน โหมดดวลยังเล่นได้ แต่สองฝั่งจะยิงคนละจุด คะแนนอาจไม่เท่ากัน</p>
+              <p class="muted small">เปลี่ยนได้เฉพาะตอนไม่มีเกม</p>
+            </div>
+          </details>
+
           <details class="card">
             <summary>จูนเซนเซอร์</summary>
             <div class="stack">
@@ -2974,7 +2996,6 @@
                 <div>
                   <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="10" max="4095" id="thr-${i}" required></label>`).join('')}</div>
                 </div>
-                <div class="grid-5">${ZONES.map((z, i) => `<label class="toggle small" style="justify-content:center"><input type="checkbox" id="zen-${i}"> ใช้</label>`).join('')}</div>
                 <button class="btn primary" type="submit">บันทึก threshold</button>
               </form>
               <div class="card stack" style="background:var(--surface-2)">
@@ -3130,6 +3151,7 @@
     },
 
     mount(root) {
+      this.zonesEditing.clear();  // chips are freshly rendered
       if (!S.admin) {
         $('#pin-form', root).addEventListener('submit', (ev) => {
           ev.preventDefault();
@@ -3153,13 +3175,10 @@
       $('#tune-live', root).addEventListener('change', (ev) => send({ t: 'tune', node: S.tuneNode, on: ev.target.checked }));
       $('#thr-form', root).addEventListener('submit', (ev) => {
         ev.preventDefault();
-        let mask = 0;
-        ZONES.forEach((_, i) => ($(`#zen-${i}`).checked ? (mask |= 1 << i) : 0));
         send({
           t: 'save_node',
           node: S.tuneNode,
           threshold: ZONES.map((_, i) => Number($(`#thr-${i}`).value)),
-          zones_enabled: mask,
         });
       });
       $('#xt-start', root).addEventListener('click', () =>
@@ -3171,6 +3190,21 @@
       });
 
       $('#admin-root', root).addEventListener('click', (ev) => {
+        const pick = ev.target.closest('[data-zone-pick]');
+        if (pick) {
+          pick.setAttribute('aria-pressed', String(pick.getAttribute('aria-pressed') !== 'true'));
+          const node = Number(pick.dataset.zonePick.split(':')[0]);
+          this.zonesEditing.add(node);
+          this.updateZoneSummary(node);
+        }
+        const zoneSave = ev.target.closest('[data-zone-save]');
+        if (zoneSave) {
+          const node = Number(zoneSave.dataset.zoneSave);
+          const mask = this.zoneDraft(node);
+          if (!mask) return toast('ต้องเลือกจุดที่ให้ยิงอย่างน้อย 1 จุด');
+          this.zonesEditing.delete(node);
+          send({ t: 'save_zones', node, zones_enabled: mask });
+        }
         const led = ev.target.closest('[data-led]');
         if (led) {
           const [node, zone] = led.dataset.led.split(':').map(Number);
@@ -3473,6 +3507,42 @@
       $('#pp-name').value = p.payee ?? '';
       this.renderGuns();
     },
+    zonesEditing: new Set(),  // mannequins whose zone chips have unsaved changes
+
+    zoneDraft(node) {
+      let mask = 0;
+      ZONES.forEach((_, i) => {
+        if ($(`[data-zone-pick="${node}:${i}"]`)?.getAttribute('aria-pressed') === 'true') mask |= 1 << i;
+      });
+      return mask;
+    },
+
+    updateZoneSummary(node) {
+      const sum = $(`#zone-sum-${node}`);
+      if (!sum) return;
+      const mask = this.zoneDraft(node);
+      const names = ZONES.filter((_, i) => mask & (1 << i));
+      const saved = S.settings?.nodes?.[node - 1]?.zones_enabled;
+      sum.textContent = `${names.length ? `ยิง ${names.length} จุด: ${names.join(', ')}` : 'ยังไม่ได้เลือก'}${
+        saved != null && saved !== mask ? ' · ยังไม่ได้บันทึก' : ''
+      }`;
+      const masks = (S.settings?.nodes ?? []).map((n) => n.zones_enabled);
+      const note = $('#zone-duel-note');
+      if (note) note.hidden = masks.every((m) => m === masks[0]);
+    },
+
+    fillZones() {
+      (S.settings?.nodes ?? []).forEach((n, l) => {
+        const node = l + 1;
+        // Keep what the admin is still picking; a settings update must not undo it.
+        if (!this.zonesEditing.has(node)) ZONES.forEach((_, i) => {
+          const chip = $(`[data-zone-pick="${node}:${i}"]`);
+          if (chip) chip.setAttribute('aria-pressed', String(Boolean(n.zones_enabled & (1 << i))));
+        });
+        this.updateZoneSummary(node);
+      });
+    },
+
     fillForms() {
       const s = S.settings;
       if (!s || !$('#game-form')) return;
@@ -3511,11 +3581,8 @@
       const node = s.nodes[S.tuneNode - 1];
       if (node) {
         node.threshold.forEach((v, i) => set(`thr-${i}`, v));
-        ZONES.forEach((_, i) => {
-          const cb = $(`#zen-${i}`);
-          if (cb) cb.checked = Boolean(node.zones_enabled & (1 << i));
-        });
       }
+      this.fillZones();
     },
 
     updateCloud() {

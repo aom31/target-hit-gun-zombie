@@ -29,6 +29,7 @@ constexpr bool isMannequinNodeId(uint8_t nodeId) { return nodeId >= 1 && nodeId 
 
 // Default piezo / arbiter tuning; the hub stores the real values per node.
 constexpr uint16_t kDefaultThreshold = 300;
+constexpr uint16_t kMutedThreshold = 4095;  // zone not in play: highest value the node accepts
 constexpr uint16_t kDefaultLockoutMs = 60;
 constexpr uint8_t kDefaultArbiterWindowMs = 8;
 constexpr uint8_t kDefaultBrightness = 255;
