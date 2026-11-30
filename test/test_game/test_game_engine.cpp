@@ -75,6 +75,16 @@ uint32_t startAndLightBoth(const StartRequest& req) {
   return t;
 }
 
+// Runs on from a point in a running game until both lanes have a lit target again.
+uint32_t startAndLightBothFrom(uint32_t t) {
+  do {
+    t += 10;
+    engine->tick(t);
+  } while (engine->snapshot(t).lanes[0].phase != LanePhase::Active ||
+           engine->snapshot(t).lanes[1].phase != LanePhase::Active);
+  return t;
+}
+
 }  // namespace
 
 void setUp() {
@@ -357,6 +367,46 @@ void test_stop_ends_game_as_stopped_then_resets() {
   TEST_ASSERT_EQUAL(static_cast<int>(GameState::Idle), static_cast<int>(engine->state()));
 }
 
+// Mannequin 1 wired for body + right arm only, mannequin 2 for the head only.
+void test_each_mannequin_plays_only_its_own_zones() {
+  StartRequest req = soloRequest(60);
+  req.zoneMask[0] = (1u << 1) | (1u << 4);
+  req.zoneMask[1] = 1u << 0;
+  uint32_t t = startAndLightBoth(req);
+  for (int round = 0; round < 20; ++round) {
+    const GameSnapshot s = engine->snapshot(t);
+    TEST_ASSERT_TRUE(s.lanes[0].target == 1 || s.lanes[0].target == 4);
+    TEST_ASSERT_EQUAL_INT8(0, s.lanes[1].target);
+    engine->onHit(0, static_cast<uint8_t>(s.lanes[0].target), t, t);
+    engine->onHit(1, 0, t, t);
+    t = startAndLightBothFrom(t);
+  }
+  const PlayerStats p = engine->snapshot(t).players[0];
+  TEST_ASSERT_EQUAL_UINT16(40, p.hits);
+  TEST_ASSERT_EQUAL_UINT16(0, p.zoneHits[2]);
+  TEST_ASSERT_EQUAL_UINT16(0, p.zoneHits[3]);
+
+  // Noise on an unwired piezo neither scores nor counts as a wrong shot.
+  engine->onHit(0, 2, t, t);
+  engine->onHit(1, 3, t, t);
+  TEST_ASSERT_EQUAL_UINT16(0, engine->snapshot(t).players[0].wrong);
+}
+
+// The countdown blinks only the zones in play; the rest are switched off.
+void test_countdown_lights_only_zones_in_play() {
+  StartRequest req = soloRequest();
+  req.zoneMask[1] = 1u << 0;
+  engine->start(req, 0);
+  bool sawLane1Head = false, sawLane1RestOff = false;
+  for (const LedCall& c : listener->leds) {
+    if (c.lane != 1) continue;
+    if (c.zoneMask == (1u << 0) && c.steady.color == LedColor::White) sawLane1Head = true;
+    if (c.zoneMask == (kAllZonesMask & ~1u) && c.steady.color == LedColor::Off) sawLane1RestOff = true;
+  }
+  TEST_ASSERT_TRUE(sawLane1Head);
+  TEST_ASSERT_TRUE(sawLane1RestOff);
+}
+
 void test_hits_ignored_when_not_running() {
   engine->onHit(0, 1, 0, 0);
   engine->start(soloRequest(), 0);
@@ -502,6 +552,8 @@ int main(int, char**) {
   RUN_TEST(test_pause_freezes_clock_and_resume_relights_target);
   RUN_TEST(test_stop_ends_game_as_stopped_then_resets);
   RUN_TEST(test_hits_ignored_when_not_running);
+  RUN_TEST(test_each_mannequin_plays_only_its_own_zones);
+  RUN_TEST(test_countdown_lights_only_zones_in_play);
   RUN_TEST(test_settings_locked_during_game_and_validated);
   RUN_TEST(test_gap_between_targets_is_at_least_one_second);
   RUN_TEST(test_accuracy_and_average_reaction_time);

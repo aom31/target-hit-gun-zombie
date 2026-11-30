@@ -273,6 +273,19 @@ bool HubSettings::applyNodeTuning(uint8_t lane, JsonObjectConst in, String& erro
   return true;
 }
 
+bool HubSettings::applyNodeZones(uint8_t lane, JsonObjectConst in, String& error) {
+  if (lane >= kLaneCount) {
+    error = "ไม่มีหุ่นหมายเลขนี้";
+    return false;
+  }
+  if (!inRange(in["zones_enabled"], 1, kAllZonesMask)) {
+    error = "ต้องเลือกจุดที่ให้ยิงอย่างน้อย 1 จุด";
+    return false;
+  }
+  nodes[lane].zonesEnabled = in["zones_enabled"].as<uint8_t>();
+  return true;
+}
+
 bool HubSettings::applyWifi(JsonObjectConst in, String& error) {
   const String ssid = in["ssid"].as<String>();
   const String pass = in["password"].as<String>();

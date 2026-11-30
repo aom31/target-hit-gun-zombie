@@ -54,7 +54,7 @@ void ZoneLeds::setOverlay(Overlay overlay, uint32_t untilMs) {
 LedColor ZoneLeds::zoneColor(uint8_t zone, uint32_t nowMs) const {
   switch (overlay_) {
     case Overlay::Boot:
-      return LedColor::White;
+      return bootColor_;
     case Overlay::Searching:
       return zone == 0 && blinkOn(nowMs, 1000) ? LedColor::Cyan : LedColor::Off;
     case Overlay::LinkLost:
@@ -103,7 +103,7 @@ void ZoneLeds::render(uint32_t nowMs) {
     const Rgb rgb = scaled(frame[z]);
     for (uint8_t p = 0; p < pixelsPerZone_ && n < PixelStrip::kMaxPixels; ++p) pixels[n++] = rgb;
   }
-  strip_.show(pixels);
+  lastShowOk_ = strip_.show(pixels);
   lastFrame_ = frame;
   forceRefresh_ = false;
   lastRefreshMs_ = nowMs;

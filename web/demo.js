@@ -279,6 +279,8 @@
       emitOrders();
     }
 
+    const laneZones = () => settings.nodes.map((n) => n.zones_enabled);
+
     function nextZone(lane, index) {
       const prev = lane.prev?.zone;
       const pick = () => {
@@ -289,7 +291,10 @@
       };
       if (g.mode !== 2) return pick();
       while (g.sequence.length <= index) g.sequence.push(null);
-      if (g.sequence[index] == null || g.sequence[index] === prev) g.sequence[index] = pick();
+      const shared = g.sequence[index];
+      // Mannequins set to different zones can't share a target; that lane picks its own.
+      if (shared != null && !(lane.mask & (1 << shared))) return pick();
+      if (shared == null || shared === prev) g.sequence[index] = pick();
       return g.sequence[index];
     }
 
@@ -328,6 +333,7 @@
     function onHit(laneIdx, zone, t) {
       if (g.state !== 'running') return;
       const lane = g.lanes[laneIdx];
+      if (!(lane.mask & (1 << zone))) return;  // zone not in play on this mannequin: noise only
       if (lane.phase === 'active' && zone === lane.target) {
         if (g.mode === 3 && !lane.taps) {
           // IPSC double tap: the first round keeps the target lit.
@@ -697,7 +703,7 @@
             return error('invalid', 'เวลาพักต้องไม่ต่ำกว่า 1000 ms (1 วินาที)');
           }
           settings.game = { ...settings.game, ...cmd.game };
-          emit({ t: 'config', game: settings.game, pricing: settings.pricing });
+          emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
           emit({ t: 'settings', settings });
           return ok('save_game', 'บันทึกค่าเกมแล้ว');
         case 'save_pricing': {
@@ -706,7 +712,7 @@
           if (!np.durations_s.length || np.guns.some((x) => !x.name)) return error('invalid', 'ชื่อปืนต้องไม่ว่าง และต้องมีเวลาเล่นอย่างน้อย 1 แบบ');
           if (np.enabled && !np.guns.length) return error('invalid', 'เปิดระบบรับเงินต้องมีปืนอย่างน้อย 1 รายการ');
           settings.pricing = np;
-          emit({ t: 'config', game: settings.game, pricing: settings.pricing });
+          emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
           emit({ t: 'settings', settings });
           return ok('save_pricing', 'บันทึกราคาและรายการปืนแล้ว');
         }
@@ -715,8 +721,15 @@
           loadSpeakerSounds();
           emit({ t: 'settings', settings });
           return ok('save_hardware', 'บันทึกและส่งค่าไปที่หุ่นแล้ว');
+        case 'save_zones':
+          if (['countdown', 'running', 'paused'].includes(g.state)) return error('busy', 'เปลี่ยนจุดที่ให้ยิงได้เฉพาะตอนไม่มีเกม');
+          if (!(cmd.zones_enabled >= 1 && cmd.zones_enabled <= 31)) return error('invalid', 'ต้องเลือกจุดที่ให้ยิงอย่างน้อย 1 จุด');
+          settings.nodes[cmd.node - 1].zones_enabled = cmd.zones_enabled;
+          emit({ t: 'settings', settings });
+          emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
+          return ok('save_zones', `บันทึกจุดที่ให้ยิงของหุ่น ${cmd.node} แล้ว`);
         case 'save_node':
-          settings.nodes[cmd.node - 1] = { threshold: cmd.threshold, zones_enabled: cmd.zones_enabled };
+          settings.nodes[cmd.node - 1].threshold = cmd.threshold;
           emit({ t: 'settings', settings });
           return ok('save_node', `บันทึก threshold หุ่น ${cmd.node} แล้ว`);
         case 'save_wifi':
@@ -772,7 +785,7 @@
         mountBar();
         setTimeout(() => {
           onStatus(true);
-          emit({ t: 'hello', fw: '1.0.0-demo', admin: false, zones: ZONES, lanes: LANES, game: settings.game, pricing: settings.pricing });
+          emit({ t: 'hello', fw: '1.0.0-demo', admin: false, zones: ZONES, lanes: LANES, game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
           sendState();
           emitOrders();
         }, 150);

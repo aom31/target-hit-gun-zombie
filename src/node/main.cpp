@@ -19,6 +19,7 @@ constexpr uint32_t kLedGuardUs = 3000;       // ignore piezo input right after t
 constexpr uint32_t kCalibrationWaitMs = 2000;
 constexpr uint32_t kIdentifyMs = 3000;
 constexpr uint32_t kWatchdogS = 5;
+constexpr uint32_t kSelfTestStepMs = 300;
 
 node::NodeSettings settings;
 io::ZoneLeds leds;
@@ -74,6 +75,22 @@ void onCommand(proto::CommandOp op) {
   }
 }
 
+// Power-on light test: every zone shows red, green, blue, then white. Shows at a
+// glance that the data wire, pixel timing and colour order are right, without a hub.
+void ledSelfTest() {
+  const LedColor steps[] = {LedColor::Red, LedColor::Green, LedColor::Blue, LedColor::White};
+  static const char* const names[] = {"red", "green", "blue", "white"};
+  leds.setOverlay(io::ZoneLeds::Overlay::Boot);
+  for (uint8_t i = 0; i < 4; ++i) {
+    leds.setBootColor(steps[i]);
+    leds.render(millis());
+    Serial.printf("# LED self-test %s: %s\n", names[i], leds.lastShowOk() ? "sent" : "SEND FAILED");
+    delay(kSelfTestStepMs);
+  }
+  leds.setOverlay(io::ZoneLeds::Overlay::None);
+  leds.render(millis());
+}
+
 void updateOverlay(uint32_t nowMs) {
   const auto current = leds.overlay();
   if (current == io::ZoneLeds::Overlay::Identify) return;
@@ -97,9 +114,13 @@ void setup() {
   Serial.printf("# Target Range node %u, firmware %s\n", nodeId, kFirmwareVersion);
 
   settings.load();
-  leds.begin(pins::kPixelData, pins::kPixelsPerZone, settings.ledProtocol);
+  const bool ledsReady = leds.begin(pins::kPixelData, pins::kPixelsPerZone, settings.ledProtocol);
   leds.configure(settings.brightness, settings.colorOrder, settings.ledProtocol);
-  leds.render(millis());
+  Serial.printf("# LED data GPIO%u: %s, %s, order %u, brightness %u\n", pins::kPixelData,
+                ledsReady ? "RMT ready" : "RMT INIT FAILED",
+                settings.ledProtocol == LedProtocol::Khz400 ? "400 kHz" : "800 kHz",
+                static_cast<unsigned>(settings.colorOrder), settings.brightness);
+  ledSelfTest();  // before the sensor starts, so the light changes can't upset its calibration
   leds.onFrameSent([] { sensor.guardFor(kLedGuardUs); });
   player.begin(Serial2, pins::kMp3Rx, pins::kMp3Tx);
   player.setVolume(settings.volume);

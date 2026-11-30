@@ -752,6 +752,16 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       pushConfig(node);
       reply(client, msg::ok(type, String("บันทึก threshold หุ่น ") + node + " แล้ว"));
     }
+  } else if (strcmp(type, "save_zones") == 0) {
+    if (!validNode(cmd, node)) return reply(client, msg::error("bad_request", "ไม่มีหุ่นหมายเลขนี้"));
+    if (!idle) return reply(client, msg::error("busy", "เปลี่ยนจุดที่ให้ยิงได้เฉพาะตอนไม่มีเกม"));
+    if (!settings_.applyNodeZones(nodeIdToLane(node), cmd, error)) return reply(client, msg::error("invalid", error));
+    if (persist(client)) {
+      pushConfig(node);
+      reply(client, msg::ok(type, String("บันทึกจุดที่ให้ยิงของหุ่น ") + node + " แล้ว"));
+      reply(client, msg::settings(settings_));
+      web_.broadcast(msg::publicConfig(settings_));
+    }
   } else if (strcmp(type, "save_wifi") == 0) {
     if (!settings_.applyWifi(cmd["wifi"], error)) return reply(client, msg::error("invalid", error));
     if (persist(client)) reply(client, msg::ok(type, "บันทึกแล้ว รีสตาร์ท hub เพื่อใช้ค่า WiFi ใหม่"));
@@ -826,7 +836,12 @@ void App::onPeaks(uint8_t node, const proto::PeaksMsg& m) {
 void App::pushConfig(uint8_t node) {
   proto::ConfigMsg c = {};
   const NodeTuning& t = settings_.nodes[nodeIdToLane(node)];
-  for (uint8_t z = 0; z < kZoneCount; ++z) c.threshold[z] = t.threshold[z];
+  // An unused zone may have no piezo wired: its floating input must not open the
+  // arbiter window or win it over a real hit, so it gets the highest threshold the
+  // ADC allows. Tuning mode ignores thresholds, so it can still be tested.
+  for (uint8_t z = 0; z < kZoneCount; ++z) {
+    c.threshold[z] = (t.zonesEnabled & (1u << z)) ? t.threshold[z] : kMutedThreshold;
+  }
   c.lockoutMs = settings_.hardware.lockoutMs;
   c.arbiterWindowMs = settings_.hardware.arbiterWindowMs;
   c.brightness = settings_.hardware.brightness;

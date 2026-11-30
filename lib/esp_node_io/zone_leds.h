@@ -29,12 +29,19 @@ class ZoneLeds {
   void allOff(uint32_t nowMs) { apply(kAllZonesMask, LedSteady{}, LedColor::Off, 0, nowMs); }
   void setOverlay(Overlay overlay, uint32_t untilMs = 0);
   Overlay overlay() const { return overlay_; }
+  // Colour every zone shows while the Boot overlay is active (power-on self-test).
+  void setBootColor(LedColor c) {
+    if (bootColor_ != c) forceRefresh_ = true;
+    bootColor_ = c;
+  }
 
   // Called after every frame that reaches the strip (used to blank piezo input briefly).
   void onFrameSent(std::function<void()> cb) { onFrameSent_ = std::move(cb); }
 
   void render(uint32_t nowMs);
   const std::array<LedSteady, kZoneCount>& steady() const { return steady_; }
+  // Result of the last frame pushed to the strip (false: the RMT driver refused or timed out).
+  bool lastShowOk() const { return lastShowOk_; }
 
  private:
   LedColor zoneColor(uint8_t zone, uint32_t nowMs) const;
@@ -48,8 +55,10 @@ class ZoneLeds {
   std::array<uint32_t, kZoneCount> flashUntil_{};
   Overlay overlay_ = Overlay::None;
   uint32_t overlayUntil_ = 0;
+  LedColor bootColor_ = LedColor::White;
   std::array<LedColor, kZoneCount> lastFrame_{};
   bool forceRefresh_ = true;
+  bool lastShowOk_ = false;
   uint32_t lastRefreshMs_ = 0;
   std::function<void()> onFrameSent_;
 };
