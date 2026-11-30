@@ -4,7 +4,9 @@
 //
 // The hub feeds it start/stop commands, hits and a periodic tick, all stamped
 // with millis(); the engine answers through GameListener. Each mannequin is a
-// "lane" with its own target cycle: GAP -> ACTIVE -> FEEDBACK -> GAP.
+// "lane" (GAP -> ACTIVE -> FEEDBACK -> GAP). Targets light on a fixed pace: the
+// game is cut into equal slots and each slot lights one target (solo / IPSC, on one
+// of the mannequins in play) or one per player at the same moment (duel).
 
 #include <array>
 
@@ -61,7 +63,9 @@ class GameEngine {
     Xorshift32 rng;
   };
 
-  void enterGap(uint8_t lane, uint32_t nowMs);
+  void enterGap(uint8_t lane);
+  void lightSlot(uint32_t nowMs);
+  void scheduleSlot();
   void enterActive(uint8_t lane, uint32_t nowMs);
   void expireTarget(uint8_t lane, uint32_t nowMs);
   void scoreHit(uint8_t lane, uint8_t zone, uint32_t rtMs, bool late);
@@ -70,7 +74,7 @@ class GameEngine {
   void finish(EndReason reason, uint32_t nowMs);
   void allLanesLeds(const LedSteady& steady, LedColor flash = LedColor::Off, uint16_t flashMs = 0);
   void laneZoneOff(uint8_t lane, uint8_t zoneMask, LedColor flash, uint32_t flashMs);
-  const DifficultyTiming& timing() const { return settings_.difficulty[static_cast<uint8_t>(difficulty_)]; }
+  const DifficultyTiming& timing() const { return timing_; }
   void bump() { ++revision_; }
 
   GameListener& listener_;
@@ -85,6 +89,13 @@ class GameEngine {
   uint8_t playerCount_ = 0;
   std::array<PlayerStats, kMaxPlayers> players_;
   std::array<Lane, kLaneCount> lanes_;
+  DifficultyTiming timing_;
+  uint16_t targetCount_ = 0;
+  uint16_t slotsLit_ = 0;
+  uint32_t slotMs_ = 0;         // game time / target count: never shorter than the level's pace
+  uint32_t runStartMs_ = 0;     // slot k starts at runStartMs_ + k * slotMs_
+  uint32_t nextLightAt_ = 0;    // when the next slot lights, somewhere early in that slot
+  Xorshift32 paceRng_;          // where in each slot the light comes on, and (solo) on which mannequin
   Sale sale_;
   GameResult lastResult_;
   uint32_t revision_ = 0;

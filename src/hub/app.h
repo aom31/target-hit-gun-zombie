@@ -87,7 +87,6 @@ class App : public game::GameListener {
   void nodeLeds(uint8_t node, uint8_t zoneMask, const LedSteady& steady, LedColor flash = LedColor::Off,
                 uint16_t flashMs = 0);
   void setTuning(uint8_t node, bool on);
-  void playHitSound(uint8_t node);
 
   // Crosstalk calibration.
   void startCrosstalk(uint32_t client, uint8_t node, uint8_t shots);

@@ -37,6 +37,13 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
   if (req.durationS < kMinDurationS || req.durationS > kMaxDurationS) return StartError::BadDuration;
   if (static_cast<uint8_t>(req.difficulty) >= kDifficultyCount) return StartError::BadDifficulty;
 
+  const Difficulty difficulty = req.mode == GameMode::Ipsc ? Difficulty::Hard : req.difficulty;  // IPSC is always hard
+  const DifficultyTiming timing =
+      req.timing.targetsPerMin != 0 ? req.timing : settings_.difficulty[static_cast<uint8_t>(difficulty)];
+  if (!timing.isValid()) return StartError::BadDifficulty;
+  const uint16_t targets = targetCount(req.durationS, timing);
+  if (targets == 0) return StartError::BadDuration;
+
   const uint8_t playerCount = req.mode == GameMode::Duel ? 2 : 1;
   for (uint8_t p = 0; p < playerCount; ++p) {
     if (!validName(req.names[p])) return StartError::BadName;
@@ -49,9 +56,18 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
   }
   if (lanesUsed == 0) return StartError::NoLanes;
   if (req.mode == GameMode::Duel && lanesUsed < kLaneCount) return StartError::DuelNeedsBoth;
+  // Duel plays only the zones both mannequins have, so both players shoot for the
+  // same set of zones (and the same points) even though each draws its own order.
+  const uint8_t duelMask = req.zoneMask[0] & req.zoneMask[1] & kAllZonesMask;
+  if (req.mode == GameMode::Duel && duelMask == 0) return StartError::DuelNoCommonZone;
 
   mode_ = req.mode;
-  difficulty_ = req.mode == GameMode::Ipsc ? Difficulty::Hard : req.difficulty;  // IPSC is always hard
+  difficulty_ = difficulty;
+  timing_ = timing;
+  targetCount_ = targets;
+  slotsLit_ = 0;
+  // Spread the targets evenly over the whole game; never faster than the level's pace.
+  slotMs_ = static_cast<uint32_t>(req.durationS) * 1000u / targets;
   sale_ = req.sale;
   durationS_ = req.durationS;
   playerCount_ = playerCount;
@@ -60,17 +76,17 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
     if (p < playerCount) players_[p].name = req.names[p];
   }
 
-  // Duel: identical seeds give both players the same target sequence.
-  // Solo / IPSC: different seeds so the two mannequins don't mirror each other.
+  // Every mannequin draws its own zones, so the two never mirror each other. The
+  // pace is shared (see lightSlot), so a duel gives both players the same targets count.
   for (uint8_t l = 0; l < kLaneCount; ++l) {
     Lane& lane = lanes_[l];
     lane = Lane{};
     lane.inUse = req.useLane[l];
     lane.player = req.mode == GameMode::Duel ? l : 0;
-    lane.zoneMask = req.zoneMask[l] & kAllZonesMask;
-    const uint32_t seed = req.mode == GameMode::Duel ? req.seed : req.seed * 2654435761u + l * 40503u;
-    lane.rng.reseed(seed);
+    lane.zoneMask = req.mode == GameMode::Duel ? duelMask : req.zoneMask[l] & kAllZonesMask;
+    lane.rng.reseed(req.seed * 2654435761u + l * 40503u);
   }
+  paceRng_.reseed(req.seed);
 
   state_ = GameState::Countdown;
   countdownEndsAt_ = nowMs + settings_.countdownMs;
@@ -117,6 +133,8 @@ bool GameEngine::resume(uint32_t nowMs) {
 
   const uint32_t shift = nowMs - pausedAt_;
   endsAt_ += shift;
+  runStartMs_ += shift;
+  nextLightAt_ += shift;
   for (Lane& lane : lanes_) {
     if (!lane.inUse) continue;
     lane.phaseEndsAt += shift;
@@ -142,10 +160,12 @@ void GameEngine::tick(uint32_t nowMs) {
       if (reached(nowMs, countdownEndsAt_)) {
         state_ = GameState::Running;
         endsAt_ = nowMs + static_cast<uint32_t>(durationS_) * 1000u;
+        runStartMs_ = nowMs;
         allLanesLeds(kOff);
         for (uint8_t l = 0; l < kLaneCount; ++l) {
-          if (lanes_[l].inUse) enterGap(l, nowMs);
+          if (lanes_[l].inUse) enterGap(l);
         }
+        scheduleSlot();
         bump();
       }
       break;
@@ -159,20 +179,19 @@ void GameEngine::tick(uint32_t nowMs) {
         Lane& lane = lanes_[l];
         if (!lane.inUse || !reached(nowMs, lane.phaseEndsAt)) continue;
         switch (lane.phase) {
-          case LanePhase::Gap:
-            enterActive(l, nowMs);
-            break;
           case LanePhase::Active:
             expireTarget(l, nowMs);
             break;
           case LanePhase::FeedbackHit:
           case LanePhase::FeedbackMiss:
-            enterGap(l, nowMs);
+            enterGap(l);
             break;
+          case LanePhase::Gap:       // waits for the next slot, see lightSlot
           case LanePhase::Inactive:
             break;
         }
       }
+      if (slotsLit_ < targetCount_ && reached(nowMs, nextLightAt_)) lightSlot(nowMs);
       break;
 
     case GameState::Idle:
@@ -255,6 +274,8 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
   s.countdownEndsAt = countdownEndsAt_;
   s.endsAt = endsAt_;
   s.playerCount = playerCount_;
+  s.targets = targetCount_;
+  s.targetsShown = slotsLit_;
   s.players = players_;
   s.revision = revision_;
 
@@ -282,30 +303,58 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
   return s;
 }
 
-void GameEngine::enterGap(uint8_t l, uint32_t nowMs) {
+void GameEngine::enterGap(uint8_t l) {
   Lane& lane = lanes_[l];
-  const DifficultyTiming& t = timing();
   lane.phase = LanePhase::Gap;
   lane.target = -1;
-  lane.phaseEndsAt = nowMs + lane.rng.range(t.gapMinMs, t.gapMaxMs);
   bump();
+}
+
+void GameEngine::scheduleSlot() {
+  // The light comes on somewhere in the first part of the slot, so players can't
+  // count the beat, yet it always goes out kMinGapMs before the next slot begins.
+  const uint32_t slotStart = runStartMs_ + static_cast<uint32_t>(slotsLit_) * slotMs_;
+  const uint32_t latest = slotMs_ - timing_.activeMs - kMinGapMs;  // isValid() keeps this >= 0
+  nextLightAt_ = slotStart + paceRng_.range(0, latest);
+}
+
+void GameEngine::lightSlot(uint32_t nowMs) {
+  if (mode_ == GameMode::Duel) {
+    // One target per player, lit together: both always get the same number.
+    for (uint8_t l = 0; l < kLaneCount; ++l) {
+      if (lanes_[l].inUse) enterActive(l, nowMs);
+    }
+  } else {
+    // One player: one target at a time, on any mannequin in play.
+    uint8_t inUse[kLaneCount];
+    uint8_t n = 0;
+    for (uint8_t l = 0; l < kLaneCount; ++l) {
+      if (lanes_[l].inUse) inUse[n++] = l;
+    }
+    if (n > 0) enterActive(inUse[paceRng_.next() % n], nowMs);
+  }
+  ++slotsLit_;
+  scheduleSlot();
 }
 
 void GameEngine::enterActive(uint8_t l, uint32_t nowMs) {
   Lane& lane = lanes_[l];
 
+  uint8_t enabled = 0;
+  for (uint8_t z = 0; z < kZoneCount; ++z) {
+    if (lane.zoneMask & zoneBit(z)) ++enabled;
+  }
+  // With three or more zones the last one is skipped so the light visibly moves.
+  // With two, skipping it would make the order a fixed A, B, A, B that players can
+  // predict, so either zone may come next.
+  const bool skipPrevious = enabled >= 3 && lane.prev.valid;
+
   uint8_t candidates[kZoneCount];
   uint8_t count = 0;
   for (uint8_t z = 0; z < kZoneCount; ++z) {
     if ((lane.zoneMask & zoneBit(z)) == 0) continue;
-    if (lane.prev.valid && lane.prev.zone == z) continue;
+    if (skipPrevious && lane.prev.zone == z) continue;
     candidates[count++] = z;
-  }
-  if (count == 0) {
-    // Only one zone enabled: repeating it is the only option.
-    for (uint8_t z = 0; z < kZoneCount; ++z) {
-      if (lane.zoneMask & zoneBit(z)) candidates[count++] = z;
-    }
   }
 
   const uint8_t zone = candidates[lane.rng.next() % count];
@@ -406,6 +455,8 @@ void GameEngine::finish(EndReason reason, uint32_t nowMs) {
   r.durationS = durationS_;
   r.reason = reason;
   r.playerCount = playerCount_;
+  r.targets = targetCount_;
+  r.targetsShown = slotsLit_;
   r.players = players_;
   r.winner = -1;
   r.sale = sale_;
@@ -503,6 +554,7 @@ const char* toString(StartError e) {
     case StartError::NoZones: return "no_zones";
     case StartError::NoLanes: return "no_lanes";
     case StartError::DuelNeedsBoth: return "duel_needs_both";
+    case StartError::DuelNoCommonZone: return "duel_no_common_zone";
   }
   return "?";
 }

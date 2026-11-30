@@ -25,9 +25,9 @@
         grace_ms: 150,
         countdown_ms: 5000,
         difficulty: [
-          { active_ms: 4000, gap_min_ms: 1500, gap_max_ms: 2500 },
-          { active_ms: 2500, gap_min_ms: 1000, gap_max_ms: 1800 },
-          { active_ms: 1500, gap_min_ms: 1000, gap_max_ms: 1400 },
+          { active_ms: 2500, targets_per_min: 15 },
+          { active_ms: 1800, targets_per_min: 20 },
+          { active_ms: 1300, targets_per_min: 24 },
         ],
       },
       // Demo shows the paid flow: staff PIN 1234 confirms payment.
@@ -44,7 +44,7 @@
           { name: 'ปืนสั้น GBB', kind: 'short', note: 'ต้องเปลี่ยนแม็ก', prices: [60, 100, 140, 180] },
         ],
       },
-      hardware: { lockout_ms: 60, arbiter_ms: 8, brightness: 255, color_order: 'RGB', led_khz: 800, volume: 25, hit_tracks: 5 },
+      hardware: { lockout_ms: 60, arbiter_ms: 8, brightness: 255, color_order: 'RGB', led_khz: 800 },
       nodes: [
         { threshold: [300, 300, 300, 300, 300], zones_enabled: 31 },
         { threshold: [300, 300, 300, 300, 300], zones_enabled: 31 },
@@ -71,7 +71,9 @@
     };
 
     const emit = (m) => setTimeout(() => listener(m), 0);
-    const diff = () => settings.game.difficulty[g.difficulty];
+    // The pace the game was sold with (fixed at pricing time, as the hub does).
+    const diff = () => g.pace ?? settings.game.difficulty[g.difficulty];
+    const targetCount = (seconds, pace) => Math.floor((seconds * pace.targets_per_min) / 60);
     const newPlayer = (name) => ({
       name, score: 0, hits: 0, misses: 0, wrong: 0, rtSum: 0, rtBest: 0,
       zoneHits: [0, 0, 0, 0, 0], zonePoints: [0, 0, 0, 0, 0],
@@ -128,6 +130,7 @@
         mode,
         count,
         difficulty: mode === 3 ? 2 : Math.min(2, Math.max(0, cmd.difficulty ?? 1)),
+        pace: { ...settings.game.difficulty[mode === 3 ? 2 : Math.min(2, Math.max(0, cmd.difficulty ?? 1))] },
         duration: trial ? pr.trial_s : cmd.duration_s ?? 60,
         names,
         sale: {
@@ -148,12 +151,14 @@
         if (!o) return error('order_gone', 'ไม่พบรายการนี้ (ถูกยกเลิกหรือหมดเวลา)');
         if (!admin && cmd.token !== o.token) return error('order_token', 'เริ่มเกมได้จากเครื่องที่สั่งรายการนี้เท่านั้น');
         if (!o.paid) return error('order_unpaid', 'รอพนักงานยืนยันการรับเงินก่อน');
+        if (duelZones(o.req.mode) === 0) return duelZonesError();
         req = o.req;
         orders.splice(orders.indexOf(o), 1);
         emitOrders();
       } else {
         req = priceRequest(cmd);
         if (!req) return;
+        if (duelZones(req.mode) === 0) return duelZonesError();
         if (settings.pricing.enabled && !admin && cmd.pin !== pin) {
           return error('payment_required', 'ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม');
         }
@@ -163,13 +168,15 @@
       g.mode = req.mode;
       g.difficulty = req.difficulty;
       g.duration = req.duration;
+      g.pace = req.pace;
+      g.targets = targetCount(g.duration, g.pace);
+      g.slotMs = (g.duration * 1000) / g.targets;
+      g.slotsLit = 0;
       g.players = req.names.map(newPlayer);
       g.lanes = Array.from({ length: LANES }, (_, l) => ({
         player: g.mode === 2 ? l : 0, phase: 'inactive', target: -1, litAt: 0, phaseEndsAt: 0, prev: null,
-        mask: settings.nodes[l].zones_enabled, botAt: 0, botZone: -1,
+        mask: g.mode === 2 ? duelZones(2) : settings.nodes[l].zones_enabled, botAt: 0, botZone: -1,
       }));
-      // Duel fairness: both lanes draw from the same pre-made sequence.
-      g.sequence = [];
       g.state = 'countdown';
       g.countdownEndsAt = now() + timing.countdown;
       g.endsAt = 0;
@@ -249,7 +256,8 @@
         t: 'orders',
         orders: orders.map((o) => ({
           id: o.id, paid: o.paid, age_s: Math.round((Date.now() - o.created) / 1000), mode: o.req.mode,
-          duration_s: o.req.duration, trial: o.req.sale.trial, total: o.req.sale.price,
+          duration_s: o.req.duration, difficulty: o.req.difficulty, targets: targetCount(o.req.duration, o.req.pace),
+          trial: o.req.sale.trial, total: o.req.sale.price,
           players: o.req.names.map((name, i) => ({ name, gun: o.req.sale.guns[i], price: o.req.sale.each[i] })),
         })),
       });
@@ -280,34 +288,48 @@
     }
 
     const laneZones = () => settings.nodes.map((n) => n.zones_enabled);
+    // Duel plays only the zones both mannequins have, so both get the same targets (as the hub).
+    const duelZones = (mode) => (mode === 2 ? settings.nodes.reduce((m, n) => m & n.zones_enabled, 0b11111) : -1);
+    const duelZonesError = () =>
+      error('duel_no_common_zone', 'โหมดดวลต้องมีจุดยิงที่เปิดตรงกันบนหุ่นทั้ง 2 ตัวอย่างน้อย 1 จุด');
 
-    function nextZone(lane, index) {
-      const prev = lane.prev?.zone;
+    function nextZone(lane) {
+      let enabled = 0;
+      for (let z = 0; z < ZONES; z++) if (lane.mask & (1 << z)) enabled++;
+      // Skip the last zone only with 3+ zones; with 2 that would be a predictable A, B, A, B.
+      const prev = enabled >= 3 ? lane.prev?.zone : undefined;
       const pick = () => {
         const options = [];
         for (let z = 0; z < ZONES; z++) if (lane.mask & (1 << z) && z !== prev) options.push(z);
-        if (!options.length) for (let z = 0; z < ZONES; z++) if (lane.mask & (1 << z)) options.push(z);
         return options[Math.floor(Math.random() * options.length)];
       };
-      if (g.mode !== 2) return pick();
-      while (g.sequence.length <= index) g.sequence.push(null);
-      const shared = g.sequence[index];
-      // Mannequins set to different zones can't share a target; that lane picks its own.
-      if (shared != null && !(lane.mask & (1 << shared))) return pick();
-      if (shared == null || shared === prev) g.sequence[index] = pick();
-      return g.sequence[index];
+      return pick();
     }
 
-    function enterGap(lane, t) {
+    function enterGap(lane) {
       lane.phase = 'gap';
       lane.target = -1;
-      lane.phaseEndsAt = t + rand(diff().gap_min_ms, diff().gap_max_ms);
       rev++;
     }
 
+    // Fixed pace (as the hub): the game is cut into equal slots and each slot lights one
+    // target (solo / IPSC: on one mannequin) or one per player together (duel). The
+    // count depends only on level and time; the light comes on somewhere early in the
+    // slot and is out at least 1 s before the next one.
+    function scheduleSlot() {
+      const latest = Math.max(0, g.slotMs - diff().active_ms - 1000);
+      g.nextLightAt = g.runStart + g.slotsLit * g.slotMs + rand(0, Math.floor(latest));
+    }
+
+    function lightSlot(t) {
+      if (g.mode === 2) g.lanes.forEach((l) => enterActive(l, t));
+      else enterActive(g.lanes[rand(0, g.lanes.length - 1)], t);
+      g.slotsLit++;
+      scheduleSlot();
+    }
+
     function enterActive(lane, t) {
-      lane.count = (lane.count ?? 0) + 1;
-      lane.target = nextZone(lane, lane.count);
+      lane.target = nextZone(lane);
       lane.phase = 'active';
       lane.taps = 0;
       lane.litAt = t;
@@ -327,7 +349,6 @@
       p.rtSum += rt;
       if (p.hits === 1 || rt < p.rtBest) p.rtBest = rt;
       emit({ t: 'event', kind: 'hit', lane: laneIdx, zone, player: lane.player, points: pts, rt_ms: rt, late });
-      speaker(laneIdx);
     }
 
     function onHit(laneIdx, zone, t) {
@@ -389,7 +410,7 @@
       const id = (history.at(-1)?.id ?? 0) + 1;
       g.last = {
         id, ts: Date.now(), mode: g.mode === 2 ? 'duel' : g.mode === 3 ? 'ipsc' : 'solo', difficulty: DIFF_KEYS[g.difficulty],
-        duration_s: g.duration, ended: reason, winner,
+        duration_s: g.duration, ended: reason, winner, targets: g.targets, targets_shown: g.slotsLit,
         players: g.players.map((p, i) => ({
           ...playerJson(p),
           ...(g.sale?.guns[i] ? { gun: g.sale.guns[i] } : {}),
@@ -408,7 +429,9 @@
       if (g.state === 'countdown' && t >= g.countdownEndsAt) {
         g.state = 'running';
         g.endsAt = t + g.duration * 1000;
-        g.lanes.forEach((l) => enterGap(l, t));
+        g.runStart = t;
+        g.lanes.forEach((l) => enterGap(l));
+        scheduleSlot();
         rev++;
       } else if (g.state === 'running') {
         if (t >= g.endsAt) return finish('finished');
@@ -417,9 +440,8 @@
             lane.botAt = 0;
             onHit(idx, lane.botZone, t);
           }
-          if (t < lane.phaseEndsAt) return;
-          if (lane.phase === 'gap') enterActive(lane, t);
-          else if (lane.phase === 'active') {
+          if (lane.phase === 'gap' || t < lane.phaseEndsAt) return;
+          if (lane.phase === 'active') {
             g.players[lane.player].misses++;
             lane.prev = { zone: lane.target, litAt: lane.litAt, changedAt: t, wasMiss: true, taps: lane.taps ?? 0 };
             emit({ t: 'event', kind: 'miss', lane: idx, zone: lane.target, player: lane.player, points: 0, rt_ms: 0, late: false });
@@ -427,8 +449,9 @@
             lane.target = -1;
             lane.phaseEndsAt = t + timing.feedbackMiss;
             rev++;
-          } else if (lane.phase.startsWith('feedback')) enterGap(lane, t);
+          } else if (lane.phase.startsWith('feedback')) enterGap(lane);
         });
+        if (g.slotsLit < g.targets && t >= g.nextLightAt) lightSlot(t);
       }
       if (rev !== lastSentRev || t - lastSent > 1000) sendState();
     }
@@ -451,6 +474,7 @@
         game: {
           state: g.state, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
           countdown_ends_at: g.countdownEndsAt, ends_at: g.endsAt, remaining_ms: remaining,
+          targets: g.targets ?? 0, targets_shown: g.slotsLit ?? 0,
           players: g.players.map(playerJson),
           lanes: (g.lanes.length ? g.lanes : [{}, {}]).map((l) => ({ phase: l.phase ?? 'inactive', target: l.target ?? -1, player: l.player ?? 0 })),
         },
@@ -481,6 +505,8 @@
       } else {
         const shift = t - g.pausedAt;
         g.endsAt += shift;
+        g.runStart += shift;
+        g.nextLightAt += shift;
         g.lanes.forEach((l) => {
           l.phaseEndsAt += shift;
           l.litAt += shift;
@@ -555,62 +581,6 @@
       };
     }
 
-    // Stands in for each mannequin's DFPlayer. The sounds (sd-card/01/NNN.mp3,
-    // served from the project root by `make demo`) are decoded into memory once,
-    // so every scoring hit plays at once with no network round trip. Like the
-    // real module, a new hit on the same mannequin cuts its previous sound;
-    // the two mannequins have separate speakers.
-    const speakerState = { ctx: null, buffers: new Map(), playing: [null, null] };
-
-    function speakerContext() {
-      try {
-        speakerState.ctx ??= new (window.AudioContext || window.webkitAudioContext)();
-        if (speakerState.ctx.state === 'suspended') speakerState.ctx.resume();
-      } catch {
-        speakerState.ctx = null;
-      }
-      return speakerState.ctx;
-    }
-
-    function loadSpeakerSounds() {
-      const ctx = speakerContext();
-      if (!ctx) return;
-      for (let track = 1; track <= settings.hardware.hit_tracks; track++) {
-        if (speakerState.buffers.has(track)) continue;
-        speakerState.buffers.set(track, null); // loading
-        fetch(`../sd-card/01/${String(track).padStart(3, '0')}.mp3`)
-          .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status))))
-          .then((data) => ctx.decodeAudioData(data))
-          .then((buf) => speakerState.buffers.set(track, buf))
-          .catch(() => speakerState.buffers.delete(track)); // retried on the next unlock
-      }
-    }
-
-    // Browsers only allow audio after a user gesture: unlock and preload on the first tap.
-    ['pointerdown', 'keydown'].forEach((type) =>
-      window.addEventListener(type, loadSpeakerSounds, { capture: true, passive: true }),
-    );
-
-    function speaker(laneIdx = 0) {
-      const ctx = speakerContext();
-      if (!ctx) return;
-      const ready = [...speakerState.buffers.entries()].filter(([t, b]) => b && t <= settings.hardware.hit_tracks);
-      if (ready.length === 0) return loadSpeakerSounds();
-      const [, buffer] = ready[rand(0, ready.length - 1)];
-      try {
-        speakerState.playing[laneIdx]?.stop();
-      } catch {
-        /* already finished */
-      }
-      const source = ctx.createBufferSource();
-      const gain = ctx.createGain();
-      gain.gain.value = Math.min(1, settings.hardware.volume / 30);
-      source.buffer = buffer;
-      source.connect(gain).connect(ctx.destination);
-      source.start();
-      speakerState.playing[laneIdx] = source;
-    }
-
     function error(code, msg) {
       emit({ t: 'error', code, msg });
     }
@@ -664,9 +634,6 @@
         case 'get_settings': return emit({ t: 'settings', settings });
         case 'led_test': return toast(`(จำลอง) ไฟโซน ${cmd.zone + 1} ของหุ่น ${cmd.node} ติดสีเขียว 2 วินาที`);
         case 'identify': return ok('identify', `(จำลอง) หุ่น ${cmd.node} กระพริบไฟ`);
-        case 'sound_test':
-          speaker(cmd.node - 1);
-          return ok('sound_test', `(จำลอง) หุ่น ${cmd.node} เล่นเสียงยิงโดน`);
         case 'calibrate': return ok('calibrate', `(จำลอง) หุ่น ${cmd.node} calibrate แล้ว`);
         case 'reboot_node': return ok('reboot_node', `(จำลอง) รีสตาร์ทหุ่น ${cmd.node}`);
         case 'tune':
@@ -699,8 +666,11 @@
           return ok('apply_suggested', 'ใช้ค่า threshold ที่แนะนำแล้ว');
         case 'save_game':
           if (['countdown', 'running', 'paused'].includes(g.state)) return error('busy', 'แก้ค่าเกมได้เฉพาะตอนไม่มีเกม');
-          if (cmd.game.difficulty.some((d) => d.gap_min_ms < 1000 || d.gap_max_ms < d.gap_min_ms)) {
-            return error('invalid', 'เวลาพักต้องไม่ต่ำกว่า 1000 ms (1 วินาที)');
+          if (cmd.game.difficulty.some((d) => !(d.targets_per_min >= 6 && d.targets_per_min <= 40))) {
+            return error('invalid', 'จำนวนเป้าต่อนาทีต้องอยู่ระหว่าง 6–40');
+          }
+          if (cmd.game.difficulty.some((d) => Math.floor(60000 / d.targets_per_min) < d.active_ms + 1000)) {
+            return error('invalid', 'ไฟติดนานเกินไป: ต้องดับก่อนเป้าถัดไปอย่างน้อย 1 วินาที');
           }
           settings.game = { ...settings.game, ...cmd.game };
           emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
@@ -717,8 +687,7 @@
           return ok('save_pricing', 'บันทึกราคาและรายการปืนแล้ว');
         }
         case 'save_hardware':
-          settings.hardware = cmd.hardware;
-          loadSpeakerSounds();
+          settings.hardware = { ...settings.hardware, ...cmd.hardware };
           emit({ t: 'settings', settings });
           return ok('save_hardware', 'บันทึกและส่งค่าไปที่หุ่นแล้ว');
         case 'save_zones':
@@ -816,7 +785,7 @@
       return lo + Math.floor((seed / 233280) * (hi - lo + 1));
     };
     const player = (name, duration, difficulty) => {
-      const targets = Math.round((duration / 60) * [16, 22, 26][difficulty]);
+      const targets = Math.floor((duration / 60) * [15, 20, 24][difficulty]);
       const hits = rnd(Math.round(targets * 0.45), targets - 1);
       const misses = targets - hits;
       const wrong = rnd(0, 5);

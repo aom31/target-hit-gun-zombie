@@ -4,8 +4,8 @@
 
 namespace tr::game {
 
-// Small deterministic PRNG. Two lanes seeded alike produce the same target
-// sequence, which is how duel mode stays fair.
+// Small deterministic PRNG: the same seed always gives the same sequence, which
+// keeps games reproducible in tests.
 class Xorshift32 {
  public:
   Xorshift32() = default;

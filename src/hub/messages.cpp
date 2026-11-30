@@ -40,8 +40,7 @@ void gameSettings(JsonObject g, const GameSettings& s) {
   for (const auto& d : s.difficulty) {
     JsonObject o = diff.add<JsonObject>();
     o["active_ms"] = d.activeMs;
-    o["gap_min_ms"] = d.gapMinMs;
-    o["gap_max_ms"] = d.gapMaxMs;
+    o["targets_per_min"] = d.targetsPerMin;
   }
 }
 
@@ -103,6 +102,8 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
   game["countdown_ends_at"] = g.countdownEndsAt;
   game["ends_at"] = g.endsAt;
   game["remaining_ms"] = g.remainingMs;
+  game["targets"] = g.targets;
+  game["targets_shown"] = g.targetsShown;
   JsonArray players = game["players"].to<JsonArray>();
   for (uint8_t p = 0; p < g.playerCount; ++p) player(players.add<JsonObject>(), g.players[p]);
   JsonArray lanes = game["lanes"].to<JsonArray>();
@@ -146,6 +147,8 @@ void result(JsonObject o, const GameResult& r, uint32_t id, uint64_t epochMs) {
   o["difficulty"] = toString(r.difficulty);
   o["duration_s"] = r.durationS;
   o["ended"] = toString(r.reason);
+  o["targets"] = r.targets;
+  o["targets_shown"] = r.targetsShown;
   o["winner"] = r.winner;
   JsonArray players = o["players"].to<JsonArray>();
   for (uint8_t p = 0; p < r.playerCount; ++p) {
@@ -173,6 +176,8 @@ String orders(const std::vector<Order>& list, uint32_t nowMs) {
     j["age_s"] = (nowMs - o.createdMs) / 1000;
     j["mode"] = static_cast<uint8_t>(o.req.mode);
     j["duration_s"] = o.req.durationS;
+    j["difficulty"] = static_cast<uint8_t>(o.req.difficulty);
+    j["targets"] = game::targetCount(o.req.durationS, o.req.timing);
     j["trial"] = o.req.sale.trial;
     j["total"] = o.req.sale.total;
     JsonArray players = j["players"].to<JsonArray>();
