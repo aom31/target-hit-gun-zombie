@@ -5,6 +5,8 @@
 #include <ArduinoJson.h>
 #include <WiFi.h>
 
+#include <algorithm>
+#include <cstring>
 #include <memory>
 
 #include "history_store.h"
@@ -21,8 +23,10 @@ constexpr uint8_t kMaxBadPins = 5;
 constexpr uint32_t kPinLockoutMs = 60000;
 constexpr const char* kBom = "\xEF\xBB\xBF";  // so Excel reads Thai names correctly
 
-// URLs phones probe to detect a captive portal; answering with a redirect makes
-// the OS pop up the game page right after joining the Wi-Fi.
+// URLs phones and computers probe to detect a captive portal; answering with a
+// redirect makes the OS pop up the game page right after joining the Wi-Fi. Once
+// a device has opened the game they get the "internet OK" answer instead (see
+// answerProbe), otherwise the OS keeps popping the page up again on every re-check.
 constexpr const char* kProbePaths[] = {
     "/generate_204", "/gen_204",       "/hotspot-detect.html", "/library/test/success.html",
     "/connecttest.txt", "/ncsi.txt",   "/success.txt",         "/canonical.html",
@@ -117,16 +121,21 @@ void WebServer::begin(SdArchive& archive, Callbacks callbacks) {
   });
   WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { noteWebActivity(); },
                ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+  WiFi.onEvent(
+      [this](arduino_event_id_t, arduino_event_info_t info) {
+        portalLease(info.wifi_ap_staipassigned.ip.addr, info.wifi_ap_staipassigned.mac);
+      },
+      ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED);
 
   addDataRoutes();
   addCaptivePortalRoutes();
 
   server_.serveStatic("/", storage::web(), "/www/").setDefaultFile("index.html").setCacheControl("no-cache");
 
-  server_.onNotFound([](AsyncWebServerRequest* req) {
+  server_.onNotFound([this](AsyncWebServerRequest* req) {
     // Anything addressed to another host is a captive-portal probe: send it to the game.
     if (req->host() != WiFi.softAPIP().toString()) {
-      req->redirect(portalUrl());
+      answerProbe(req);
     } else {
       req->send(404, "text/plain", "Not found");
     }
@@ -285,13 +294,100 @@ void WebServer::restoreDone(AsyncWebServerRequest* req) {
 
 void WebServer::addCaptivePortalRoutes() {
   for (const char* path : kProbePaths) {
-    server_.on(path, HTTP_ANY, [](AsyncWebServerRequest* req) { req->redirect(portalUrl()); });
+    server_.on(path, HTTP_ANY, [this](AsyncWebServerRequest* req) { answerProbe(req); });
   }
+}
+
+void WebServer::answerProbe(AsyncWebServerRequest* req) {
+  if (!portalDone(req->client()->remoteIP())) {
+    req->redirect(portalUrl());
+    return;
+  }
+  // The exact answer each OS expects when the internet works.
+  const String& url = req->url();
+  if (url == "/hotspot-detect.html" || url == "/library/test/success.html") {  // Apple
+    req->send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+  } else if (url == "/connecttest.txt") {  // Windows 10/11
+    req->send(200, "text/plain", "Microsoft Connect Test");
+  } else if (url == "/ncsi.txt") {  // older Windows
+    req->send(200, "text/plain", "Microsoft NCSI");
+  } else if (url == "/success.txt") {  // Firefox
+    req->send(200, "text/plain", "success\n");
+  } else if (url == "/canonical.html") {  // Firefox
+    req->send(200, "text/html",
+              "<meta http-equiv=\"refresh\" content=\"0;url=https://support.mozilla.org/kb/captive-portal\"/>");
+  } else {  // Android / ChromeOS generate_204, and anything else
+    req->send(204);
+  }
+}
+
+void WebServer::portalOpened(uint32_t ip) {
+  std::lock_guard<std::mutex> lock(portalMutex_);
+  for (PortalClient& c : portal_) {
+    if (c.ip == ip) {
+      c.done = true;
+      return;
+    }
+  }
+  // Not seen by DHCP (e.g. after a hub restart): remember it without a MAC.
+  for (PortalClient& c : portal_) {
+    if (c.ip == 0) {
+      c.ip = ip;
+      c.done = true;
+      return;
+    }
+  }
+  portal_[0] = PortalClient{};  // table full (more devices than leases): reuse a slot
+  portal_[0].ip = ip;
+  portal_[0].done = true;
+}
+
+void WebServer::portalLease(uint32_t ip, const uint8_t* mac) {
+  std::lock_guard<std::mutex> lock(portalMutex_);
+  PortalClient* slot = nullptr;
+  for (PortalClient& c : portal_) {
+    if (c.ip == ip) slot = &c;
+  }
+  if (slot) {
+    // The same device coming back keeps its state; a new device on this IP starts over.
+    const bool known = std::any_of(slot->mac, slot->mac + 6, [](uint8_t b) { return b != 0; });
+    if (known && memcmp(slot->mac, mac, 6) != 0) slot->done = false;
+    memcpy(slot->mac, mac, 6);
+    return;
+  }
+  for (PortalClient& c : portal_) {
+    if (c.ip == 0) {
+      slot = &c;
+      break;
+    }
+  }
+  if (!slot) {
+    // Full: drop a device that never opened the game, else the first slot.
+    slot = &portal_[0];
+    for (PortalClient& c : portal_) {
+      if (!c.done) {
+        slot = &c;
+        break;
+      }
+    }
+  }
+  *slot = PortalClient{};
+  slot->ip = ip;
+  memcpy(slot->mac, mac, 6);
+}
+
+bool WebServer::portalDone(uint32_t ip) {
+  std::lock_guard<std::mutex> lock(portalMutex_);
+  for (const PortalClient& c : portal_) {
+    if (c.ip == ip) return c.done;
+  }
+  return false;
 }
 
 void WebServer::handleWs(AsyncWebSocketClient* client, AwsEventType type, void* arg, uint8_t* data, size_t len) {
   switch (type) {
     case WS_EVT_CONNECT:
+      portalOpened(client->remoteIP());
       if (cb_.onConnect) cb_.onConnect(client->id());
       break;
     case WS_EVT_DISCONNECT:

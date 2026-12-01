@@ -16,6 +16,7 @@
 #include <DNSServer.h>
 #include <ESPAsyncWebServer.h>
 
+#include <array>
 #include <functional>
 #include <mutex>
 
@@ -55,6 +56,13 @@ class WebServer {
  private:
   void handleWs(AsyncWebSocketClient* client, AwsEventType type, void* arg, uint8_t* data, size_t len);
   void addCaptivePortalRoutes();
+  void answerProbe(AsyncWebServerRequest* req);
+  // Captive portal, once per device: a device that has opened the game (its WebSocket
+  // connected) gets "internet OK" answers to its probes from then on, so its OS stops
+  // popping the sign-in window up again. Forgotten when DHCP gives that IP to another device.
+  void portalOpened(uint32_t ip);
+  void portalLease(uint32_t ip, const uint8_t* mac);
+  bool portalDone(uint32_t ip);
   void addDataRoutes();
   bool checkPin(AsyncWebServerRequest* req);
   void sendBackup(AsyncWebServerRequest* req);
@@ -80,6 +88,13 @@ class WebServer {
   bool restoreOk_ = false;
   String restoreError_;
   uint32_t lastCleanupMs_ = 0;
+  struct PortalClient {
+    uint32_t ip = 0;
+    uint8_t mac[6] = {};
+    bool done = false;  // opened the game: answer its probes with "internet OK"
+  };
+  std::mutex portalMutex_;  // WiFi events and the async_tcp task both use portal_
+  std::array<PortalClient, 16> portal_{};
 };
 
 }  // namespace tr::hub

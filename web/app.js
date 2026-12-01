@@ -180,7 +180,7 @@
       }
     },
     beep(freq, ms, volume = 0.25) {
-      if (!this.ctx) return;
+      if (!this.ctx || !S.soundOn) return;
       const t = this.ctx.currentTime;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -256,7 +256,7 @@
         });
     },
     async start(offsetMs) {
-      if (!(await (this.primed ?? Promise.resolve(false)))) return;
+      if (!S.soundOn || !(await (this.primed ?? Promise.resolve(false)))) return;
       try {
         this.el.currentTime = Math.max(0, offsetMs / 1000);
         await this.el.play();
@@ -275,17 +275,17 @@
     },
   };
 
-  // Background music: only on the big screen (#screen, the one on the range speakers),
-  // from the moment shooting starts until the game ends. Put the file at
+  // Background music: on every screen showing the game (phones and the big screen),
+  // from the moment shooting starts until the game ends, unless that device has its
+  // sound turned off (button on the play screen, S.soundOn). Put the file at
   // web/sounds/bgm.mp3; it loops, so a short track is fine. No file = silence.
-  // Browsers only allow audio after a tap on the page, so the first tap on the big
-  // screen (the one that makes it full screen) unlocks it.
+  // Browsers only allow audio after a tap on the page, so the first tap unlocks it.
   const Music = {
     el: null,
     want: false,
     volume: 0.6,
     unlock() {
-      if (!S.kiosk || this.el) return;
+      if (!S.soundOn || this.el) return;
       const el = new Audio('sounds/bgm.mp3');
       el.loop = true;
       el.volume = this.volume;
@@ -301,24 +301,28 @@
         })
         .catch(() => (el.muted = false));
     },
-    play() {
-      this.want = true;
-      if (S.kiosk) this.el?.play().catch(() => {});
-    },
-    pause() {
-      this.want = false;
-      this.el?.pause();
-    },
-    stop() {
-      this.want = false;
-      if (!this.el) return;
-      this.el.pause();
-      this.el.currentTime = 0;
+    // Playing exactly while this device shows a running game with sound on.
+    sync() {
+      const here = S.soundOn && route() === 'play';
+      const state = S.game?.state;
+      if (here && state === 'running') {
+        this.want = true;
+        if (this.el?.paused) this.el.play().catch(() => {});
+      } else if (here && state === 'paused') {
+        this.want = false;
+        this.el?.pause();
+      } else {
+        this.want = false;
+        if (this.el && (!this.el.paused || this.el.currentTime)) {
+          this.el.pause();
+          this.el.currentTime = 0;
+        }
+      }
     },
   };
 
-  // Scored-hit sounds: only on the big screen (the mannequins have no speaker), on top
-  // of the music. A random file from web/sounds/hits/ each hit (with 3+ files, never the
+  // Scored-hit sounds: on every screen showing the game with sound on (the mannequins
+  // have no speaker), on top of the music. A random file from web/sounds/hits/ each hit (with 3+ files, never the
   // same one twice in a row). Decoded into memory once so a hit plays with no network delay; a new hit
   // on a mannequin cuts that mannequin's previous sound.
   const HitSound = {
@@ -332,7 +336,7 @@
     // Files are numbered 001, 002, … with no gaps: load until the first missing one.
     async preload() {
       const ctx = Sound.ctx;
-      if (!S.kiosk || !ctx || this.loading || this.buffers.size) return;
+      if (!S.soundOn || !ctx || this.loading || this.buffers.size) return;
       this.loading = true;
       for (let track = 1; track <= this.MAX_TRACKS; track++) {
         try {
@@ -347,7 +351,7 @@
     },
     play(lane) {
       const ctx = Sound.ctx;
-      if (!S.kiosk || !ctx) return;
+      if (!ctx) return;
       if (!this.buffers.size) return void this.preload();
       const tracks = [...this.buffers.keys()];
       // Skip the last one only with 3+ files; with 2 that would be a fixed A, B, A, B.
@@ -366,6 +370,16 @@
       source.connect(gain).connect(ctx.destination);
       source.start();
       this.playing[lane] = source;
+    },
+    stopAll() {
+      this.playing.forEach((src) => {
+        try {
+          src?.stop();
+        } catch {
+          /* already finished */
+        }
+      });
+      this.playing = [];
     },
   };
 
@@ -583,6 +597,7 @@
     ranking: saved.get('ranking', null),
     members: saved.get('members', []), // members signed in on this phone: [{ id, name, token, key }]
     kiosk: saved.get('kiosk', false), // big screen at the range (#screen)
+    soundOn: saved.get('sound', true), // game sounds on this device (button on the play screen)
     memberSlot: null,   // player slot waiting for a sign-in/sign-up answer
     orders: [],         // open paid-game orders from the hub
     ordersSeen: false,  // the first orders list has arrived (don't announce what was already there)
@@ -862,9 +877,6 @@
 
     const now = m.game.state;
     if (now !== prev) {
-      if (now === 'running') Music.play();
-      else if (now === 'paused') Music.pause();
-      else Music.stop();
       if (now === 'countdown' || now === 'running' || now === 'paused') {
         if (prev == null || prev === 'idle' || prev === 'finished') {
           S.feed = [];
@@ -891,6 +903,7 @@
         S.startedHere = false;
       }
     }
+    Music.sync();
     if (route() === 'pay') Views.pay.updateStart();
     if (route() === 'admin') Admin.renderStatus();
     if (route() === 'play') Play.update();
@@ -906,8 +919,8 @@
       combo.streak += 1;
       combo.best = Math.max(combo.best, combo.streak);
       text = `+${e.points} ${zoneName(e.zone)}`;
-      // Big screen: a random hit sound file instead of the beep.
-      if (S.kiosk && HitSound.buffers.size) HitSound.play(e.lane);
+      // A random hit sound file instead of the beep, once loaded.
+      if (S.soundOn && route() === 'play' && HitSound.buffers.size) HitSound.play(e.lane);
       else Sound.hit();
       vibrate(40);
     } else if (e.kind === 'tap') {
@@ -1007,6 +1020,7 @@
     window.scrollTo(0, 0);
     if (name !== 'play') $('#countdown').hidden = true;
     document.body.dataset.route = name;
+    Music.sync(); // stops when leaving the play screen
     $$('#tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === TABS[name]));
   }
 
@@ -1025,6 +1039,8 @@
     crown: '<path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5z"/>',
     skull: '<path d="M12 3a8 8 0 0 0-8 8c0 2.6 1.3 4.6 3 6v3h10v-3c1.7-1.4 3-3.4 3-6a8 8 0 0 0-8-8z"/><circle cx="9" cy="12" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><path d="M10 20v-2M14 20v-2"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    sound: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    mute: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="m16 9 6 6M22 9l-6 6"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
     share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
@@ -1712,6 +1728,7 @@
     html() {
       return `
         <div class="hud">
+          <button class="sound-btn" id="sound-btn" type="button"></button>
           <div class="clock num" id="clock">0:00</div>
           <div class="muted small num" id="target-count"></div>
           <div class="time-bar"><i id="time-fill"></i></div>
@@ -1732,6 +1749,21 @@
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
+      this.showSound();
+      $('#sound-btn', root).addEventListener('click', () => {
+        S.soundOn = !S.soundOn;
+        saved.set('sound', S.soundOn);
+        this.showSound();
+        if (S.soundOn) {
+          // This tap is the gesture browsers need before they play audio.
+          Sound.unlock();
+          Music.unlock();
+          HitSound.preload();
+        } else {
+          HitSound.stopAll();
+        }
+        Music.sync();
+      });
       this.bindHold($('#stop-btn', root), () => send({ t: 'stop' }));
       $('#figures', root).addEventListener('click', (ev) => {
         const zone = ev.target.closest('.zone');
@@ -1746,6 +1778,14 @@
         this.raf = requestAnimationFrame(loop);
       };
       this.raf = requestAnimationFrame(loop);
+    },
+    showSound() {
+      const btn = $('#sound-btn');
+      if (!btn) return;
+      btn.innerHTML = icon(S.soundOn ? 'sound' : 'mute');
+      btn.setAttribute('aria-pressed', String(S.soundOn));
+      btn.setAttribute('aria-label', S.soundOn ? t('ปิดเสียง') : t('เปิดเสียง'));
+      btn.title = btn.getAttribute('aria-label');
     },
     bindHold(btn, action) {
       let timer = 0;
@@ -3883,7 +3923,7 @@
     });
     document.addEventListener('pointerdown', () => Sound.unlock(), { once: true });
     document.addEventListener('pointerdown', () => {
-      // No-ops except on the big screen, and only the first time there.
+      // Loads the music and hit sounds on the first tap (no-ops after that, or with sound off).
       Music.unlock();
       HitSound.preload();
     });

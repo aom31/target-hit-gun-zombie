@@ -224,6 +224,8 @@
     'เกมหยุดชั่วคราว': 'Game paused',
     'เล่นต่อ': 'Resume',
     'กดค้างเพื่อหยุดเกม': 'Hold to stop the game',
+    'ปิดเสียง': 'Sound off',
+    'เปิดเสียง': 'Sound on',
     'เกมแรกของโหมดนี้': 'First game in this mode',
     'ทำลายสถิติ!': 'New record!',
     'เสมออันดับ 1': 'Tied for #1',

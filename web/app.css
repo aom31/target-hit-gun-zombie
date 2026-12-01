@@ -719,3 +719,12 @@ body.kiosk .open-here { display: none !important; }
   body.kiosk[data-route="play"] .figure svg { width: auto; max-width: 100%; height: min(66vh, 860px); }
 }
 body.kiosk .target-call { font-size: clamp(28px, 4vw, 56px); }
+
+/* Play screen: game sounds on/off for this device (music + hit sounds + beeps). */
+.hud { position: relative; }
+.sound-btn {
+  position: absolute; top: 4px; right: 0; z-index: 2; width: 44px; height: 44px; display: grid; place-items: center;
+  border-radius: 50%; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); cursor: pointer; padding: 0;
+}
+.sound-btn .ico { width: 22px; height: 22px; }
+.sound-btn[aria-pressed="false"] { color: var(--muted); }
