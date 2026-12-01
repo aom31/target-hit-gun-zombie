@@ -59,6 +59,7 @@ String startErrorText(StartError e) {
     case StartError::NoZones: return "หุ่นต้องเปิดใช้อย่างน้อย 1 โซน";
     case StartError::NoLanes: return "ยังไม่มีหุ่นออนไลน์";
     case StartError::DuelNeedsBoth: return "โหมดดวลต้องใช้หุ่นทั้ง 2 ตัว";
+    case StartError::DuelNoCommonZone: return "โหมดดวลต้องมีจุดยิงที่เปิดตรงกันบนหุ่นทั้ง 2 ตัวอย่างน้อย 1 จุด";
     case StartError::None: break;
   }
   return "";
@@ -412,6 +413,10 @@ bool App::priceRequest(uint32_t client, JsonObjectConst cmd, StartRequest& req) 
   req.mode = mode == 2 ? GameMode::Duel : mode == 3 ? GameMode::Ipsc : GameMode::Solo;
   req.difficulty = static_cast<Difficulty>(cmd["difficulty"] | 1);
   req.durationS = cmd["duration_s"] | 60;
+  // Fix the pace now: an order plays the number of targets it was sold with.
+  const uint8_t level = req.mode == GameMode::Ipsc ? static_cast<uint8_t>(Difficulty::Hard)
+                                                   : static_cast<uint8_t>(req.difficulty);
+  if (level < game::kDifficultyCount) req.timing = settings_.game.difficulty[level];
 
   // Price the game here, never on the phone.
   const game::PriceList& prices = settings_.pricing;
@@ -686,13 +691,6 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
                                                                  : proto::CommandOp::Reboot;
     link_.sendCommand(node, op);
     reply(client, msg::ok(type));
-  } else if (strcmp(type, "sound_test") == 0) {
-    if (!validNode(cmd, node)) return reply(client, msg::error("bad_request", "ไม่มีหุ่นหมายเลขนี้"));
-    if (!registry_.node(node).online) {
-      return reply(client, msg::error("node_offline", String("หุ่น ") + node + " ยังไม่ออนไลน์"));
-    }
-    playHitSound(node);
-    reply(client, msg::ok(type, String("สั่งหุ่น ") + node + " เล่นเสียงแล้ว"));
   } else if (strcmp(type, "tune") == 0) {
     if (!validNode(cmd, node) || !idle) return reply(client, msg::error("bad_request", "จูนได้เฉพาะตอนไม่มีเกม"));
     setTuning(node, cmd["on"] | false);
@@ -919,16 +917,10 @@ void App::setLaneLeds(uint8_t lane, uint8_t zoneMask, const LedSteady& steady, L
 }
 
 void App::onGameEvent(const GameEvent& event) {
-  if (event.kind == game::EventKind::Hit) playHitSound(laneToNodeId(event.lane));
+  // Hit sounds play on the big screen (web/sounds/hits/); the mannequins have no speaker.
   const String json = msg::event(event);
   web_.broadcast(json);
   cloud_.publishEvent(json);
-}
-
-void App::playHitSound(uint8_t node) {
-  if (!registry_.node(node).online) return;
-  const uint8_t track = static_cast<uint8_t>(1 + esp_random() % settings_.hardware.hitTracks);
-  link_.sendSound(node, kHitSoundFolder, track);
 }
 
 void App::onGameFinished(const GameResult& result) {

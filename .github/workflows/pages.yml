@@ -11,7 +11,6 @@ on:
     branches: [main]
     paths:
       - 'web/**'
-      - 'sd-card/01/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -35,10 +34,8 @@ jobs:
 
       - name: Assemble site
         run: |
-          mkdir -p _site/sd-card
+          mkdir -p _site
           cp -r web _site/web
-          # demo.js plays the mannequin hit sounds from ../sd-card/01/
-          cp -r sd-card/01 _site/sd-card/01
           cat > _site/index.html <<'EOF'
           <!doctype html>
           <meta charset="utf-8">
