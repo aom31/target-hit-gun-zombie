@@ -78,8 +78,7 @@ void HubSettings::toJson(JsonObject out, bool includeSecrets) const {
   for (const auto& d : game.difficulty) {
     JsonObject o = diff.add<JsonObject>();
     o["active_ms"] = d.activeMs;
-    o["gap_min_ms"] = d.gapMinMs;
-    o["gap_max_ms"] = d.gapMaxMs;
+    o["targets_per_min"] = d.targetsPerMin;
   }
 
   pricingToJson(out["pricing"].to<JsonObject>(), pricing);
@@ -127,18 +126,32 @@ bool HubSettings::applyGame(JsonObjectConst in, String& error) {
   }
   for (size_t i = 0; i < game::kDifficultyCount; ++i) {
     JsonObjectConst d = diff[i].as<JsonObjectConst>();
+    if (d["targets_per_min"].isNull()) {
+      // Saved by firmware from before the fixed pace (it had gap_min_ms/gap_max_ms):
+      // keep this level's current values rather than drop the whole game section.
+      continue;
+    }
     if (!inRange(d["active_ms"], 300, 20000)) {
       error = "เวลาไฟติดต้องอยู่ระหว่าง 300–20000 ms";
       return false;
     }
-    if (!inRange(d["gap_min_ms"], game::kMinGapMs, 10000) || !inRange(d["gap_max_ms"], game::kMinGapMs, 10000)) {
-      error = "เวลาพักต้องไม่ต่ำกว่า 1000 ms (1 วินาที)";
+    if (!inRange(d["targets_per_min"], game::kMinTargetsPerMin, game::kMaxTargetsPerMin)) {
+      error = String("จำนวนเป้าต่อนาทีต้องอยู่ระหว่าง ") + game::kMinTargetsPerMin + "–" + game::kMaxTargetsPerMin;
       return false;
     }
-    next.difficulty[i] = {d["active_ms"].as<uint32_t>(), d["gap_min_ms"].as<uint32_t>(), d["gap_max_ms"].as<uint32_t>()};
+    game::DifficultyTiming t;
+    t.activeMs = d["active_ms"].as<uint32_t>();
+    t.targetsPerMin = d["targets_per_min"].as<uint16_t>();
+    if (!t.isValid()) {
+      error = String("ระดับที่ ") + (i + 1) + ": ไฟติดนานเกินไปสำหรับ " + t.targetsPerMin +
+              " เป้า/นาที (ต้องดับก่อนเป้าถัดไปอย่างน้อย 1 วินาที ไฟติดได้ไม่เกิน " +
+              (t.slotMs() - game::kMinGapMs) + " ms)";
+      return false;
+    }
+    next.difficulty[i] = t;
   }
   if (!next.isValid()) {
-    error = "เวลาพักต่ำสุดต้องไม่มากกว่าเวลาพักสูงสุด";
+    error = "ค่ากติกาไม่ถูกต้อง";
     return false;
   }
   game = next;
@@ -270,6 +283,19 @@ bool HubSettings::applyNodeTuning(uint8_t lane, JsonObjectConst in, String& erro
     next.zonesEnabled = in["zones_enabled"].as<uint8_t>();
   }
   nodes[lane] = next;
+  return true;
+}
+
+bool HubSettings::applyNodeZones(uint8_t lane, JsonObjectConst in, String& error) {
+  if (lane >= kLaneCount) {
+    error = "ไม่มีหุ่นหมายเลขนี้";
+    return false;
+  }
+  if (!inRange(in["zones_enabled"], 1, kAllZonesMask)) {
+    error = "ต้องเลือกจุดที่ให้ยิงอย่างน้อย 1 จุด";
+    return false;
+  }
+  nodes[lane].zonesEnabled = in["zones_enabled"].as<uint8_t>();
   return true;
 }
 

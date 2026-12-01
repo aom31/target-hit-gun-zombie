@@ -15,6 +15,13 @@
   const ZONES = ['หัว', 'อก', 'ขา', 'แขนซ้าย', 'แขนขวา'];
   const GUN_KINDS = { long: 'ปืนยาว', short: 'ปืนสั้น', electric: 'ปืนไฟฟ้า' };
   const IPSC = 3; // game mode: double tap, always hard
+  const HARD = 2;
+  // Targets a game shows (per player in a duel): the level's pace times the play
+  // time, whatever the shooting speed. Same formula as targetCount() in lib/game/game_types.h.
+  const targetCount = (level, seconds) => {
+    const d = S.hello?.game?.difficulty?.[level];
+    return d?.targets_per_min ? Math.floor((seconds * d.targets_per_min) / 60) : 0;
+  };
   const DIFFICULTY = ['ง่าย', 'ปานกลาง', 'ยาก'];
   const DIFFICULTY_KEYS = ['easy', 'normal', 'hard'];
   const DURATIONS = [30, 60, 90, 120];
@@ -46,6 +53,28 @@
   const HOLD_TO_STOP_MS = 900;
   const COLOR_ORDERS = ['RGB', 'GRB', 'BRG', 'RBG', 'GBR', 'BGR'];
   const MIN_GAP_MS = 1000; // lib/game/game_types.h kMinGapMs
+  const MIN_TARGETS_PER_MIN = 6; // kMinTargetsPerMin
+  const MAX_TARGETS_PER_MIN = 40; // kMaxTargetsPerMin
+
+  // Admin rules form: under each level, the targets every play time on the price list
+  // gives, or why the values can't be saved.
+  function showPacePreview() {
+    [0, 1, 2].forEach((i) => {
+      const out = document.getElementById(`pace-${i}`);
+      if (!out) return;
+      const tpm = Number(document.getElementById(`tpm-${i}`)?.value);
+      const active = Number(document.getElementById(`act-${i}`)?.value);
+      const maxActive = tpm > 0 ? Math.floor(60000 / tpm) - MIN_GAP_MS : 0;
+      if (!(tpm >= MIN_TARGETS_PER_MIN && tpm <= MAX_TARGETS_PER_MIN)) {
+        out.textContent = `เป้าต่อนาทีต้องอยู่ระหว่าง ${MIN_TARGETS_PER_MIN}–${MAX_TARGETS_PER_MIN}`;
+      } else if (active > maxActive) {
+        out.textContent = `ไฟติดนานเกินไป: ที่ ${tpm} เป้า/นาที ไฟติดได้ไม่เกิน ${maxActive} ms`;
+      } else {
+        const durations = S.settings?.pricing?.durations_s ?? S.hello?.pricing?.durations_s ?? [30, 60];
+        out.textContent = durations.map((sec) => `${sec} วิ = ${Math.floor((sec * tpm) / 60)} เป้า`).join(' · ');
+      }
+    });
+  }
 
   // ------------------------------------------------------------------ helpers
 
@@ -151,7 +180,7 @@
       }
     },
     beep(freq, ms, volume = 0.25) {
-      if (!this.ctx) return;
+      if (!this.ctx || !S.soundOn) return;
       const t = this.ctx.currentTime;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -227,7 +256,7 @@
         });
     },
     async start(offsetMs) {
-      if (!(await (this.primed ?? Promise.resolve(false)))) return;
+      if (!S.soundOn || !(await (this.primed ?? Promise.resolve(false)))) return;
       try {
         this.el.currentTime = Math.max(0, offsetMs / 1000);
         await this.el.play();
@@ -243,6 +272,114 @@
       } catch {
         /* nothing playing */
       }
+    },
+  };
+
+  // Background music: on every screen showing the game (phones and the big screen),
+  // from the moment shooting starts until the game ends, unless that device has its
+  // sound turned off (button on the play screen, S.soundOn). Put the file at
+  // web/sounds/bgm.mp3; it loops, so a short track is fine. No file = silence.
+  // Browsers only allow audio after a tap on the page, so the first tap unlocks it.
+  const Music = {
+    el: null,
+    want: false,
+    volume: 0.6,
+    unlock() {
+      if (!S.soundOn || this.el) return;
+      const el = new Audio('sounds/bgm.mp3');
+      el.loop = true;
+      el.volume = this.volume;
+      this.el = el;
+      el.muted = true;
+      Promise.resolve(el.play())
+        .then(() => {
+          if (!this.want) {
+            el.pause();
+            el.currentTime = 0;
+          }
+          el.muted = false;
+        })
+        .catch(() => (el.muted = false));
+    },
+    // Playing exactly while this device shows a running game with sound on.
+    sync() {
+      const here = S.soundOn && route() === 'play';
+      const state = S.game?.state;
+      if (here && state === 'running') {
+        this.want = true;
+        if (this.el?.paused) this.el.play().catch(() => {});
+      } else if (here && state === 'paused') {
+        this.want = false;
+        this.el?.pause();
+      } else {
+        this.want = false;
+        if (this.el && (!this.el.paused || this.el.currentTime)) {
+          this.el.pause();
+          this.el.currentTime = 0;
+        }
+      }
+    },
+  };
+
+  // Scored-hit sounds: on every screen showing the game with sound on (the mannequins
+  // have no speaker), on top of the music. A random file from web/sounds/hits/ each hit (with 3+ files, never the
+  // same one twice in a row). Decoded into memory once so a hit plays with no network delay; a new hit
+  // on a mannequin cuts that mannequin's previous sound.
+  const HitSound = {
+    MAX_TRACKS: 20,
+    volume: 1,
+    buffers: new Map(), // track -> AudioBuffer
+    playing: [],
+    last: 0,
+    loading: false,
+    url: (track) => `sounds/hits/${String(track).padStart(3, '0')}.mp3`,
+    // Files are numbered 001, 002, … with no gaps: load until the first missing one.
+    async preload() {
+      const ctx = Sound.ctx;
+      if (!S.soundOn || !ctx || this.loading || this.buffers.size) return;
+      this.loading = true;
+      for (let track = 1; track <= this.MAX_TRACKS; track++) {
+        try {
+          const r = await fetch(this.url(track));
+          if (!r.ok) break;
+          this.buffers.set(track, await ctx.decodeAudioData(await r.arrayBuffer()));
+        } catch {
+          break;
+        }
+      }
+      this.loading = false;
+    },
+    play(lane) {
+      const ctx = Sound.ctx;
+      if (!ctx) return;
+      if (!this.buffers.size) return void this.preload();
+      const tracks = [...this.buffers.keys()];
+      // Skip the last one only with 3+ files; with 2 that would be a fixed A, B, A, B.
+      const pool = tracks.length >= 3 ? tracks.filter((n) => n !== this.last) : tracks;
+      this.last = pool[Math.floor(Math.random() * pool.length)];
+      const buffer = this.buffers.get(this.last);
+      try {
+        this.playing[lane]?.stop();
+      } catch {
+        /* already finished */
+      }
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      gain.gain.value = this.volume;
+      source.buffer = buffer;
+      source.connect(gain).connect(ctx.destination);
+      source.start();
+      this.playing[lane] = source;
+    },
+    stopAll() {
+      this.playing.forEach((src) => {
+        try {
+          src?.stop();
+        } catch {
+          /* already finished */
+        }
+      });
+      this.playing = [];
     },
   };
 
@@ -460,6 +597,7 @@
     ranking: saved.get('ranking', null),
     members: saved.get('members', []), // members signed in on this phone: [{ id, name, token, key }]
     kiosk: saved.get('kiosk', false), // big screen at the range (#screen)
+    soundOn: saved.get('sound', true), // game sounds on this device (button on the play screen)
     memberSlot: null,   // player slot waiting for a sign-in/sign-up answer
     orders: [],         // open paid-game orders from the hub
     ordersSeen: false,  // the first orders list has arrived (don't announce what was already there)
@@ -482,6 +620,8 @@
   const offlineIds = () => [1, 2].filter((id) => !onlineIds().includes(id));
   // A mannequin sits out a game when the hub left it out at start (solo with one offline).
   const laneUsed = (lane) => S.game?.lanes?.[lane]?.in_use !== false;
+  // Zones a mannequin plays (bit z = zone z), set per mannequin on the admin page.
+  const laneZones = (lane) => S.settings?.nodes?.[lane]?.zones_enabled ?? S.hello?.lane_zones?.[lane] ?? (1 << ZONES.length) - 1;
   const gameNodesOnline = () => [0, 1].every((l) => !laneUsed(l) || onlineIds().includes(l + 1));
   const anySim = () => S.nodes.some((n) => n.sim);
   // Tap-to-shoot on a lane: demo, admin with the toggle, or anyone while that mannequin is simulated.
@@ -630,6 +770,7 @@
         if (S.hello) {
           S.hello.game = m.game;
           S.hello.pricing = m.pricing;
+          if (m.lane_zones) S.hello.lane_zones = m.lane_zones;
         }
         if (route() === 'setup') render();
         break;
@@ -762,6 +903,7 @@
         S.startedHere = false;
       }
     }
+    Music.sync();
     if (route() === 'pay') Views.pay.updateStart();
     if (route() === 'admin') Admin.renderStatus();
     if (route() === 'play') Play.update();
@@ -777,7 +919,9 @@
       combo.streak += 1;
       combo.best = Math.max(combo.best, combo.streak);
       text = `+${e.points} ${zoneName(e.zone)}`;
-      Sound.hit();
+      // A random hit sound file instead of the beep, once loaded.
+      if (S.soundOn && route() === 'play' && HitSound.buffers.size) HitSound.play(e.lane);
+      else Sound.hit();
       vibrate(40);
     } else if (e.kind === 'tap') {
       // IPSC: first round landed, the target waits for the second.
@@ -876,6 +1020,7 @@
     window.scrollTo(0, 0);
     if (name !== 'play') $('#countdown').hidden = true;
     document.body.dataset.route = name;
+    Music.sync(); // stops when leaving the play screen
     $$('#tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === TABS[name]));
   }
 
@@ -894,6 +1039,8 @@
     crown: '<path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5z"/>',
     skull: '<path d="M12 3a8 8 0 0 0-8 8c0 2.6 1.3 4.6 3 6v3h10v-3c1.7-1.4 3-3.4 3-6a8 8 0 0 0-8-8z"/><circle cx="9" cy="12" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><path d="M10 20v-2M14 20v-2"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    sound: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    mute: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="m16 9 6 6M22 9l-6 6"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
     share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
@@ -1205,13 +1352,13 @@
             </div>
             ${
               st.mode === IPSC
-                ? `<p class="hint">${t('ระดับยาก · ต้องยิงโดน 2 นัดก่อนไฟดับ เป้านั้นจึงนับคะแนน')}</p>`
+                ? `<p class="hint">${t('ระดับยาก · ต้องยิงโดน 2 นัดก่อนไฟดับ เป้านั้นจึงนับคะแนน')} · <b id="ipsc-targets"></b></p>`
                 : `<h2>${t('ความยาก')}</h2>
             <div class="chips" id="difficulty">
               ${DIFFICULTY.map(
                 (label, i) =>
                   `<button class="chip diff-${i}" type="button" data-v="${i}" aria-pressed="${i === st.difficulty}">${t(label)}${
-                    diff[i] ? ` <small>${t('ไฟ {s} วิ', { s: (diff[i].active_ms / 1000).toFixed(1) })}</small>` : ''
+                    diff[i] ? ` <small id="diff-info-${i}"></small>` : ''
                   }</button>`,
               ).join('')}
             </div>`
@@ -1232,8 +1379,23 @@
           <a class="btn ghost block" href="#home">${t('กลับ')}</a>
         </div>`;
     },
+    // What each level gives for the chosen play time, so the customer sees it before paying.
+    showTargets(root) {
+      const st = S.setup;
+      const seconds = st.trial ? pricing().trial_s : st.duration;
+      const diff = S.hello?.game?.difficulty ?? [];
+      diff.forEach((d, i) => {
+        const el = $(`#diff-info-${i}`, root);
+        if (el) el.textContent = t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: (d.active_ms / 1000).toFixed(1) });
+      });
+      const ipsc = $('#ipsc-targets', root);
+      if (ipsc) ipsc.textContent = t('{n} เป้า', { n: targetCount(HARD, seconds) });
+    },
     mount(root) {
-      const refresh = () => this.refreshRecord(root);
+      const refresh = () => {
+        this.showTargets(root);
+        this.refreshRecord(root);
+      };
       const pick = (groupId, key) =>
         $(`#${groupId}`, root).addEventListener('click', (ev) => {
           const chip = ev.target.closest('.chip');
@@ -1277,6 +1439,7 @@
       });
       updateStartAvailability();
       this.refreshPrice(root);
+      this.showTargets(root);
       Stats.load().then(refresh);
     },
     onMemberClick(ev, root) {
@@ -1465,7 +1628,9 @@
         return;
       }
       const p = pricing() ?? {};
-      const what = o.trial ? t('ทดลองเล่น {s} วิ', { s: o.duration_s }) : t('{s} วิ', { s: o.duration_s });
+      const what = `${o.trial ? t('ทดลองเล่น {s} วิ', { s: o.duration_s }) : t('{s} วิ', { s: o.duration_s })}${
+        o.targets ? ` · ${t('{n} เป้า', { n: o.targets })}` : ''
+      }`;
       const lines = `<ul class="price-lines">${o.players
         .map(
           (pl) => `<li><span>${o.players.length > 1 ? `${esc(pl.name)} · ` : ''}${pl.gun ? `${esc(pl.gun)} · ` : ''}${what}</span>
@@ -1563,7 +1728,9 @@
     html() {
       return `
         <div class="hud">
+          <button class="sound-btn" id="sound-btn" type="button"></button>
           <div class="clock num" id="clock">0:00</div>
+          <div class="muted small num" id="target-count"></div>
           <div class="time-bar"><i id="time-fill"></i></div>
         </div>
         <div class="panel paused-panel stack" id="paused" hidden>
@@ -1574,7 +1741,7 @@
         <div id="challenge-bar"></div>
         <div class="scoreboard" id="scoreboard"></div>
         <div class="figures" id="figures">
-          ${[0, 1].map((l) => `<div class="panel figure" data-lane="${l}"><div class="label" id="fig-label-${l}">${t('หุ่น {n}', { n: l + 1 })}</div>${figureSvg(l)}</div>`).join('')}
+          ${[0, 1].map((l) => `<div class="panel figure" data-lane="${l}"><div class="label" id="fig-label-${l}">${t('หุ่น {n}', { n: l + 1 })}</div>${figureSvg(l)}<div class="target-call" id="call-${l}" aria-live="polite"></div></div>`).join('')}
         </div>
         <ul class="feed" id="feed"></ul>
         <button class="btn danger block hold" id="stop-btn" type="button" ${CLOUD ? 'hidden' : ''}><span class="fill"></span>${t('กดค้างเพื่อหยุดเกม')}</button>
@@ -1582,6 +1749,21 @@
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
+      this.showSound();
+      $('#sound-btn', root).addEventListener('click', () => {
+        S.soundOn = !S.soundOn;
+        saved.set('sound', S.soundOn);
+        this.showSound();
+        if (S.soundOn) {
+          // This tap is the gesture browsers need before they play audio.
+          Sound.unlock();
+          Music.unlock();
+          HitSound.preload();
+        } else {
+          HitSound.stopAll();
+        }
+        Music.sync();
+      });
       this.bindHold($('#stop-btn', root), () => send({ t: 'stop' }));
       $('#figures', root).addEventListener('click', (ev) => {
         const zone = ev.target.closest('.zone');
@@ -1596,6 +1778,14 @@
         this.raf = requestAnimationFrame(loop);
       };
       this.raf = requestAnimationFrame(loop);
+    },
+    showSound() {
+      const btn = $('#sound-btn');
+      if (!btn) return;
+      btn.innerHTML = icon(S.soundOn ? 'sound' : 'mute');
+      btn.setAttribute('aria-pressed', String(S.soundOn));
+      btn.setAttribute('aria-label', S.soundOn ? t('ปิดเสียง') : t('เปิดเสียง'));
+      btn.title = btn.getAttribute('aria-label');
     },
     bindHold(btn, action) {
       let timer = 0;
@@ -1706,6 +1896,8 @@
         clock.classList.toggle('low', g.state === 'running' && remaining < 10000);
         $('#time-fill').style.width = `${clamp((remaining / (g.duration_s * 1000)) * 100, 0, 100)}%`;
       }
+      const count = $('#target-count');
+      if (count) count.textContent = g.targets ? t('เป้า {a}/{b}', { a: g.targets_shown ?? 0, b: g.targets }) : '';
 
       const overlay = $('#countdown');
       if (g.state === 'countdown') {
@@ -1725,18 +1917,17 @@
         this.lastCountdown = null;
       }
 
-      const t = performance.now();
+      const nowPerf = performance.now(); // not `t`: that would shadow the translator used above
       $$('#figures .zone').forEach((el) => {
         const lane = Number(el.dataset.lane);
         const zone = Number(el.dataset.zone);
         const flash = S.flashes[`${lane}:${zone}`];
         const lit = g.state === 'running' && g.lanes?.[lane]?.phase === 'active' && g.lanes[lane].target === zone;
-        const flashing = flash && flash.until > t ? flash.kind : null;
+        const flashing = flash && flash.until > nowPerf ? flash.kind : null;
         el.classList.toggle('lit', lit && !flashing);
         el.classList.toggle('hit', flashing === 'hit');
         el.classList.toggle('wrong', flashing === 'wrong');
-        const enabled = S.settings?.nodes?.[lane]?.zones_enabled;
-        el.classList.toggle('disabled', enabled != null && !(enabled & (1 << zone)));
+        el.classList.toggle('disabled', !(laneZones(lane) & (1 << zone)));
       });
       for (let lane = 0; lane < LANES; lane++) {
         const ret = $(`#ret-${lane}`);
@@ -1748,6 +1939,13 @@
           ret.setAttribute('transform', `translate(${c.x} ${c.y})`);
         }
         ret.classList.toggle('on', on);
+        // Name of the lit spot under the mannequin, readable from across the range.
+        const call = $(`#call-${lane}`);
+        if (call) {
+          const text = on ? `${l.target + 1} · ${zoneName(l.target)}` : '';
+          if (call.textContent !== text) call.textContent = text;
+          call.classList.toggle('on', on);
+        }
       }
     },
   };
@@ -2963,6 +3161,26 @@
             <div class="stack" id="nodes-detail"></div>
           </details>
 
+          <details class="card" id="zones-card">
+            <summary>จุดที่ให้ยิงของแต่ละหุ่น</summary>
+            <div class="stack">
+              <p class="muted small">เลือกจุดที่ต่อ piezo ไว้และต้องการให้ยิง หุ่นแต่ละตัวตั้งได้ไม่เหมือนกัน อย่างน้อย 1 จุด เกมจะสุ่มไฟเฉพาะจุดที่เลือก จุดที่ไม่ได้เลือกจะไม่นับคะแนนและไม่หักคะแนน</p>
+              ${Array.from({ length: LANES }, (_, l) => l + 1)
+                .map(
+                  (id) => `<div data-zone-node="${id}">
+                    <div class="row"><b>หุ่น ${id}</b><span class="muted small" id="zone-sum-${id}"></span></div>
+                    <div class="chips" style="margin-top:6px">${ZONES.map(
+                      (z, i) => `<button class="chip" type="button" data-zone-pick="${id}:${i}" aria-pressed="true">${i + 1} ${z}</button>`,
+                    ).join('')}</div>
+                    <button class="btn primary small" type="button" data-zone-save="${id}" style="margin-top:8px">บันทึกหุ่น ${id}</button>
+                  </div>`,
+                )
+                .join('')}
+              <p class="small" id="zone-duel-note" hidden>หมายเหตุ: หุ่นสองตัวตั้งจุดไม่เหมือนกัน โหมดดวลยังเล่นได้ แต่สองฝั่งจะยิงคนละจุด คะแนนอาจไม่เท่ากัน</p>
+              <p class="muted small">เปลี่ยนได้เฉพาะตอนไม่มีเกม</p>
+            </div>
+          </details>
+
           <details class="card">
             <summary>จูนเซนเซอร์</summary>
             <div class="stack">
@@ -2974,7 +3192,6 @@
                 <div>
                   <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="10" max="4095" id="thr-${i}" required></label>`).join('')}</div>
                 </div>
-                <div class="grid-5">${ZONES.map((z, i) => `<label class="toggle small" style="justify-content:center"><input type="checkbox" id="zen-${i}"> ใช้</label>`).join('')}</div>
                 <button class="btn primary" type="submit">บันทึก threshold</button>
               </form>
               <div class="card stack" style="background:var(--surface-2)">
@@ -3033,14 +3250,16 @@
               <label class="field">คะแนนที่หักเมื่อยิงผิดจุด<input type="number" min="0" max="100" id="penalty" required></label>
               <label class="field">ช่วงผ่อนผันหลังไฟดับ (ms)<input type="number" min="0" max="1000" id="grace" required></label>
               ${DIFFICULTY.map(
-                (d, i) => `<div><span class="mini-label" style="text-align:left">${d} (ms): ไฟติด · พักต่ำสุด · พักสูงสุด</span>
-                  <div class="grid-3">
+                (d, i) => `<div><span class="mini-label" style="text-align:left">${d}: เป้าต่อนาที · ไฟติด (ms)</span>
+                  <div class="grid-2">
+                    <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
                     <input type="number" min="300" max="20000" id="act-${i}" required>
-                    <input type="number" min="${MIN_GAP_MS}" max="10000" id="gmin-${i}" required>
-                    <input type="number" min="${MIN_GAP_MS}" max="10000" id="gmax-${i}" required>
-                  </div></div>`,
+                  </div>
+                  <p class="muted small" id="pace-${i}"></p></div>`,
               ).join('')}
-              <p class="muted small">เวลาพักระหว่างเป้าต้องไม่ต่ำกว่า ${MIN_GAP_MS / 1000} วินาที เพื่อให้ผู้เล่นเล็งเป้าถัดไปทัน</p>
+              <p class="muted small">จำนวนเป้าต่อเกมขึ้นกับระดับและเวลาเล่นเท่านั้น ยิงเร็วหรือช้าก็ได้เท่ากัน (ดวล: คนละเท่านี้ · คนเดียว: รวมทุกหุ่น)
+                ลูกค้าเห็นจำนวนเป้าก่อนจ่ายเงิน และใบสั่งที่จ่ายแล้วจะเล่นตามจำนวนตอนจ่าย
+                ไฟต้องดับก่อนเป้าถัดไปอย่างน้อย ${MIN_GAP_MS / 1000} วินาที: ไฟติดได้ไม่เกิน 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} ms</p>
               <button class="btn primary" type="submit">บันทึกกติกา</button>
             </form>
           </details>
@@ -3057,8 +3276,6 @@
               <label class="field">ความเร็วสัญญาณไฟ
                 <select id="hw-khz"><option value="800">800 kHz (ปกติ)</option><option value="400">400 kHz (รุ่นเก่า)</option></select>
               </label>
-              <label class="field">ความดังลำโพงที่หุ่น (0–30) <input type="number" min="0" max="30" id="hw-vol" required></label>
-              <label class="field">จำนวนไฟล์เสียงยิงโดนใน microSD (สุ่มเล่น) <input type="number" min="1" max="20" id="hw-tracks" required></label>
               <button class="btn primary" type="submit">บันทึกและส่งไปที่หุ่น</button>
             </form>
           </details>
@@ -3130,6 +3347,7 @@
     },
 
     mount(root) {
+      this.zonesEditing.clear();  // chips are freshly rendered
       if (!S.admin) {
         $('#pin-form', root).addEventListener('submit', (ev) => {
           ev.preventDefault();
@@ -3153,13 +3371,10 @@
       $('#tune-live', root).addEventListener('change', (ev) => send({ t: 'tune', node: S.tuneNode, on: ev.target.checked }));
       $('#thr-form', root).addEventListener('submit', (ev) => {
         ev.preventDefault();
-        let mask = 0;
-        ZONES.forEach((_, i) => ($(`#zen-${i}`).checked ? (mask |= 1 << i) : 0));
         send({
           t: 'save_node',
           node: S.tuneNode,
           threshold: ZONES.map((_, i) => Number($(`#thr-${i}`).value)),
-          zones_enabled: mask,
         });
       });
       $('#xt-start', root).addEventListener('click', () =>
@@ -3171,6 +3386,21 @@
       });
 
       $('#admin-root', root).addEventListener('click', (ev) => {
+        const pick = ev.target.closest('[data-zone-pick]');
+        if (pick) {
+          pick.setAttribute('aria-pressed', String(pick.getAttribute('aria-pressed') !== 'true'));
+          const node = Number(pick.dataset.zonePick.split(':')[0]);
+          this.zonesEditing.add(node);
+          this.updateZoneSummary(node);
+        }
+        const zoneSave = ev.target.closest('[data-zone-save]');
+        if (zoneSave) {
+          const node = Number(zoneSave.dataset.zoneSave);
+          const mask = this.zoneDraft(node);
+          if (!mask) return toast('ต้องเลือกจุดที่ให้ยิงอย่างน้อย 1 จุด');
+          this.zonesEditing.delete(node);
+          send({ t: 'save_zones', node, zones_enabled: mask });
+        }
         const led = ev.target.closest('[data-led]');
         if (led) {
           const [node, zone] = led.dataset.led.split(':').map(Number);
@@ -3186,6 +3416,7 @@
       $('#sim-tap', root).addEventListener('change', (ev) => (S.simTap = ev.target.checked));
       $('#sim-nodes', root).addEventListener('change', (ev) => send({ t: 'sim_nodes', on: ev.target.checked }));
 
+      $('#game-form', root).addEventListener('input', showPacePreview);
       $('#game-form', root).addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({
@@ -3196,8 +3427,7 @@
             grace_ms: Number($('#grace').value),
             difficulty: DIFFICULTY.map((_, i) => ({
               active_ms: Number($(`#act-${i}`).value),
-              gap_min_ms: Number($(`#gmin-${i}`).value),
-              gap_max_ms: Number($(`#gmax-${i}`).value),
+              targets_per_min: Number($(`#tpm-${i}`).value),
             })),
           },
         });
@@ -3241,8 +3471,6 @@
             brightness: Number($('#hw-bri').value),
             color_order: $('#hw-order').value,
             led_khz: Number($('#hw-khz').value),
-            volume: Number($('#hw-vol').value),
-            hit_tracks: Number($('#hw-tracks').value),
           },
         });
       });
@@ -3403,7 +3631,7 @@
               (o) => `<div class="order-row stack">
           <div class="row"><b>#${o.id} · ${baht(o.total)}</b><span class="spacer"></span>
             <span class="tag ${o.paid ? 'ok' : 'warn'}">${o.paid ? 'จ่ายแล้ว รอเล่น' : 'รอชำระเงิน'}</span></div>
-          <span class="muted small">${modeName(o.mode)} · ${o.trial ? 'ทดลองเล่น ' : ''}${o.duration_s} วิ · ${o.players
+          <span class="muted small">${modeName(o.mode)} · ${o.trial ? 'ทดลองเล่น ' : ''}${o.duration_s} วิ${o.targets ? ` · ${o.targets} เป้า` : ''} · ${o.players
             .map((p) => `${esc(p.name)}${p.gun ? ` (${esc(p.gun)})` : ''}`)
             .join(', ')} · ${o.age_s < 60 ? 'เมื่อสักครู่' : `${Math.floor(o.age_s / 60)} นาทีที่แล้ว`}</span>
           <div class="row">
@@ -3473,6 +3701,42 @@
       $('#pp-name').value = p.payee ?? '';
       this.renderGuns();
     },
+    zonesEditing: new Set(),  // mannequins whose zone chips have unsaved changes
+
+    zoneDraft(node) {
+      let mask = 0;
+      ZONES.forEach((_, i) => {
+        if ($(`[data-zone-pick="${node}:${i}"]`)?.getAttribute('aria-pressed') === 'true') mask |= 1 << i;
+      });
+      return mask;
+    },
+
+    updateZoneSummary(node) {
+      const sum = $(`#zone-sum-${node}`);
+      if (!sum) return;
+      const mask = this.zoneDraft(node);
+      const names = ZONES.filter((_, i) => mask & (1 << i));
+      const saved = S.settings?.nodes?.[node - 1]?.zones_enabled;
+      sum.textContent = `${names.length ? `ยิง ${names.length} จุด: ${names.join(', ')}` : 'ยังไม่ได้เลือก'}${
+        saved != null && saved !== mask ? ' · ยังไม่ได้บันทึก' : ''
+      }`;
+      const masks = (S.settings?.nodes ?? []).map((n) => n.zones_enabled);
+      const note = $('#zone-duel-note');
+      if (note) note.hidden = masks.every((m) => m === masks[0]);
+    },
+
+    fillZones() {
+      (S.settings?.nodes ?? []).forEach((n, l) => {
+        const node = l + 1;
+        // Keep what the admin is still picking; a settings update must not undo it.
+        if (!this.zonesEditing.has(node)) ZONES.forEach((_, i) => {
+          const chip = $(`[data-zone-pick="${node}:${i}"]`);
+          if (chip) chip.setAttribute('aria-pressed', String(Boolean(n.zones_enabled & (1 << i))));
+        });
+        this.updateZoneSummary(node);
+      });
+    },
+
     fillForms() {
       const s = S.settings;
       if (!s || !$('#game-form')) return;
@@ -3496,26 +3760,21 @@
       set('grace', s.game.grace_ms);
       s.game.difficulty.forEach((d, i) => {
         set(`act-${i}`, d.active_ms);
-        set(`gmin-${i}`, d.gap_min_ms);
-        set(`gmax-${i}`, d.gap_max_ms);
+        set(`tpm-${i}`, d.targets_per_min);
       });
+      showPacePreview();
       set('hw-lock', s.hardware.lockout_ms);
       set('hw-arb', s.hardware.arbiter_ms);
       set('hw-bri', s.hardware.brightness);
       set('hw-order', s.hardware.color_order);
       set('hw-khz', String(s.hardware.led_khz));
-      set('hw-vol', s.hardware.volume ?? 25);
-      set('hw-tracks', s.hardware.hit_tracks ?? 1);
       set('wifi-ssid', s.wifi.ssid);
       set('wifi-ch', s.wifi.channel);
       const node = s.nodes[S.tuneNode - 1];
       if (node) {
         node.threshold.forEach((v, i) => set(`thr-${i}`, v));
-        ZONES.forEach((_, i) => {
-          const cb = $(`#zen-${i}`);
-          if (cb) cb.checked = Boolean(node.zones_enabled & (1 << i));
-        });
       }
+      this.fillZones();
     },
 
     updateCloud() {
@@ -3569,7 +3828,6 @@
             <div class="row">
               <button class="btn small" type="button" data-node-action="identify:${id}">กระพริบไฟ</button>
               <button class="btn small" type="button" data-node-action="calibrate:${id}">Calibrate</button>
-              <button class="btn small" type="button" data-node-action="sound_test:${id}">ทดสอบเสียง</button>
               <button class="btn small ghost" type="button" data-node-action="reboot_node:${id}">รีสตาร์ท</button>
             </div>
           </div>`;
@@ -3664,6 +3922,11 @@
       if (document.visibilityState === 'visible' && gameActive()) keepAwake(true);
     });
     document.addEventListener('pointerdown', () => Sound.unlock(), { once: true });
+    document.addEventListener('pointerdown', () => {
+      // Loads the music and hit sounds on the first tap (no-ops after that, or with sound off).
+      Music.unlock();
+      HitSound.preload();
+    });
     updateChrome();
     render();
     hub.connect(onMessage, onStatus);

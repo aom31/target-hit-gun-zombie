@@ -28,20 +28,37 @@ constexpr uint16_t kMinDurationS = 10;
 constexpr uint16_t kMaxDurationS = 600;
 // Players need at least a second between targets to re-aim; shorter gaps feel unfair.
 constexpr uint32_t kMinGapMs = 1000;
+constexpr uint16_t kMinTargetsPerMin = 6;
+constexpr uint16_t kMaxTargetsPerMin = 40;
 
+// A level sets a fixed pace, so the number of targets depends only on the level and
+// the play time, never on how fast anyone shoots: that is what the customer pays for.
 struct DifficultyTiming {
-  uint32_t activeMs;  // how long a target stays lit
-  uint32_t gapMinMs;  // random pause before the next target
-  uint32_t gapMaxMs;
+  uint32_t activeMs = 0;       // how long a target stays lit
+  uint16_t targetsPerMin = 0;  // pace: one target every 60000 / targetsPerMin ms
+
+  uint32_t slotMs() const { return targetsPerMin == 0 ? 0 : 60000u / targetsPerMin; }
+  bool isValid() const {
+    if (activeMs < 300 || activeMs > 20000) return false;
+    if (targetsPerMin < kMinTargetsPerMin || targetsPerMin > kMaxTargetsPerMin) return false;
+    // The target must go out at least kMinGapMs before the next one may light.
+    return slotMs() >= activeMs + kMinGapMs;
+  }
 };
+
+// Targets in a game: per player in a duel, in total for solo / IPSC (spread over
+// whichever mannequins are in play).
+inline uint16_t targetCount(uint16_t durationS, const DifficultyTiming& t) {
+  return static_cast<uint16_t>(static_cast<uint32_t>(durationS) * t.targetsPerMin / 60u);
+}
 
 struct GameSettings {
   std::array<uint8_t, kZoneCount> zonePoints{{5, 2, 3, 4, 4}};
   uint8_t wrongPenalty = 0;
   std::array<DifficultyTiming, kDifficultyCount> difficulty{{
-      {4000, 1500, 2500},
-      {2500, 1000, 1800},
-      {1500, 1000, 1400},
+      {2500, 15},  // easy:   30 s = 7 targets,  60 s = 15
+      {1800, 20},  // normal: 30 s = 10 targets, 60 s = 20
+      {1300, 24},  // hard:   30 s = 12 targets, 60 s = 24
   }};
   uint32_t countdownMs = 5000;  // matches the length of the phone's countdown sound
   uint32_t graceMs = 150;
@@ -56,8 +73,7 @@ struct GameSettings {
     }
     if (wrongPenalty > 100) return false;
     for (const auto& d : difficulty) {
-      if (d.activeMs < 300 || d.activeMs > 20000) return false;
-      if (d.gapMinMs < kMinGapMs || d.gapMinMs > d.gapMaxMs || d.gapMaxMs > 10000) return false;
+      if (!d.isValid()) return false;
     }
     return graceMs <= 1000 && countdownMs <= 10000;
   }
@@ -84,10 +100,14 @@ struct StartRequest {
   // missing or broken); duel needs both.
   std::array<bool, kLaneCount> useLane{{true, true}};
   Sale sale;
+  // Pace fixed when the game was priced, so a paid order plays what was sold even if
+  // the admin changes the levels meanwhile. targetsPerMin 0 = use the current settings.
+  DifficultyTiming timing;
   uint32_t seed = 1;
 };
 
-enum class StartError : uint8_t { None, Busy, BadMode, BadDuration, BadDifficulty, BadName, NoZones, NoLanes, DuelNeedsBoth };
+enum class StartError : uint8_t { None, Busy, BadMode, BadDuration, BadDifficulty, BadName, NoZones, NoLanes, DuelNeedsBoth,
+                                     DuelNoCommonZone };
 
 struct PlayerStats {
   std::string name;
@@ -124,6 +144,8 @@ struct GameSnapshot {
   uint32_t endsAt = 0;
   uint32_t remainingMs = 0;
   uint8_t playerCount = 0;
+  uint16_t targets = 0;       // targets this game will show (per player in a duel)
+  uint16_t targetsShown = 0;  // lit so far
   std::array<PlayerStats, kMaxPlayers> players;
   std::array<LaneView, kLaneCount> lanes;
   uint32_t revision = 0;
@@ -145,6 +167,8 @@ struct GameResult {
   uint16_t durationS = 0;
   EndReason reason = EndReason::Finished;
   uint8_t playerCount = 0;
+  uint16_t targets = 0;       // what was sold (per player in a duel)
+  uint16_t targetsShown = 0;  // fewer only when the game was stopped early
   std::array<PlayerStats, kMaxPlayers> players;
   int8_t winner = -1;  // duel only; -1 for solo or a draw
   Sale sale;

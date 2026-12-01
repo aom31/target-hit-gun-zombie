@@ -5,7 +5,7 @@ DEMO_PORT ?= 8000
 # Flashing the wrong one fails safely: esptool refuses a chip that does not match.
 HUB_ENV ?= hub_s3
 
-.PHONY: test build flash-hub flash-web flash-node flash-bench erase-hub backup sd-card sounds monitor demo clean
+.PHONY: test build flash-hub flash-web flash-node flash-bench erase-hub backup sounds monitor demo clean
 
 HUB_URL ?= http://192.168.4.1
 
@@ -40,20 +40,13 @@ flash-bench:          ## bench-test firmware (no radio)
 monitor:
 	$(PIO) device monitor -p $(PORT) -b 115200
 
-demo:                 ## phone UI against the in-browser simulated hub (plays sd-card/ hit sounds)
+demo:                 ## phone UI against the in-browser simulated hub (hit sounds play on #screen)
 	@echo "open http://localhost:$(DEMO_PORT)/web/?demo"
 	python3 -m http.server $(DEMO_PORT)
 
-sounds:               ## regenerate the placeholder sounds (countdown + sd-card hit sounds)
+sounds:               ## regenerate the placeholder sounds (countdown + web/sounds/hits; overwrites hits 001-003)
 	python3 tools/make_default_countdown.py
 	python3 tools/make_test_hit_sounds.py
-
-sd-card:              ## copy hit sounds to a mannequin microSD: make sd-card SD=/Volumes/NAME
-	@test -n "$(SD)" && test -d "$(SD)" || (echo "usage: make sd-card SD=/Volumes/<card name>" && exit 1)
-	mkdir -p "$(SD)/01"
-	cp sd-card/01/*.mp3 "$(SD)/01/"
-	dot_clean -m "$(SD)"
-	@echo "copied $$(ls sd-card/01/*.mp3 | wc -l | tr -d ' ') sounds; set 'จำนวนไฟล์เสียงยิงโดน' to match in the admin page"
 
 clean:
 	$(PIO) run -t clean

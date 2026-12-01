@@ -1,8 +1,8 @@
-"""Generates placeholder "zombie" hit sounds for the mannequin DFPlayer cards.
+"""Generates placeholder "zombie" hit sounds for the big screen (played on every scoring hit).
 
-Writes sd-card/01/001.mp3 .. 003.mp3: short synthesized growls (no third-party
+Writes web/sounds/hits/001.mp3 .. 003.mp3: short synthesized growls (no third-party
 audio, so they are safe to ship and test with). Replace them with real sound
-effects any time; the rules for names and length are in sd-card/README.md.
+effects any time; the rules for names and length are in web/sounds/hits/README.md.
 Requires ffmpeg on PATH.
 
     python3 tools/make_test_hit_sounds.py
@@ -56,7 +56,7 @@ def growl(length_s, f_start, f_end, rasp_hz, noise, seed):
 def main():
     if shutil.which("ffmpeg") is None:
         raise SystemExit("ffmpeg not found")
-    folder = Path(__file__).resolve().parent.parent / "sd-card" / "01"
+    folder = Path(__file__).resolve().parent.parent / "web" / "sounds" / "hits"
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         for index, variant in enumerate(VARIANTS, start=1):

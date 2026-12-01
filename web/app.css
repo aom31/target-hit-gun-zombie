@@ -691,3 +691,40 @@ body.kiosk .open-here { display: none !important; }
 .kpi.money { border-color: var(--gold); grid-column: 1 / -1; }
 .kpi.money b { color: var(--gold); font-size: 34px; }
 .admin-links .btn { flex-direction: column; gap: 4px; min-height: 66px; padding: 10px 6px; font-size: 14px; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- live target on the play screen */
+/* The lit spot by name under each mannequin (same zone the LED shows). */
+.target-call { min-height: 1.6em; margin-top: 4px; font-family: var(--display); font-weight: 800; font-style: italic; font-size: 20px; line-height: 1.6; color: transparent; }
+.target-call.on { color: var(--toxic); text-shadow: 0 0 14px rgb(124 255 79 / 60%); }
+.figure .zone.lit { stroke: #fff; stroke-width: 2.5; }
+
+/* Big screen while a game runs: mannequins large on the right so the lit spots are
+   always on screen; clock, scores and feed in a column on the left. */
+@media (min-aspect-ratio: 1/1) {
+  body.kiosk[data-route="play"] main { max-width: 96vw; padding-top: 12px; padding-bottom: 12px; }
+  body.kiosk[data-route="play"] #view {
+    display: grid; grid-template-columns: minmax(300px, 1fr) minmax(0, 2fr); column-gap: 24px; align-items: start;
+    grid-template-areas: "hud figs" "paused figs" "challenge figs" "board figs" "feed figs";
+    grid-template-rows: auto auto auto auto 1fr;
+  }
+  body.kiosk[data-route="play"] .hud { grid-area: hud; }
+  body.kiosk[data-route="play"] #paused { grid-area: paused; }
+  body.kiosk[data-route="play"] #challenge-bar { grid-area: challenge; }
+  body.kiosk[data-route="play"] #scoreboard { grid-area: board; grid-template-columns: 1fr; }
+  body.kiosk[data-route="play"] #feed { grid-area: feed; margin-top: 12px; max-height: 30vh; overflow: hidden; }
+  body.kiosk[data-route="play"] #figures { grid-area: figs; margin: 0; align-self: stretch; }
+  body.kiosk[data-route="play"] .figure { display: flex; flex-direction: column; justify-content: center; }
+  body.kiosk[data-route="play"] .figure.unused { display: none; }
+  body.kiosk[data-route="play"] .figure .label { font-size: 22px; }
+  body.kiosk[data-route="play"] .figure svg { width: auto; max-width: 100%; height: min(66vh, 860px); }
+}
+body.kiosk .target-call { font-size: clamp(28px, 4vw, 56px); }
+
+/* Play screen: game sounds on/off for this device (music + hit sounds + beeps). */
+.hud { position: relative; }
+.sound-btn {
+  position: absolute; top: 4px; right: 0; z-index: 2; width: 44px; height: 44px; display: grid; place-items: center;
+  border-radius: 50%; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); cursor: pointer; padding: 0;
+}
+.sound-btn .ico { width: 22px; height: 22px; }
+.sound-btn[aria-pressed="false"] { color: var(--muted); }
