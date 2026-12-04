@@ -344,6 +344,8 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
     onOrderCommand(client, type, cmd, nowMs);
   } else if (strcmp(type, "start") == 0) {
     startGame(client, cmd, nowMs);
+  } else if (strcmp(type, "pause") == 0) {
+    engine_.pause(nowMs);
   } else if (strcmp(type, "stop") == 0) {
     engine_.stop(nowMs);
   } else if (strcmp(type, "resume") == 0) {

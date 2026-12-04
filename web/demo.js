@@ -696,6 +696,7 @@
           if (['countdown', 'running', 'paused'].includes(g.state)) finish('stopped');
           else if (g.state === 'finished') { g.state = 'idle'; rev++; }
           return;
+        case 'pause': return pause();
         case 'resume': return resume();
         case 'reset':
           if (g.state === 'finished') { g.state = 'idle'; rev++; }

@@ -262,7 +262,8 @@
     // ---------------------------------------------------------------- play
     'เกมหยุดชั่วคราว': 'Game paused',
     'เล่นต่อ': 'Resume',
-    'กดค้างเพื่อหยุดเกม': 'Hold to stop the game',
+    'กดค้างเพื่อพักเกม': 'Hold to pause the game',
+    'กดค้างเพื่อจบเกม': 'Hold to end the game',
     'ปิดเสียง': 'Sound off',
     'เปิดเสียง': 'Sound on',
     'เกมแรกของโหมดนี้': 'First game in this mode',

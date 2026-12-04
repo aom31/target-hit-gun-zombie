@@ -1854,7 +1854,7 @@
           ${[0, 1].map((l) => `<div class="panel figure" data-lane="${l}"><div class="label" id="fig-label-${l}">${t('หุ่น {n}', { n: l + 1 })}</div>${figureSvg(l)}<div class="target-call" id="call-${l}" aria-live="polite"></div></div>`).join('')}
         </div>
         <ul class="feed" id="feed"></ul>
-        <button class="btn danger block hold" id="stop-btn" type="button" ${CLOUD ? 'hidden' : ''}><span class="fill"></span>${t('กดค้างเพื่อหยุดเกม')}</button>
+        <button class="btn block hold" id="stop-btn" type="button" ${CLOUD ? 'hidden' : ''}><span class="fill"></span><span class="label">${t('กดค้างเพื่อพักเกม')}</span></button>
         <div class="combo-pop" id="combo-pop" aria-hidden="true"></div>`;
     },
     mount(root) {
@@ -1874,7 +1874,8 @@
         }
         Music.sync();
       });
-      this.bindHold($('#stop-btn', root), () => send({ t: 'stop' }));
+      // Running: holding pauses the game. Paused: holding ends it (resume is the button above).
+      this.bindHold($('#stop-btn', root), () => send({ t: Play.pausable() ? 'pause' : 'stop' }));
       $('#figures', root).addEventListener('click', (ev) => {
         const zone = ev.target.closest('.zone');
         if (!zone || !canTap(Number(zone.dataset.lane))) return;
@@ -1896,6 +1897,9 @@
       btn.setAttribute('aria-pressed', String(S.soundOn));
       btn.setAttribute('aria-label', S.soundOn ? t('ปิดเสียง') : t('เปิดเสียง'));
       btn.title = btn.getAttribute('aria-label');
+    },
+    pausable() {
+      return ['running', 'countdown'].includes(S.game?.state);
     },
     bindHold(btn, action) {
       let timer = 0;
@@ -1983,6 +1987,10 @@
 
       const paused = g.state === 'paused';
       $('#paused').hidden = !paused;
+      const hold = $('#stop-btn');
+      const pausable = this.pausable();
+      hold.classList.toggle('danger', !pausable);
+      $('.label', hold).textContent = pausable ? t('กดค้างเพื่อพักเกม') : t('กดค้างเพื่อจบเกม');
       if (paused) {
         $('#paused-why').textContent = gameNodesOnline() ? t('กดเล่นต่อเมื่อพร้อม') : t('รอหุ่นกลับมาออนไลน์…');
         $('#resume-btn').disabled = !gameNodesOnline();
