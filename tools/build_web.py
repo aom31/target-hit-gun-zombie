@@ -5,6 +5,7 @@ hub's static handler serves `index.html.gz` when `index.html` is requested.
 """
 
 import gzip
+import os
 import shutil
 from pathlib import Path
 
@@ -52,6 +53,8 @@ def build_web():
                 shutil.copyfileobj(fin, fout)
         total += target.stat().st_size
         print(f"  web: {rel} -> {target.stat().st_size} B")
+    # The hub reads this to tell which web UI it holds (OTA compares it with the manifest).
+    (out / "build.txt").write_text(os.environ.get("FW_BUILD", "1").strip() or "1")
     print(f"  web: {total} B total in data/www")
     check_fits(project, out)
 

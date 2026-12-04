@@ -58,7 +58,7 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
 
   if (h.type == MsgType::Hello) {
     HelloMsg m;
-    if (!decode(f.data, f.len, m)) return;
+    if (!decodeHello(f.data, f.len, m)) return;
     // A (re)booted node: remember where it is and start its streams afresh.
     if (!peer.known || std::memcmp(peer.mac, f.mac, 6) != 0) {
       if (peer.known) esp_now_del_peer(peer.mac);
@@ -100,6 +100,11 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
     case MsgType::Peaks: {
       PeaksMsg m;
       if (decode(f.data, f.len, m) && handlers_.onPeaks) handlers_.onPeaks(h.nodeId, m);
+      break;
+    }
+    case MsgType::OtaStatus: {
+      OtaStatusMsg m;
+      if (decode(f.data, f.len, m) && handlers_.onOtaStatus) handlers_.onOtaStatus(h.nodeId, m);
       break;
     }
     default:
@@ -192,6 +197,12 @@ bool HubLink::sendCommand(uint8_t node, CommandOp op) {
   fillHeader(m.h, MsgType::Command, kHubNodeId, nextSeq());
   m.op = op;
   return enqueue(node, &m, sizeof(m), MsgType::Command, m.h.seq);
+}
+
+bool HubLink::sendOta(uint8_t node, const OtaMsg& body) {
+  OtaMsg m = body;
+  fillHeader(m.h, MsgType::Ota, kHubNodeId, nextSeq());
+  return enqueue(node, &m, sizeof(m), MsgType::Ota, m.h.seq);
 }
 
 bool HubLink::sendSound(uint8_t node, uint8_t folder, uint8_t track) {

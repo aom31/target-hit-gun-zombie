@@ -1,5 +1,28 @@
 {
   "database": {
     "rules": "firebase/database.rules.json"
+  },
+  "hosting": {
+    "public": "_site",
+    "headers": [
+      {
+        "source": "/ota/manifest.json",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, max-age=0"
+          }
+        ]
+      },
+      {
+        "source": "/ota/*.bin",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=86400"
+          }
+        ]
+      }
+    ]
   }
 }

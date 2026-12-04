@@ -7,6 +7,7 @@ void NodeRegistry::onHello(uint8_t nodeId, const proto::HelloMsg& m, uint32_t no
   n.fw[0] = m.fwMajor;
   n.fw[1] = m.fwMinor;
   n.fw[2] = m.fwPatch;
+  n.build = m.build;
   n.resetReason = m.resetReason;
   n.mismatches.fill(0);
   n.simulated = false;  // a real board replaces the simulated one
