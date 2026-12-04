@@ -14,8 +14,9 @@
   // Zone 3 is both legs: two plates that light together, either one scores.
   const ZONES = ['หัว', 'อก', 'ขา', 'แขนซ้าย', 'แขนขวา'];
   const GUN_KINDS = { long: 'ปืนยาว', short: 'ปืนสั้น', electric: 'ปืนไฟฟ้า' };
-  const IPSC = 3; // game mode: double tap, always hard
-  const HARD = 2;
+  // Game mode "IPSC test speed" (sport practice): every zone lights at once, two hits
+  // put one out, the run ends when all are out. Free, never in the history.
+  const IPSC = 3;
   // Targets a game shows (per player in a duel): the level's pace times the play
   // time, whatever the shooting speed. Same formula as targetCount() in lib/game/game_types.h.
   const targetCount = (level, seconds) => {
@@ -93,7 +94,18 @@
   const fmtDate = (ts) =>
     ts ? new Date(ts).toLocaleString(window.I18N.locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const modeName = (m) =>
-    m === 2 || m === 'duel' ? t('เล่น 2 คน') : m === IPSC || m === 'ipsc' ? t('ซ้อมกีฬา IPSC') : t('เล่นคนเดียว');
+    m === 2 || m === 'duel' ? t('เล่น 2 คน') : m === IPSC || m === 'ipsc' ? t('โหมด IPSC (ซ้อมกีฬา)') : t('เล่นคนเดียว');
+  // IPSC times: seconds with hundredths, minutes added past one minute.
+  const fmtStopwatch = (ms) => {
+    const v = Math.max(0, ms || 0) / 1000;
+    return v < 60 ? v.toFixed(2) : `${Math.floor(v / 60)}:${(v % 60).toFixed(2).padStart(5, '0')}`;
+  };
+  const fmtSplit = (ms) => t('{s} วิ', { s: fmtStopwatch(ms) });
+  const bits = (mask) => {
+    let n = 0;
+    for (let z = 0; z < 5; z++) n += (mask >> z) & 1;
+    return n;
+  };
   // Guns, play times and prices, set on the admin page and sent by the hub.
   const pricing = () => S.hello?.pricing ?? null;
   const pricingOn = () => Boolean(pricing()?.enabled);
@@ -201,6 +213,30 @@
       setTimeout(() => this.beep(880, 160), 220);
       setTimeout(() => this.beep(1320, 420), 440);
     },
+    // IPSC is a sport, so it gets range sounds instead of the zombie ones: the shot
+    // timer's start beep and the ring of a steel plate.
+    shotTimer() { this.beep(2400, 450, 0.3); },
+    steel(cleared) {
+      if (!this.ctx || !S.soundOn) return;
+      const ctx = this.ctx;
+      const t0 = ctx.currentTime;
+      const base = cleared ? 1180 : 940;
+      const out = ctx.createGain();
+      out.gain.value = 0.22;
+      out.connect(ctx.destination);
+      // Inharmonic partials, like a struck plate, each dying away at its own rate.
+      [[1, 1, 0.55], [2.76, 0.5, 0.35], [5.4, 0.25, 0.2], [8.93, 0.12, 0.12]].forEach(([ratio, level, decay]) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = base * ratio;
+        gain.gain.setValueAtTime(level, t0);
+        gain.gain.exponentialRampToValueAtTime(0.0005, t0 + decay);
+        osc.connect(gain).connect(out);
+        osc.start(t0);
+        osc.stop(t0 + decay);
+      });
+    },
   };
 
   const vibrate = (ms) => {
@@ -303,7 +339,8 @@
     },
     // Playing exactly while this device shows a running game with sound on.
     sync() {
-      const here = S.soundOn && route() === 'play';
+      // IPSC is a sport mode: no zombie music.
+      const here = S.soundOn && route() === 'play' && S.game?.mode !== IPSC;
       const state = S.game?.state;
       if (here && state === 'running') {
         this.want = true;
@@ -586,6 +623,7 @@
     crosstalk: null,
     peaks: {},
     feed: [],
+    ipscShots: [],      // IPSC rounds seen live: { lane, zone, at } (ms since the start signal)
     flashes: {},
     combos: [],         // per player: { streak, best } for the game being watched
     simTap: false,
@@ -860,6 +898,11 @@
     S.result = game;
     keepAwake(false);
     if (watching && game.ended === 'finished') Sound.end();
+    if (game.mode === 'ipsc') {
+      // Practice is never saved: nothing to reload.
+      if (watching) go('result');
+      return;
+    }
     // The hub has already appended this game to history.jsonl: reload for fresh ranks.
     await Stats.load(true);
     if (!S.history.some((g) => g.id === game.id)) S.history.push(game);
@@ -880,6 +923,7 @@
       if (now === 'countdown' || now === 'running' || now === 'paused') {
         if (prev == null || prev === 'idle' || prev === 'finished') {
           S.feed = [];
+          S.ipscShots = [];
           S.combos = (m.game.players ?? []).map(() => ({ streak: 0, best: 0 }));
           Stats.load();
         }
@@ -887,14 +931,17 @@
         // A customer still paying stays on the payment screen while someone else plays.
         const paying = route() === 'pay' && myOrder() && !S.startedHere;
         if (route() !== 'play' && !paying) go('play');
-        if (S.startedHere) clearMyOrder();
+        if (S.startedHere && m.game.mode !== IPSC) clearMyOrder();
       }
       if (now === 'idle' && route() === 'play') go('home');
-      if (now === 'countdown' && S.startedHere) {
+      const ipsc = m.game.mode === IPSC;
+      // IPSC: a silent standby, then the shot timer beeps on every screen showing the game.
+      if (now === 'running' && prev === 'countdown' && ipsc && route() === 'play') Sound.shotTimer();
+      if (now === 'countdown' && S.startedHere && !ipsc) {
         const total = S.hello?.game?.countdown_ms ?? 5000;
         Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
       }
-      if (now === 'running' && prev === 'countdown' && S.startedHere) {
+      if (now === 'running' && prev === 'countdown' && S.startedHere && !ipsc) {
         if (!Countdown.ready) Sound.go();
         S.startedHere = false; // the file keeps playing its start beep
       }
@@ -911,6 +958,7 @@
   }
 
   function onEvent(e) {
+    if (S.game?.mode === IPSC) return onIpscEvent(e);
     const names = S.game?.players ?? [];
     const who = S.game?.mode === 2 ? `${playerName(names[e.player]?.name ?? '')} · ` : '';
     const combo = (S.combos[e.player] ??= { streak: 0, best: 0 });
@@ -942,6 +990,23 @@
       S.flashes[`${e.lane}:${e.zone}`] = { kind: e.kind, until: performance.now() + FLASH_MS[e.kind] };
     }
     if (route() === 'play') Play.onEvent(e);
+  }
+
+  // IPSC: each round that lands rings like steel; the feed shows its time and split.
+  function onIpscEvent(e) {
+    if (e.kind !== 'tap' && e.kind !== 'hit') return;
+    const prev = S.ipscShots.reduce((m, s) => Math.max(m, s.at), -1);
+    S.ipscShots.push({ lane: e.lane, zone: e.zone, at: e.at_ms });
+    const split = prev < 0 ? null : e.at_ms - prev;
+    const where = `${t('หุ่น {n}', { n: e.lane + 1 })} · ${zoneName(e.zone)}`;
+    const text = e.kind === 'hit' ? t('นัด 2 {w} · ไฟดับ', { w: where }) : t('นัด 1 {w}', { w: where });
+    const extra = `${fmtStopwatch(e.at_ms)}${split != null ? ` (+${fmtStopwatch(split)})` : ''}`;
+    Sound.steel(e.kind === 'hit');
+    vibrate(e.kind === 'hit' ? 40 : 20);
+    S.feed.unshift({ kind: e.kind, text, rt: null, extra, lane: e.lane });
+    S.feed.length = Math.min(S.feed.length, FEED_LENGTH);
+    S.flashes[`${e.lane}:${e.zone}`] = { kind: e.kind, until: performance.now() + FLASH_MS[e.kind] };
+    if (route() === 'play') Play.update();
   }
 
   // ------------------------------------------------------------------ chrome (top bar, banner, tab bar)
@@ -1157,7 +1222,7 @@
   function currentCategory() {
     const st = S.setup;
     const duration = st.trial && pricingOn() ? pricing().trial_s : st.duration;
-    return Stats.category(st.mode, st.mode === IPSC ? 2 : st.difficulty, duration);
+    return Stats.category(st.mode, st.difficulty, duration);
   }
 
   // Board, rank and records for one player of one game.
@@ -1212,8 +1277,8 @@
             ${icon('chevron', 'go')}
           </button>
           <button class="mode ipsc" data-mode="${IPSC}" type="button">
-            <span class="mode-badge">${icon('target')}</span>
-            <span class="mode-text"><small>IPSC PRACTICE</small><b>${t('ซ้อมกีฬา')}</b><span>${t('ยิงโดน 2 นัดต่อเป้าถึงจะนับ · ระดับยากเท่านั้น')}</span></span>
+            <span class="mode-badge">${icon('clock')}</span>
+            <span class="mode-text"><small>${t('โหมด IPSC · โหมดซ้อมกีฬา')}</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ไม่คิดเงิน')}</span></span>
             ${icon('chevron', 'go')}
           </button>
         </div>
@@ -1283,6 +1348,16 @@
       start.disabled = Boolean(reason);
       $('#start-why').textContent = reason;
     }
+    const ipscTargets = $('#ipsc-targets');
+    if (ipscTargets) ipscTargets.textContent = ipscTargetsText();
+  }
+
+  // IPSC setup: the targets a run will light, on the mannequins online now.
+  function ipscTargetsText() {
+    const lanes = onlineIds().map((id) => id - 1);
+    if (!lanes.length) return '';
+    const targets = lanes.reduce((n, l) => n + bits(laneZones(l)), 0);
+    return t('{n} เป้า · {shots} นัด · หุ่น {ids}', { n: targets, shots: targets * 2, ids: lanes.map((l) => l + 1).join(', ') });
   }
 
   // ------------------------------------------------------------------ views: setup
@@ -1290,6 +1365,7 @@
   Views.setup = {
     html() {
       const st = S.setup;
+      if (st.mode === IPSC) return this.ipscHtml();
       const diff = S.hello?.game?.difficulty ?? [];
       const guns = gunList();
       const paid = pricingOn();
@@ -1335,7 +1411,7 @@
              <p class="muted small">${t('ไม่เข้าสู่ระบบก็เล่นได้ แต่เกมจะไม่รวมในประวัติสมาชิก')}</p>`;
         return `<div class="player-slot stack"><span class="field-title">${title}</span>${body}${gunChips(i)}</div>`;
       };
-      const title = st.mode === 2 ? t('ดวล 2 คน') : st.mode === IPSC ? t('ซ้อมกีฬา IPSC') : t('เล่นคนเดียว');
+      const title = st.mode === 2 ? t('ดวล 2 คน') : t('เล่นคนเดียว');
       return `
         <h1 class="page-title">${title}</h1>
         ${paid ? steps(1) : ''}
@@ -1350,10 +1426,7 @@
               ${offered.map((d) => `<button class="chip" type="button" data-v="${d}" aria-pressed="${!st.trial && d === st.duration}">${t('{s} วิ', { s: d })}</button>`).join('')}
               ${paid ? `<button class="chip trial" type="button" id="trial-chip" aria-pressed="${st.trial}">${t('ทดลองเล่น {s} วิ', { s: pricing().trial_s })}</button>` : ''}
             </div>
-            ${
-              st.mode === IPSC
-                ? `<p class="hint">${t('ระดับยาก · ต้องยิงโดน 2 นัดก่อนไฟดับ เป้านั้นจึงนับคะแนน')} · <b id="ipsc-targets"></b></p>`
-                : `<h2>${t('ความยาก')}</h2>
+            <h2>${t('ความยาก')}</h2>
             <div class="chips" id="difficulty">
               ${DIFFICULTY.map(
                 (label, i) =>
@@ -1361,8 +1434,7 @@
                     diff[i] ? ` <small id="diff-info-${i}"></small>` : ''
                   }</button>`,
               ).join('')}
-            </div>`
-            }
+            </div>
             <p class="record-line" id="record-line"></p>
           </div>
           ${
@@ -1379,6 +1451,30 @@
           <a class="btn ghost block" href="#home">${t('กลับ')}</a>
         </div>`;
     },
+    // IPSC test speed: free practice, so no gun, time, level, price or member sign-in.
+    ipscHtml() {
+      return `
+        <h1 class="page-title">IPSC test speed</h1>
+        <p class="muted">${t('โหมด IPSC · โหมดซ้อมกีฬา · ไม่คิดเงิน ไม่บันทึกประวัติ')}</p>
+        <div class="stack">
+          <div class="panel stack ipsc-rules">
+            <h2>${t('กติกา')}</h2>
+            <ol class="rules">
+              <li>${t('กด START แล้วรอสัญญาณ ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลา')}</li>
+              <li>${t('ยิงโดน 2 นัดในเป้าเดียวกัน ไฟเป้านั้นจึงดับ')}</li>
+              <li>${t('จบเมื่อเป้าสุดท้ายดับ แล้วสรุปเวลารวม และเวลาห่างของแต่ละนัด แต่ละเป้า')}</li>
+            </ol>
+            <p class="hint"><b id="ipsc-targets"></b></p>
+          </div>
+          <div class="panel stack">
+            <span class="field-title">${t('ชื่อผู้ฝึก (ไม่บังคับ)')}</span>
+            <input type="text" id="name-0" class="name-input" maxlength="16" autocomplete="off" value="${esc(S.setup.names[0] ?? '')}">
+          </div>
+          <button class="btn primary huge block" id="start-btn" type="button">START</button>
+          <p class="hint" id="start-why" style="text-align:center"></p>
+          <a class="btn ghost block" href="#home">${t('กลับ')}</a>
+        </div>`;
+    },
     // What each level gives for the chosen play time, so the customer sees it before paying.
     showTargets(root) {
       const st = S.setup;
@@ -1388,10 +1484,13 @@
         const el = $(`#diff-info-${i}`, root);
         if (el) el.textContent = t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: (d.active_ms / 1000).toFixed(1) });
       });
-      const ipsc = $('#ipsc-targets', root);
-      if (ipsc) ipsc.textContent = t('{n} เป้า', { n: targetCount(HARD, seconds) });
     },
     mount(root) {
+      if (S.setup.mode === IPSC) {
+        $('#start-btn', root).addEventListener('click', startGame);
+        updateStartAvailability();
+        return;
+      }
       const refresh = () => {
         this.showTargets(root);
         this.refreshRecord(root);
@@ -1416,7 +1515,7 @@
         $$('#durations .chip', root).forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
         refresh();
       });
-      if ($('#difficulty', root)) pick('difficulty', 'difficulty');
+      pick('difficulty', 'difficulty');
       $$('.gun-chips', root).forEach((box) =>
         box.addEventListener('click', (ev) => {
           const chip = ev.target.closest('.chip');
@@ -1556,6 +1655,17 @@
 
   function startGame() {
     const st = S.setup;
+    if (st.mode === IPSC) {
+      // Free practice: no order, no price, the name is optional.
+      const input = $('#name-0');
+      if (input) st.names[0] = input.value.trim();
+      saved.set('names', st.names);
+      Sound.unlock();
+      S.startedHere = true;
+      keepAwake(true);
+      send({ t: 'start', mode: IPSC, players: [(st.names[0] ?? '').trim()] });
+      return;
+    }
     for (let i = 0; i < 2; i++) {
       const input = $(`#name-${i}`);
       if (input) st.names[i] = input.value.trim();
@@ -1582,7 +1692,7 @@
     const trial = pricingOn() && st.trial;
     const request = {
       mode: st.mode,
-      difficulty: st.mode === IPSC ? 2 : st.difficulty,
+      difficulty: st.difficulty,
       duration_s: trial ? pricing().trial_s : st.duration,
       players: who,
       guns,
@@ -1815,12 +1925,27 @@
       const above = board[rank - 2];
       return { rank, text: t('อีก {n} แต้ม แซง {name}', { n: above.score - score + 1, name: nameOf(above) }) };
     },
+    // IPSC: a stopwatch instead of a score, and the last splits.
+    ipscBoard(g) {
+      const shots = [...S.ipscShots].sort((a, b) => a.at - b.at);
+      const last = shots.length >= 2 ? shots.at(-1).at - shots.at(-2).at : null;
+      return `
+        <div class="panel score-card ipsc-live">
+          <div class="row"><span class="eyebrow">IPSC TEST SPEED</span><span class="spacer"></span><span class="name">${
+            g.players?.[0]?.name && g.players[0].name !== 'IPSC' ? nameOf(g.players[0]) : ''
+          }</span></div>
+          <div class="stats"><span>${t('เคลียร์ {a}/{b} เป้า', { a: g.targets_shown ?? 0, b: g.targets ?? 0 })}</span><span>${t('{n} นัด', {
+            n: shots.length,
+          })}</span>${last != null ? `<span>${t('ห่างนัดล่าสุด {s}', { s: fmtSplit(last) })}</span>` : ''}</div>
+        </div>`;
+    },
     update() {
       const g = S.game;
       if (!g || !$('#scoreboard')) return;
       const duel = g.mode === 2;
+      const ipsc = g.mode === IPSC;
 
-      $('#scoreboard').innerHTML = (g.players ?? [])
+      $('#scoreboard').innerHTML = ipsc ? this.ipscBoard(g) : (g.players ?? [])
         .map((p, i) => {
           const c = this.climb(p.score);
           const combo = S.combos[i]?.streak ?? 0;
@@ -1836,7 +1961,7 @@
 
       const c = S.challenge;
       const bar = $('#challenge-bar');
-      if (c && c.category === Stats.category(g.mode, g.difficulty, g.duration_s)) {
+      if (!ipsc && c && c.category === Stats.category(g.mode, g.difficulty, g.duration_s)) {
         const best = Math.max(0, ...(g.players ?? []).map((p) => p.score));
         const pct = clamp((best / (c.score + 1)) * 100, 0, 100);
         const beaten = best > c.score;
@@ -1863,7 +1988,7 @@
         $('#resume-btn').disabled = !gameNodesOnline();
       }
       $('#feed').innerHTML = S.feed
-        .map((f) => `<li class="${f.kind}">${icon(f.kind === 'hit' ? 'bolt' : f.kind === 'wrong' ? 'x' : 'clock')}<b>${esc(f.text)}</b><span class="num">${f.rt != null ? fmtSeconds(f.rt) : ''}</span></li>`)
+        .map((f) => `<li class="${f.kind}">${icon(f.kind === 'hit' ? 'bolt' : f.kind === 'wrong' ? 'x' : 'clock')}<b>${esc(f.text)}</b><span class="num">${f.rt != null ? fmtSeconds(f.rt) : esc(f.extra ?? '')}</span></li>`)
         .join('');
       this.frame();
     },
@@ -1888,16 +2013,27 @@
       if (!g) return;
       const now = hubNow();
 
+      const ipsc = g.mode === IPSC;
       let remaining = g.remaining_ms;
       if (g.state === 'running') remaining = g.ends_at - now;
+      // IPSC counts up from the start signal; the bar fills as targets go out.
+      const elapsed = g.state === 'running' && g.started_at != null ? now - g.started_at : g.elapsed_ms ?? 0;
       const clock = $('#clock');
       if (clock) {
-        clock.textContent = fmtClock(remaining);
-        clock.classList.toggle('low', g.state === 'running' && remaining < 10000);
-        $('#time-fill').style.width = `${clamp((remaining / (g.duration_s * 1000)) * 100, 0, 100)}%`;
+        clock.textContent = ipsc ? fmtStopwatch(g.state === 'countdown' ? 0 : elapsed) : fmtClock(remaining);
+        clock.classList.toggle('low', !ipsc && g.state === 'running' && remaining < 10000);
+        $('#time-fill').style.width = ipsc
+          ? `${g.targets ? clamp(((g.targets_shown ?? 0) / g.targets) * 100, 0, 100) : 0}%`
+          : `${clamp((remaining / (g.duration_s * 1000)) * 100, 0, 100)}%`;
       }
       const count = $('#target-count');
-      if (count) count.textContent = g.targets ? t('เป้า {a}/{b}', { a: g.targets_shown ?? 0, b: g.targets }) : '';
+      if (count) {
+        count.textContent = !g.targets
+          ? ''
+          : ipsc
+            ? t('เคลียร์ {a}/{b} เป้า', { a: g.targets_shown ?? 0, b: g.targets })
+            : t('เป้า {a}/{b}', { a: g.targets_shown ?? 0, b: g.targets });
+      }
 
       const overlay = $('#countdown');
       if (g.state === 'countdown') {
@@ -1910,7 +2046,7 @@
           num.style.animation = 'none';
           void num.offsetWidth;
           num.style.animation = '';
-          if (S.startedHere && !Countdown.ready) Sound.tick();
+          if (S.startedHere && !Countdown.ready && !ipsc) Sound.tick();
         }
       } else {
         overlay.hidden = true;
@@ -1922,9 +2058,13 @@
         const lane = Number(el.dataset.lane);
         const zone = Number(el.dataset.zone);
         const flash = S.flashes[`${lane}:${zone}`];
-        const lit = g.state === 'running' && g.lanes?.[lane]?.phase === 'active' && g.lanes[lane].target === zone;
+        const l = g.lanes?.[lane];
+        const lit = g.state === 'running' && (ipsc ? Boolean(l?.lit & (1 << zone)) : l?.phase === 'active' && l.target === zone);
         const flashing = flash && flash.until > nowPerf ? flash.kind : null;
-        el.classList.toggle('lit', lit && !flashing);
+        // IPSC: a first round stays lit (gold) and waits for the second.
+        const tapped = ipsc && lit && (flashing === 'tap' || Boolean(l?.tapped & (1 << zone)));
+        el.classList.toggle('lit', lit && (!flashing || tapped));
+        el.classList.toggle('tapped', tapped);
         el.classList.toggle('hit', flashing === 'hit');
         el.classList.toggle('wrong', flashing === 'wrong');
         el.classList.toggle('disabled', !(laneZones(lane) & (1 << zone)));
@@ -1933,7 +2073,7 @@
         const ret = $(`#ret-${lane}`);
         if (!ret) continue;
         const l = g.lanes?.[lane];
-        const on = g.state === 'running' && l?.phase === 'active' && l.target >= 0;
+        const on = !ipsc && g.state === 'running' && l?.phase === 'active' && l.target >= 0;
         if (on) {
           const c = zoneCenter(l.target);
           ret.setAttribute('transform', `translate(${c.x} ${c.y})`);
@@ -1942,9 +2082,10 @@
         // Name of the lit spot under the mannequin, readable from across the range.
         const call = $(`#call-${lane}`);
         if (call) {
-          const text = on ? `${l.target + 1} · ${zoneName(l.target)}` : '';
+          const left = ipsc && g.state === 'running' && laneUsed(lane) ? bits(l?.lit ?? 0) : 0;
+          const text = on ? `${l.target + 1} · ${zoneName(l.target)}` : left ? t('เหลือ {n} เป้า', { n: left }) : '';
           if (call.textContent !== text) call.textContent = text;
-          call.classList.toggle('on', on);
+          call.classList.toggle('on', on || left > 0);
         }
       }
     },
@@ -2050,9 +2191,114 @@
       </div>`;
   }
 
+  // IPSC: the rounds in time order, each with its split, paired into targets.
+  function ipscAnalysis(g) {
+    const shots = (g.shots ?? [])
+      .map(([lane, zone, round, at]) => ({ lane, zone, round, at }))
+      .sort((a, b) => a.at - b.at);
+    shots.forEach((s, i) => (s.split = i ? s.at - shots[i - 1].at : s.at));
+    const targets = [];
+    const open = new Map();
+    for (const s of shots) {
+      const key = `${s.lane}:${s.zone}`;
+      if (s.round === 1) {
+        const tg = { lane: s.lane, zone: s.zone, first: s, second: null };
+        open.set(key, tg);
+        targets.push(tg);
+      } else if (open.has(key)) {
+        open.get(key).second = s;
+        open.delete(key);
+      }
+    }
+    // Moving on: from the round that put the previous target out to this target's first round.
+    let lastOut = null;
+    for (const tg of targets) {
+      tg.pair = tg.second ? tg.second.at - tg.first.at : null;
+      tg.move = lastOut != null ? tg.first.at - lastOut : null;
+      if (tg.second) lastOut = tg.second.at;
+    }
+    const pairs = targets.map((tg) => tg.pair).filter((v) => v != null);
+    const moves = targets.map((tg) => tg.move).filter((v) => v != null && v >= 0);
+    const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+    return {
+      shots,
+      targets,
+      first: shots[0]?.at ?? null,
+      avgSplit: shots.length > 1 ? (shots.at(-1).at - shots[0].at) / (shots.length - 1) : null,
+      bestPair: pairs.length ? Math.min(...pairs) : null,
+      avgPair: avg(pairs),
+      avgMove: avg(moves),
+    };
+  }
+
+  function ipscResultHtml(g, live) {
+    const a = ipscAnalysis(g);
+    const p = g.players?.[0] ?? { hits: 0, misses: 0 };
+    const total = p.hits + p.misses;
+    const name = p.name && p.name !== 'IPSC' ? nameOf(p) : '';
+    const done = g.ended === 'finished';
+    const maxSplit = Math.max(1, ...a.shots.slice(1).map((s) => s.split));
+    const where = (s) => `${t('หุ่น {n}', { n: s.lane + 1 })} · ${zoneName(s.zone)}`;
+    const v = (ms) => (ms == null ? '–' : fmtSplit(ms));
+    return `
+      <h1 class="page-title">${t('สรุปผล')} · IPSC test speed</h1>
+      <p class="muted">${t('โหมด IPSC (ซ้อมกีฬา) · ไม่คิดเงิน ไม่บันทึกประวัติ')}${name ? ` · ${name}` : ''}${g.ts ? ` · ${fmtDate(g.ts)}` : ''}</p>
+      <div class="stack">
+        <div class="panel ipsc-total">
+          <span class="eyebrow">${icon('clock')} ${t('เวลารวม (จากสัญญาณถึงนัดสุดท้าย)')}</span>
+          <div class="ipsc-time num">${fmtStopwatch(g.elapsed_ms)}<small>${t('วิ')}</small></div>
+          <div class="row">
+            <span class="tag ${done ? 'good' : ''}">${done ? t('เคลียร์ครบ {n} เป้า', { n: total }) : t('หยุดก่อนครบ · เคลียร์ {a}/{b} เป้า', { a: p.hits, b: total })}</span>
+            <span class="muted small">${t('{n} นัด', { n: a.shots.length })}</span>
+          </div>
+          <div class="kv">
+            <div><b>${v(a.first)}</b><span>${t('นัดแรก (จากสัญญาณ)')}</span></div>
+            <div><b>${v(a.avgSplit)}</b><span>${t('ห่างเฉลี่ยต่อนัด')}</span></div>
+            <div><b>${v(a.bestPair)}</b><span>${t('ดับเบิลแทปเร็วสุด')}</span></div>
+            <div><b>${v(a.avgPair)}</b><span>${t('ดับเบิลแทปเฉลี่ย')}</span></div>
+            <div><b>${v(a.avgMove)}</b><span>${t('ย้ายเป้าเฉลี่ย')}</span></div>
+            <div><b>${p.hits}/${total}</b><span>${t('เป้าที่เคลียร์')}</span></div>
+          </div>
+        </div>
+        <div class="panel stack-sm">
+          <h2>${t('แต่ละเป้า')}</h2>
+          <p class="muted small">${t('ดับเบิลแทป = ห่างระหว่างนัด 1 กับนัด 2 ในเป้าเดียวกัน · ย้ายเป้า = จากนัดที่ดับเป้าก่อนหน้าถึงนัดแรกของเป้านี้')}</p>
+          <div class="table-wrap"><table class="ipsc-table">
+            <thead><tr><th>#</th><th>${t('เป้า')}</th><th>${t('นัด 1')}</th><th>${t('นัด 2')}</th><th>${t('ดับเบิลแทป')}</th><th>${t('ย้ายเป้า')}</th></tr></thead>
+            <tbody>${a.targets
+              .map(
+                (tg, i) => `<tr class="${tg.second ? '' : 'open'}"><td>${i + 1}</td><td>${where(tg)}</td><td class="num">${fmtStopwatch(tg.first.at)}</td>
+                  <td class="num">${tg.second ? fmtStopwatch(tg.second.at) : '–'}</td><td class="num">${v(tg.pair)}</td><td class="num">${v(tg.move)}</td></tr>`,
+              )
+              .join('')}</tbody>
+          </table></div>
+        </div>
+        <div class="panel stack-sm">
+          <h2>${t('แต่ละนัด')}</h2>
+          <div class="table-wrap"><table class="ipsc-table">
+            <thead><tr><th>${t('นัด')}</th><th>${t('เวลา')}</th><th>${t('ห่างจากนัดก่อน')}</th><th>${t('เป้า')}</th></tr></thead>
+            <tbody>${a.shots
+              .map(
+                (s, i) => `<tr><td>${i + 1}</td><td class="num">${fmtStopwatch(s.at)}</td>
+                  <td class="num split">${i ? `<i style="width:${Math.round((s.split / maxSplit) * 100)}%"></i>+${fmtStopwatch(s.split)}` : `<span class="muted">${t('จากสัญญาณ')}</span> ${fmtStopwatch(s.at)}`}</td>
+                  <td class="where">${where(s)}<br><span class="muted small">${t('นัด {r}', { r: s.round })}</span></td></tr>`,
+              )
+              .join('')}</tbody>
+          </table></div>
+        </div>
+        ${
+          live
+            ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('ยิงอีกครั้ง')}</button>
+               <button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
+            : ''
+        }
+      </div>`;
+  }
+
   Views.result = {
     html() {
       if (!S.result) return `<h1 class="page-title">${t('ยังไม่มีผลการเล่น')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
+      if (S.result.mode === 'ipsc') return ipscResultHtml(S.result, !CLOUD);
       const mine = S.result.players.map((p) => memberById(p.member)).filter(Boolean);
       return (
         gameDetailHtml(S.result, true) +
@@ -2068,8 +2314,13 @@
         this.backTimer = setTimeout(() => route() === 'result' && go('screen'), 120000);
       }
       $('#again-btn', root)?.addEventListener('click', () => {
+        if (g.mode === 'ipsc') {
+          S.setup.mode = IPSC;
+          S.setup.names[0] = g.players?.[0]?.name === 'IPSC' ? '' : g.players?.[0]?.name ?? '';
+          return startGame();
+        }
         // Same players, same rules, straight back into the countdown.
-        S.setup.mode = g.mode === 'duel' ? 2 : g.mode === 'ipsc' ? IPSC : 1;
+        S.setup.mode = g.mode === 'duel' ? 2 : 1;
         S.setup.names = g.players.map((p) => p.name);
         S.setup.who = g.players.map((p) => (memberById(p.member) ? p.member : null));
         S.setup.difficulty = DIFFICULTY_KEYS.indexOf(g.difficulty);
@@ -2274,7 +2525,6 @@
       ['all', 'ทั้งหมด'],
       ['solo', 'เล่นคนเดียว'],
       ['duel', 'เล่น 2 คน'],
-      ['ipsc', 'ซ้อมกีฬา IPSC'],
     ],
     html(f, idPrefix) {
       return `<div class="panel stack filter-panel">

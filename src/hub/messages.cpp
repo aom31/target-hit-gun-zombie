@@ -104,6 +104,11 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
   game["remaining_ms"] = g.remainingMs;
   game["targets"] = g.targets;
   game["targets_shown"] = g.targetsShown;
+  if (g.mode == GameMode::Ipsc) {
+    // The phones run the stopwatch from started_at; elapsed_ms is what it reads now.
+    game["started_at"] = g.startedAt;
+    game["elapsed_ms"] = g.elapsedMs;
+  }
   JsonArray players = game["players"].to<JsonArray>();
   for (uint8_t p = 0; p < g.playerCount; ++p) player(players.add<JsonObject>(), g.players[p]);
   JsonArray lanes = game["lanes"].to<JsonArray>();
@@ -113,6 +118,8 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
     o["phase"] = toString(l.phase);
     o["target"] = l.target;
     o["player"] = l.player;
+    o["lit"] = l.litMask;
+    o["tapped"] = l.tapMask;
   }
 
   JsonArray n = doc["nodes"].to<JsonArray>();
@@ -137,6 +144,7 @@ String event(const GameEvent& e) {
   doc["points"] = e.points;
   doc["rt_ms"] = e.rtMs;
   doc["late"] = e.late;
+  doc["at_ms"] = e.atMs;
   return serialize(doc);
 }
 
@@ -163,6 +171,18 @@ void result(JsonObject o, const GameResult& r, uint32_t id, uint64_t epochMs) {
   o["charged"] = r.sale.charged;
   o["trial"] = r.sale.trial;
   o["price"] = r.sale.total;
+  if (r.mode == GameMode::Ipsc) {
+    // Every round that landed: [mannequin lane, zone, round 1|2, ms since the start signal].
+    o["elapsed_ms"] = r.elapsedMs;
+    JsonArray shots = o["shots"].to<JsonArray>();
+    for (uint8_t i = 0; i < r.shotCount; ++i) {
+      JsonArray s = shots.add<JsonArray>();
+      s.add(r.shots[i].lane);
+      s.add(r.shots[i].zone);
+      s.add(r.shots[i].round);
+      s.add(r.shots[i].atMs);
+    }
+  }
 }
 
 String orders(const std::vector<Order>& list, uint32_t nowMs) {
