@@ -12,12 +12,15 @@
 namespace tr::game {
 
 enum class GameState : uint8_t { Idle, Countdown, Running, Paused, Finished };
-// Ipsc: sport practice. One player, hard timing, and a target scores only after two
-// hits (a double tap) before its light goes out.
+// Ipsc: "IPSC test speed", sport practice. Free (never priced, never saved to the
+// history): at the start signal every zone in play lights at once, each needs two hits
+// (a double tap) to go out, and the game ends when the last one does. The result is
+// the time of every shot, so the shooter can see total time and the splits.
 enum class GameMode : uint8_t { Solo = 1, Duel = 2, Ipsc = 3 };
 enum class Difficulty : uint8_t { Easy = 0, Normal = 1, Hard = 2 };
 enum class LanePhase : uint8_t { Inactive, Gap, Active, FeedbackHit, FeedbackMiss };
-// Tap: first hit of an IPSC double tap; the target stays lit for the second one.
+// Tap: first hit of an IPSC double tap; the target stays lit for the second one
+// (the second one is a Hit).
 enum class EventKind : uint8_t { Hit, Miss, Wrong, Tap };
 enum class EndReason : uint8_t { Finished, Stopped };
 
@@ -30,6 +33,10 @@ constexpr uint16_t kMaxDurationS = 600;
 constexpr uint32_t kMinGapMs = 1000;
 constexpr uint16_t kMinTargetsPerMin = 6;
 constexpr uint16_t kMaxTargetsPerMin = 40;
+// IPSC: every zone of every mannequin takes two rounds, so a game has at most this many shots.
+constexpr uint8_t kMaxIpscShots = kLaneCount * kZoneCount * 2;
+// IPSC has no play time; a run nobody finishes is stopped after this long.
+constexpr uint32_t kIpscMaxMs = 300000;
 
 // A level sets a fixed pace, so the number of targets depends only on the level and
 // the play time, never on how fast anyone shoots: that is what the customer pays for.
@@ -46,8 +53,8 @@ struct DifficultyTiming {
   }
 };
 
-// Targets in a game: per player in a duel, in total for solo / IPSC (spread over
-// whichever mannequins are in play).
+// Targets in a game: per player in a duel, in total for solo (spread over whichever
+// mannequins are in play). IPSC has one target per zone in play instead.
 inline uint16_t targetCount(uint16_t durationS, const DifficultyTiming& t) {
   return static_cast<uint16_t>(static_cast<uint32_t>(durationS) * t.targetsPerMin / 60u);
 }
@@ -133,6 +140,16 @@ struct LaneView {
   LanePhase phase = LanePhase::Inactive;
   int8_t target = -1;
   uint8_t player = 0;
+  uint8_t litMask = 0;  // zones lit now (IPSC lights several at once)
+  uint8_t tapMask = 0;  // IPSC: lit zones that already took their first round
+};
+
+// IPSC: one round that landed on a lit target, timed from the start signal.
+struct IpscShot {
+  uint8_t lane = 0;
+  uint8_t zone = 0;
+  uint8_t round = 1;  // 1 = first of the double tap, 2 = second (the target goes out)
+  uint32_t atMs = 0;
 };
 
 struct GameSnapshot {
@@ -145,7 +162,9 @@ struct GameSnapshot {
   uint32_t remainingMs = 0;
   uint8_t playerCount = 0;
   uint16_t targets = 0;       // targets this game will show (per player in a duel)
-  uint16_t targetsShown = 0;  // lit so far
+  uint16_t targetsShown = 0;  // lit so far (IPSC: cleared so far)
+  uint32_t startedAt = 0;     // IPSC: hub millis() of the start signal (moves on resume)
+  uint32_t elapsedMs = 0;     // IPSC: time since the start signal (frozen while paused)
   std::array<PlayerStats, kMaxPlayers> players;
   std::array<LaneView, kLaneCount> lanes;
   uint32_t revision = 0;
@@ -159,6 +178,7 @@ struct GameEvent {
   int16_t points = 0;
   uint32_t rtMs = 0;
   bool late = false;  // accepted inside the grace window after the target went out
+  uint32_t atMs = 0;  // IPSC: time of the shot since the start signal
 };
 
 struct GameResult {
@@ -172,6 +192,11 @@ struct GameResult {
   std::array<PlayerStats, kMaxPlayers> players;
   int8_t winner = -1;  // duel only; -1 for solo or a draw
   Sale sale;
+  // IPSC: every round that landed, in the order the hub got them, and the time of the
+  // last one (the total time when every target was cleared).
+  uint32_t elapsedMs = 0;
+  uint8_t shotCount = 0;
+  std::array<IpscShot, kMaxIpscShots> shots{};
 };
 
 // Implemented by the hub to turn engine decisions into radio commands and UI messages.

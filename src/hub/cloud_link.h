@@ -54,6 +54,8 @@ class CloudLink {
   void publishState(const String& json);
   void publishEvent(const String& json);
   void publishResult(uint32_t id, const String& historyLine, const String& resultMessage);
+  // The live result screen only (IPSC practice): nothing goes into the cloud history.
+  void publishLiveResult(const String& resultMessage);
   // Any other path to write with the next upload, e.g. a member's history index
   // ("members/<key>/games/g000123" = true) or a deletion ("members/<key>" = null).
   void publishPath(const String& path, const String& json);

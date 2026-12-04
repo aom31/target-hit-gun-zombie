@@ -584,6 +584,24 @@ body::before {
 
 /* ---------------------------------------------------------------- IPSC mode, guns, prices, takings */
 .mode.ipsc { background: linear-gradient(135deg, rgb(255 211 79 / 18%), rgb(17 24 21 / 92%) 55%); border-color: rgb(255 211 79 / 45%); }
+.mode.ipsc .mode-badge { color: var(--gold); }
+.ipsc-rules .rules { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
+/* A target that took its first round and waits for the second. */
+.figure .zone.lit.tapped { fill: var(--gold); filter: drop-shadow(0 0 8px var(--gold)); }
+.score-card.ipsc-live { border-color: rgb(255 211 79 / 45%); }
+.ipsc-total { border-color: rgb(255 211 79 / 45%); display: grid; gap: 8px; }
+.ipsc-total .eyebrow { display: inline-flex; align-items: center; gap: 6px; }
+.ipsc-time { font-family: var(--display); font-weight: 800; font-style: italic; font-size: clamp(56px, 18vw, 112px); line-height: 1; color: var(--gold); font-variant-numeric: tabular-nums; }
+.ipsc-time small { font-size: .3em; margin-left: 6px; color: var(--muted); font-style: normal; }
+.ipsc-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ipsc-table th, .ipsc-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.ipsc-table th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: normal; }
+.ipsc-table td.where { white-space: normal; line-height: 1.3; }
+.ipsc-table td.num { font-variant-numeric: tabular-nums; }
+.ipsc-table tr.open td { color: var(--muted); }
+.ipsc-table td.split { position: relative; min-width: 110px; }
+.ipsc-table td.split i { position: absolute; left: 0; top: 20%; bottom: 20%; background: rgb(255 211 79 / 18%); border-radius: 4px; z-index: -1; }
+.ipsc-table td.split { z-index: 0; }
 hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .gun-chips .chip.gun { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; min-height: 52px; padding: 6px 14px; border-radius: 14px; text-align: left; }
 .gun-chips .chip.gun small { font-size: 12px; }
