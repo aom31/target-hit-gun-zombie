@@ -6,6 +6,7 @@
 
 #include "mp3_player.h"
 #include "node_link.h"
+#include "node_ota.h"
 #include "node_pins.h"
 #include "node_settings.h"
 #include "sensor_task.h"
@@ -29,6 +30,8 @@ node::NodeLink radio;
 uint8_t nodeId = 1;
 bool configured = false;
 bool rebootRequested = false;
+bool otaRequested = false;
+node::ota::Job otaJob;
 
 uint8_t readNodeId() {
   pinMode(pins::kNodeIdJumper, INPUT_PULLUP);
@@ -91,6 +94,33 @@ void ledSelfTest() {
   leds.render(millis());
 }
 
+// Runs an update the hub asked for. Every zone shows magenta while it runs.
+void runOta() {
+  otaRequested = false;
+  Serial.printf("# OTA: updating from the hub (%lu bytes)\n", static_cast<unsigned long>(otaJob.size));
+  leds.setOverlay(io::ZoneLeds::Overlay::Boot);
+  leds.setBootColor(LedColor::Magenta);
+  uint32_t lastSentMs = 0;
+  uint8_t lastPct = 255;
+  const proto::OtaError err = node::ota::run(otaJob, [&](proto::OtaState state, uint8_t pct) {
+    const uint32_t nowMs = millis();
+    radio.poll(nowMs);  // keep heartbeats going so the hub keeps us listed
+    leds.render(nowMs);
+    if (pct != lastPct || nowMs - lastSentMs >= 500 || state == proto::OtaState::Done) {
+      lastPct = pct;
+      lastSentMs = nowMs;
+      radio.sendOtaStatus(state, pct, proto::OtaError::None);
+    }
+  });
+  // Only failures get here: success restarts the board.
+  Serial.printf("# OTA failed, error %u; still running the old firmware\n", static_cast<unsigned>(err));
+  for (uint8_t i = 0; i < 3; ++i) {
+    radio.sendOtaStatus(proto::OtaState::Failed, 0, err);
+    delay(50);
+  }
+  leds.setOverlay(io::ZoneLeds::Overlay::None);
+}
+
 void updateOverlay(uint32_t nowMs) {
   const auto current = leds.overlay();
   if (current == io::ZoneLeds::Overlay::Identify) return;
@@ -111,7 +141,8 @@ void setup() {
   Serial.begin(115200);
   pinMode(pins::kOnboardLed, OUTPUT);
   nodeId = readNodeId();
-  Serial.printf("# Target Range node %u, firmware %s\n", nodeId, kFirmwareVersion);
+  Serial.printf("# Target Range node %u, firmware %s build %lu\n", nodeId, kFirmwareVersion,
+                static_cast<unsigned long>(kFirmwareBuild));
 
   settings.load();
   const bool ledsReady = leds.begin(pins::kPixelData, pins::kPixelsPerZone, settings.ledProtocol);
@@ -144,6 +175,17 @@ void setup() {
   };
   h.onCommand = onCommand;
   h.onSound = [](const proto::SoundMsg& m) { player.play(m.folder, m.track); };
+  h.onOta = [](const proto::OtaMsg& m) {
+    if (otaRequested) return;
+    otaJob = node::ota::Job{};
+    otaJob.size = m.size;
+    memcpy(otaJob.md5, m.md5, sizeof(otaJob.md5) - 1);
+    memcpy(otaJob.ssid, m.ssid, sizeof(otaJob.ssid) - 1);
+    memcpy(otaJob.pass, m.pass, sizeof(otaJob.pass) - 1);
+    memcpy(otaJob.bssid, radio.hubMac(), sizeof(otaJob.bssid));
+    otaJob.channel = radio.channel();
+    otaRequested = true;  // runs from loop(), outside the radio handler
+  };
   h.fillHeartbeat = fillHeartbeat;
   if (!radio.begin(nodeId, h)) Serial.println("# ESP-NOW init failed");
 
@@ -174,6 +216,8 @@ void loop() {
   }
 
   player.poll(nowMs);
+  node::ota::confirmBoot(radio.registered(), nowMs);
+  if (otaRequested) runOta();
   updateOverlay(nowMs);
   leds.render(nowMs);
   digitalWrite(pins::kOnboardLed, radio.linkUp(nowMs) ? HIGH : LOW);

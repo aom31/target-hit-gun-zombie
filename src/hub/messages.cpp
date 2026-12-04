@@ -274,6 +274,7 @@ String nodesDetail(const NodeRegistry& nodes, const HubSettings& s) {
     o["uptime_s"] = n.uptimeS;
     o["hits"] = n.hitCount;
     o["fw"] = String(n.fw[0]) + "." + n.fw[1] + "." + n.fw[2];
+    o["build"] = n.build;
     o["tuning"] = (n.flags & proto::kFlagTuning) != 0;
     o["calibrated"] = (n.flags & proto::kFlagCalibrated) != 0;
     array5(o, "baseline", n.baseline);

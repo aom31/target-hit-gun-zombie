@@ -23,6 +23,7 @@ class NodeLink {
     std::function<void(const proto::ConfigMsg&)> onConfig;
     std::function<void(proto::CommandOp)> onCommand;
     std::function<void(const proto::SoundMsg&)> onSound;
+    std::function<void(const proto::OtaMsg&)> onOta;
     std::function<void(proto::HeartbeatMsg&)> fillHeartbeat;
   };
 
@@ -32,8 +33,11 @@ class NodeLink {
   // detectedAgoMs: how long ago the arbiter decided the hit.
   void sendHit(const sensing::Detection& d, uint32_t detectedAgoMs, uint32_t nowMs);
   void sendPeaks(const sensing::Detection& d);
+  void sendOtaStatus(proto::OtaState state, uint8_t percent, proto::OtaError error);
 
   bool everPaired() const { return paired_; }
+  bool registered() const { return paired_ && helloAcked_; }  // the hub accepted our Hello
+  const uint8_t* hubMac() const { return hubMac_; }           // the hub's access point (BSSID)
   bool linkUp(uint32_t nowMs) const { return paired_ && (nowMs - lastBeaconMs_) < proto::kLinkTimeoutMs; }
   int8_t rssi() const { return rssi_; }
   uint8_t channel() const { return channel_; }
@@ -56,6 +60,7 @@ class NodeLink {
     uint32_t detectedAtMs = 0;  // hits only: recompute ageMs on every retry
     uint8_t data[sizeof(proto::HitMsg)] = {};
   };
+  static_assert(sizeof(proto::HelloMsg) <= sizeof(proto::HitMsg), "outbox slot too small for Hello");
 
   static void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int len);
   void handleFrame(const RxFrame& f, uint32_t nowMs);

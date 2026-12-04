@@ -138,6 +138,11 @@ void NodeLink::handleFrame(const RxFrame& f, uint32_t nowMs) {
       if (decode(f.data, f.len, m) && handlers_.onSound) handlers_.onSound(m);
       break;
     }
+    case MsgType::Ota: {
+      OtaMsg m;
+      if (decode(f.data, f.len, m) && handlers_.onOta) handlers_.onOta(m);
+      break;
+    }
     default:
       break;
   }
@@ -205,6 +210,7 @@ void NodeLink::sendHello(uint32_t nowMs) {
   m.fwPatch = kFirmwarePatch;
   m.resetReason = static_cast<uint8_t>(esp_reset_reason());
   m.zoneCount = kZoneCount;
+  m.build = kFirmwareBuild;
   queueReliable(&m, sizeof(m), MsgType::Hello, m.h.seq, nowMs, nowMs);
 }
 
@@ -227,6 +233,16 @@ void NodeLink::sendHit(const sensing::Detection& d, uint32_t detectedAgoMs, uint
   m.ageMs = 0;
   for (uint8_t z = 0; z < kZoneCount; ++z) m.peaks[z] = d.peaks[z];
   queueReliable(&m, sizeof(m), MsgType::Hit, m.h.seq, nowMs - detectedAgoMs, nowMs);
+}
+
+void NodeLink::sendOtaStatus(OtaState state, uint8_t percent, OtaError error) {
+  if (!paired_) return;
+  OtaStatusMsg m;
+  fillHeader(m.h, MsgType::OtaStatus, nodeId_, nextSeq());
+  m.state = state;
+  m.percent = percent;
+  m.error = error;
+  esp_now_send(hubMac_, reinterpret_cast<const uint8_t*>(&m), sizeof(m));
 }
 
 void NodeLink::sendPeaks(const sensing::Detection& d) {
