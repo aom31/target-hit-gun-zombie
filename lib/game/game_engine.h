@@ -5,8 +5,9 @@
 // The hub feeds it start/stop commands, hits and a periodic tick, all stamped
 // with millis(); the engine answers through GameListener. Each mannequin is a
 // "lane" (GAP -> ACTIVE -> FEEDBACK -> GAP). Targets light on a fixed pace: the
-// game is cut into equal slots and each slot lights one target (solo / IPSC, on one
-// of the mannequins in play) or one per player at the same moment (duel).
+// game is cut into equal slots and each slot lights one target (solo, on one of the
+// mannequins in play) or one per player at the same moment (duel). IPSC has no pace:
+// every zone in play lights at the start signal and stays lit until shot twice.
 
 #include <array>
 
@@ -47,7 +48,6 @@ class GameEngine {
     uint32_t litAt = 0;
     uint32_t changedAt = 0;
     bool wasMiss = false;
-    uint8_t taps = 0;  // IPSC: hits it got before it went out
   };
 
   struct Lane {
@@ -56,7 +56,8 @@ class GameEngine {
     uint8_t zoneMask = kAllZonesMask;
     LanePhase phase = LanePhase::Inactive;
     int8_t target = -1;
-    uint8_t taps = 0;  // IPSC: hits on the current target so far
+    uint8_t litMask = 0;  // IPSC: zones still lit
+    uint8_t tapMask = 0;  // IPSC: lit zones that took their first round
     uint32_t litAt = 0;
     uint32_t phaseEndsAt = 0;
     PreviousTarget prev;
@@ -70,7 +71,9 @@ class GameEngine {
   void expireTarget(uint8_t lane, uint32_t nowMs);
   void scoreHit(uint8_t lane, uint8_t zone, uint32_t rtMs, bool late);
   void scoreWrong(uint8_t lane, uint8_t zone);
-  void tapEvent(uint8_t lane, uint8_t zone);
+  void lightAllIpsc();
+  void ipscHit(uint8_t lane, uint8_t zone, uint32_t hitMs);
+  uint32_t lastShotMs() const;
   void finish(EndReason reason, uint32_t nowMs);
   void allLanesLeds(const LedSteady& steady, LedColor flash = LedColor::Off, uint16_t flashMs = 0);
   void laneZoneOff(uint8_t lane, uint8_t zoneMask, LedColor flash, uint32_t flashMs);
@@ -97,6 +100,8 @@ class GameEngine {
   uint32_t nextLightAt_ = 0;    // when the next slot lights, somewhere early in that slot
   Xorshift32 paceRng_;          // where in each slot the light comes on, and (solo) on which mannequin
   Sale sale_;
+  std::array<IpscShot, kMaxIpscShots> shots_{};
+  uint8_t shotCount_ = 0;
   GameResult lastResult_;
   uint32_t revision_ = 0;
 };

@@ -94,6 +94,14 @@
     // Returns the frozen game request, or null after replying with the reason.
     function priceRequest(cmd) {
       const mode = cmd.mode === 2 ? 2 : cmd.mode === 3 ? 3 : 1;
+      if (mode === 3) {
+        // IPSC test speed: free practice, optional name, no time, level or gun.
+        const name = String((cmd.players ?? [])[0] ?? '').trim().replace(/\s+/g, ' ').slice(0, 16);
+        return {
+          memberIds: [0], mode, count: 1, difficulty: 1, pace: null, duration: 0, names: [name || 'IPSC'],
+          sale: { charged: false, trial: false, price: 0, each: [0], guns: [''] },
+        };
+      }
       const count = mode === 2 ? 2 : 1;
       const pr = settings.pricing;
       const trial = pr.enabled && !!cmd.trial;
@@ -129,8 +137,8 @@
         memberIds,
         mode,
         count,
-        difficulty: mode === 3 ? 2 : Math.min(2, Math.max(0, cmd.difficulty ?? 1)),
-        pace: { ...settings.game.difficulty[mode === 3 ? 2 : Math.min(2, Math.max(0, cmd.difficulty ?? 1))] },
+        difficulty: Math.min(2, Math.max(0, cmd.difficulty ?? 1)),
+        pace: { ...settings.game.difficulty[Math.min(2, Math.max(0, cmd.difficulty ?? 1))] },
         duration: trial ? pr.trial_s : cmd.duration_s ?? 60,
         names,
         sale: {
@@ -159,7 +167,7 @@
         req = priceRequest(cmd);
         if (!req) return;
         if (duelZones(req.mode) === 0) return duelZonesError();
-        if (settings.pricing.enabled && !admin && cmd.pin !== pin) {
+        if (settings.pricing.enabled && req.mode !== 3 && !admin && cmd.pin !== pin) {
           return error('payment_required', 'ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม');
         }
       }
@@ -169,9 +177,13 @@
       g.difficulty = req.difficulty;
       g.duration = req.duration;
       g.pace = req.pace;
-      g.targets = targetCount(g.duration, g.pace);
-      g.slotMs = (g.duration * 1000) / g.targets;
+      const bits = (m) => [0, 1, 2, 3, 4].filter((z) => m & (1 << z)).length;
+      // IPSC: one target per zone in play, on every mannequin.
+      g.targets = g.mode === 3 ? settings.nodes.reduce((n, nd) => n + bits(nd.zones_enabled), 0) : targetCount(g.duration, g.pace);
+      g.slotMs = g.mode === 3 ? 0 : (g.duration * 1000) / g.targets;
       g.slotsLit = 0;
+      g.shots = [];
+      g.botAt = 0;
       g.players = req.names.map(newPlayer);
       g.lanes = Array.from({ length: LANES }, (_, l) => ({
         player: g.mode === 2 ? l : 0, phase: 'inactive', target: -1, litAt: 0, phaseEndsAt: 0, prev: null,
@@ -266,6 +278,7 @@
       const o = orders.find((x) => x.id === cmd.id);
       if (cmd.t === 'order') {
         if (!settings.pricing.enabled) return error('pricing_off', 'ระบบราคาปิดอยู่ กด START ได้เลย');
+        if (cmd.mode === 3) return error('ipsc_free', 'โหมด IPSC ไม่คิดเงิน กด START ได้เลย');
         const req = priceRequest(cmd);
         if (!req) return;
         const order = { id: nextOrder++, token: Math.floor(Math.random() * 2 ** 31) + 1, paid: false, created: Date.now(), req };
@@ -351,19 +364,45 @@
       emit({ t: 'event', kind: 'hit', lane: laneIdx, zone, player: lane.player, points: pts, rt_ms: rt, late });
     }
 
+    // IPSC (port of GameEngine::ipscHit): two rounds put a lit target out; the last one ends the run.
+    function ipscHit(laneIdx, zone, t) {
+      const lane = g.lanes[laneIdx];
+      const bit = 1 << zone;
+      if (!(lane.lit & bit)) return;
+      const second = Boolean(lane.tapped & bit);
+      const at = Math.max(0, Math.round(t - g.runStart));
+      g.shots.push([laneIdx, zone, second ? 2 : 1, at]);
+      emit({ t: 'event', kind: second ? 'hit' : 'tap', lane: laneIdx, zone, player: 0, points: 0, rt_ms: 0, late: false, at_ms: at });
+      if (!second) {
+        lane.tapped |= bit;
+      } else {
+        lane.tapped &= ~bit;
+        lane.lit &= ~bit;
+        if (!lane.lit) lane.phase = 'gap';
+        g.players[0].hits++;
+        g.players[0].zoneHits[zone]++;
+        g.slotsLit++;
+      }
+      rev++;
+      if (g.slotsLit >= g.targets) finish('finished');
+    }
+
+    // Demo bot in IPSC: finishes a double tap fast, then moves to another lit target.
+    function ipscBot(t) {
+      const lit = [];
+      g.lanes.forEach((l, li) => [0, 1, 2, 3, 4].forEach((z) => l.lit & (1 << z) && lit.push([li, z, Boolean(l.tapped & (1 << z))])));
+      if (!lit.length) return;
+      const [li, z, tapped] = lit.find((x) => x[2]) ?? lit[rand(0, lit.length - 1)];
+      ipscHit(li, z, t);
+      g.botAt = t + (tapped ? rand(450, 900) : rand(180, 320));
+    }
+
     function onHit(laneIdx, zone, t) {
       if (g.state !== 'running') return;
       const lane = g.lanes[laneIdx];
       if (!(lane.mask & (1 << zone))) return;  // zone not in play on this mannequin: noise only
+      if (g.mode === 3) return ipscHit(laneIdx, zone, t);
       if (lane.phase === 'active' && zone === lane.target) {
-        if (g.mode === 3 && !lane.taps) {
-          // IPSC double tap: the first round keeps the target lit.
-          lane.taps = 1;
-          emit({ t: 'event', kind: 'tap', lane: laneIdx, zone, player: lane.player, points: 0, rt_ms: 0, late: false });
-          if (bot) lane.botAt = t + rand(180, 320);
-          rev++;
-          return;
-        }
         scoreHit(laneIdx, zone, Math.max(0, Math.round(t - lane.litAt)), false);
         lane.prev = { zone, litAt: lane.litAt, changedAt: t, wasMiss: false };
         lane.phase = 'feedback_hit';
@@ -375,11 +414,6 @@
       const prev = lane.prev;
       if (prev && zone === prev.zone) {
         if (prev.wasMiss && t - prev.changedAt <= settings.game.grace_ms) {
-          if (g.mode === 3 && !prev.taps) {
-            prev.taps = 1;
-            emit({ t: 'event', kind: 'tap', lane: laneIdx, zone, player: lane.player, points: 0, rt_ms: 0, late: true });
-            return;
-          }
           g.players[lane.player].misses--;
           scoreHit(laneIdx, zone, Math.round(t - prev.litAt), true);
           prev.wasMiss = false;
@@ -407,6 +441,21 @@
         else if (a.hits !== b.hits) winner = a.hits > b.hits ? 0 : 1;
       }
       g.state = 'finished';
+      if (g.mode === 3) {
+        // Practice: never in the history (as the hub).
+        const p = g.players[0];
+        p.misses = g.targets - g.slotsLit;
+        const elapsed = g.shots.reduce((m, s) => Math.max(m, s[3]), 0);
+        g.elapsed = elapsed;
+        g.last = {
+          id: 0, ts: Date.now(), mode: 'ipsc', difficulty: 'normal', duration_s: 0, ended: reason, winner: -1,
+          targets: g.targets, targets_shown: g.slotsLit, players: [{ ...playerJson(p), price: 0 }],
+          charged: false, trial: false, price: 0, elapsed_ms: elapsed, shots: g.shots.map((s) => [...s]),
+        };
+        rev++;
+        emit({ t: 'result', game: g.last });
+        return;
+      }
       const id = (history.at(-1)?.id ?? 0) + 1;
       g.last = {
         id, ts: Date.now(), mode: g.mode === 2 ? 'duel' : g.mode === 3 ? 'ipsc' : 'solo', difficulty: DIFF_KEYS[g.difficulty],
@@ -426,7 +475,24 @@
 
     function tick() {
       const t = now();
-      if (g.state === 'countdown' && t >= g.countdownEndsAt) {
+      if (g.state === 'countdown' && t >= g.countdownEndsAt && g.mode === 3) {
+        // IPSC start signal: every target lights at once.
+        g.state = 'running';
+        g.runStart = t;
+        g.endsAt = t + 300000;
+        g.lanes.forEach((l) => {
+          l.phase = 'active';
+          l.target = -1;
+          l.lit = l.mask;
+          l.tapped = 0;
+        });
+        if (bot) g.botAt = t + rand(500, 900);
+        rev++;
+      } else if (g.state === 'running' && g.mode === 3) {
+        if (t >= g.endsAt) return finish('stopped');
+        if (bot && g.botAt && t >= g.botAt) ipscBot(t);
+        else if (bot && !g.botAt) g.botAt = t + rand(300, 700);
+      } else if (g.state === 'countdown' && t >= g.countdownEndsAt) {
         g.state = 'running';
         g.endsAt = t + g.duration * 1000;
         g.runStart = t;
@@ -475,8 +541,18 @@
           state: g.state, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
           countdown_ends_at: g.countdownEndsAt, ends_at: g.endsAt, remaining_ms: remaining,
           targets: g.targets ?? 0, targets_shown: g.slotsLit ?? 0,
+          ...(g.mode === 3
+            ? {
+                started_at: g.runStart ?? 0,
+                elapsed_ms:
+                  g.state === 'running' ? t - g.runStart : g.state === 'paused' && g.endsAt ? g.pausedAt - g.runStart : g.state === 'finished' ? g.elapsed ?? 0 : 0,
+              }
+            : {}),
           players: g.players.map(playerJson),
-          lanes: (g.lanes.length ? g.lanes : [{}, {}]).map((l) => ({ phase: l.phase ?? 'inactive', target: l.target ?? -1, player: l.player ?? 0 })),
+          lanes: (g.lanes.length ? g.lanes : [{}, {}]).map((l) => ({
+            phase: l.phase ?? 'inactive', target: l.target ?? -1, player: l.player ?? 0,
+            lit: g.mode === 3 ? l.lit ?? 0 : l.phase === 'active' && l.target >= 0 ? 1 << l.target : 0, tapped: l.tapped ?? 0,
+          })),
         },
         nodes: online.map((on, i) => ({ id: i + 1, online: on, rssi: -44 - i * 6 })),
       };
@@ -507,6 +583,7 @@
         g.endsAt += shift;
         g.runStart += shift;
         g.nextLightAt += shift;
+        if (g.botAt) g.botAt += shift;
         g.lanes.forEach((l) => {
           l.phaseEndsAt += shift;
           l.litAt += shift;
@@ -619,6 +696,7 @@
           if (['countdown', 'running', 'paused'].includes(g.state)) finish('stopped');
           else if (g.state === 'finished') { g.state = 'idle'; rev++; }
           return;
+        case 'pause': return pause();
         case 'resume': return resume();
         case 'reset':
           if (g.state === 'finished') { g.state = 'idle'; rev++; }

@@ -113,7 +113,6 @@ PlayedGame playWholeGame(const StartRequest& req, int32_t hitAfterMs) {
         }
         if (hitAfterMs >= 0 && t - litAt[l] >= static_cast<uint32_t>(hitAfterMs)) {
           engine->onHit(l, static_cast<uint8_t>(lane.target), t, t);
-          if (req.mode == GameMode::Ipsc) engine->onHit(l, static_cast<uint8_t>(lane.target), t, t);
         }
       }
       was[l] = engine->snapshot(t).lanes[l].phase;
@@ -126,8 +125,21 @@ PlayedGame playWholeGame(const StartRequest& req, int32_t hitAfterMs) {
 StartRequest ipscRequest() {
   StartRequest r = soloRequest();
   r.mode = GameMode::Ipsc;
-  r.difficulty = Difficulty::Easy;  // ignored: IPSC is always hard
+  r.durationS = 0;  // ignored: IPSC runs until every target is cleared
+  r.zoneMask[0] = 0b00011;
+  r.zoneMask[1] = 0b00100;
+  r.useLane[1] = true;
+  r.sale.charged = true;  // ignored: IPSC is never sold
+  r.sale.total = 100;
   return r;
+}
+
+// Starts an IPSC run at t=0 and returns the time of the start signal.
+uint32_t startIpsc(const StartRequest& req) {
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(req, 0)));
+  const uint32_t t = runUntil(0, kCountdown);
+  TEST_ASSERT_EQUAL(static_cast<int>(GameState::Running), static_cast<int>(engine->state()));
+  return t;
 }
 
 }  // namespace
@@ -591,13 +603,12 @@ void test_target_count_is_fixed_by_level_and_time() {
   const Case cases[] = {
       {GameMode::Solo, Difficulty::Easy, 30, 7},    {GameMode::Solo, Difficulty::Easy, 60, 15},
       {GameMode::Solo, Difficulty::Normal, 30, 10}, {GameMode::Solo, Difficulty::Hard, 60, 24},
-      {GameMode::Ipsc, Difficulty::Easy, 30, 12},  // IPSC plays the hard pace
   };
   for (const Case& c : cases) {
     for (int32_t hitAfter : {-1, 100, 900}) {  // never shoots, very fast, slow
       tearDown();
       setUp();
-      StartRequest r = c.mode == GameMode::Ipsc ? ipscRequest() : soloRequest(c.seconds);
+      StartRequest r = soloRequest(c.seconds);
       r.durationS = c.seconds;
       r.difficulty = c.level;
       const PlayedGame g = playWholeGame(r, hitAfter);
@@ -639,49 +650,98 @@ int countKind(EventKind k) {
   return n;
 }
 
-void test_ipsc_needs_two_hits_and_is_always_hard() {
-  uint32_t t = startAndLight(ipscRequest());
-  TEST_ASSERT_EQUAL(static_cast<int>(Difficulty::Hard), static_cast<int>(engine->snapshot(t).difficulty));
-  const uint8_t zone = static_cast<uint8_t>(engine->snapshot(t).lanes[0].target);
+void test_ipsc_lights_every_zone_in_play_at_the_start_signal() {
+  const uint32_t t = startIpsc(ipscRequest());
+  const auto s = engine->snapshot(t);
+  TEST_ASSERT_EQUAL_UINT16(3, s.targets);  // 2 zones on mannequin 1 + 1 on mannequin 2
+  TEST_ASSERT_EQUAL_UINT8(0b00011, s.lanes[0].litMask);
+  TEST_ASSERT_EQUAL_UINT8(0b00100, s.lanes[1].litMask);
+  TEST_ASSERT_EQUAL_UINT32(t, s.startedAt);
+  TEST_ASSERT_EQUAL_UINT16(0, s.durationS);
+  // Nothing goes out on its own, however long the shooter takes.
+  runUntil(t, t + 60000);
+  TEST_ASSERT_EQUAL_UINT8(0b00011, engine->snapshot(t + 60000).lanes[0].litMask);
+  TEST_ASSERT_EQUAL_UINT32(60000, engine->snapshot(t + 60000).elapsedMs);
+}
 
-  engine->onHit(0, zone, t + 100, t + 100);
-  auto s = engine->snapshot(t + 100);
-  TEST_ASSERT_EQUAL_UINT16(0, s.players[0].hits);
-  TEST_ASSERT_EQUAL(static_cast<int>(LanePhase::Active), static_cast<int>(s.lanes[0].phase));  // still lit
+void test_ipsc_target_goes_out_only_after_two_hits() {
+  const uint32_t t = startIpsc(ipscRequest());
+  engine->onHit(0, 1, t + 400, t + 400);
+  auto s = engine->snapshot(t + 400);
+  TEST_ASSERT_EQUAL_UINT8(0b00011, s.lanes[0].litMask);  // still lit
+  TEST_ASSERT_EQUAL_UINT8(0b00010, s.lanes[0].tapMask);
   TEST_ASSERT_EQUAL(1, countKind(EventKind::Tap));
 
-  engine->onHit(0, zone, t + 300, t + 300);
-  s = engine->snapshot(t + 300);
-  TEST_ASSERT_EQUAL_UINT16(1, s.players[0].hits);
-  TEST_ASSERT_EQUAL_INT32(GameSettings{}.zonePoints[zone], s.players[0].score);
-  TEST_ASSERT_TRUE(s.players[0].rtBestMs >= 300);  // timed to the second round, not the first
+  engine->onHit(0, 1, t + 650, t + 650);
+  s = engine->snapshot(t + 650);
+  TEST_ASSERT_EQUAL_UINT8(0b00001, s.lanes[0].litMask);
+  TEST_ASSERT_EQUAL_UINT8(0, s.lanes[0].tapMask);
+  TEST_ASSERT_EQUAL_UINT16(1, s.targetsShown);
+  TEST_ASSERT_EQUAL(1, countKind(EventKind::Hit));
+  TEST_ASSERT_EQUAL_UINT32(250, listener->events.back().atMs - listener->events[0].atMs);
+
+  // Rounds on a target that is out, or on a zone not in play, change nothing.
+  engine->onHit(0, 1, t + 700, t + 700);
+  engine->onHit(0, 4, t + 710, t + 710);
+  TEST_ASSERT_EQUAL(2, static_cast<int>(listener->events.size()));
+  TEST_ASSERT_EQUAL_UINT16(0, engine->snapshot(t + 710).players[0].wrong);
 }
 
-void test_ipsc_single_hit_is_a_miss() {
-  uint32_t t = startAndLight(ipscRequest());
-  const uint8_t zone = static_cast<uint8_t>(engine->snapshot(t).lanes[0].target);
-  engine->onHit(0, zone, t + 100, t + 100);
-  const uint32_t activeMs = GameSettings{}.difficulty[static_cast<uint8_t>(Difficulty::Hard)].activeMs;
-  runUntil(t + 110, t + activeMs + 50);
-  const auto s = engine->snapshot(t + activeMs + 50);
-  TEST_ASSERT_EQUAL_UINT16(0, s.players[0].hits);
-  TEST_ASSERT_TRUE(s.players[0].misses >= 1);
+void test_ipsc_ends_on_the_last_target_with_every_shot_timed() {
+  const uint32_t t = startIpsc(ipscRequest());
+  engine->onHit(0, 0, t + 800, t + 800);
+  engine->onHit(0, 0, t + 1000, t + 1000);
+  engine->onHit(1, 2, t + 1900, t + 1900);
+  engine->onHit(0, 1, t + 2600, t + 2600);
+  engine->onHit(1, 2, t + 2100, t + 2700);  // arrived late over the radio, fired earlier
+  TEST_ASSERT_EQUAL(static_cast<int>(GameState::Running), static_cast<int>(engine->state()));
+  engine->onHit(0, 1, t + 2800, t + 2800);
+
+  TEST_ASSERT_EQUAL(static_cast<int>(GameState::Finished), static_cast<int>(engine->state()));
+  TEST_ASSERT_EQUAL(1, static_cast<int>(listener->results.size()));
+  const GameResult& r = listener->results[0];
+  TEST_ASSERT_EQUAL(static_cast<int>(EndReason::Finished), static_cast<int>(r.reason));
+  TEST_ASSERT_EQUAL_UINT32(2800, r.elapsedMs);
+  TEST_ASSERT_EQUAL_UINT8(6, r.shotCount);
+  TEST_ASSERT_EQUAL_UINT32(800, r.shots[0].atMs);
+  TEST_ASSERT_EQUAL_UINT8(1, r.shots[0].round);
+  TEST_ASSERT_EQUAL_UINT8(2, r.shots[1].round);
+  TEST_ASSERT_EQUAL_UINT8(1, r.shots[2].lane);
+  TEST_ASSERT_EQUAL_UINT8(2, r.shots[2].zone);
+  TEST_ASSERT_EQUAL_UINT16(3, r.players[0].hits);
+  TEST_ASSERT_EQUAL_UINT16(0, r.players[0].misses);
+  TEST_ASSERT_FALSE(r.sale.charged);  // practice is never sold
+  TEST_ASSERT_EQUAL_UINT32(0, r.sale.total);
 }
 
-void test_ipsc_late_second_round_inside_grace_scores() {
-  uint32_t t = startAndLight(ipscRequest());
-  const uint8_t zone = static_cast<uint8_t>(engine->snapshot(t).lanes[0].target);
-  engine->onHit(0, zone, t + 100, t + 100);
-  // Tick until lane 0's target goes out (a miss with one tap).
-  while (engine->snapshot(t).lanes[0].phase == LanePhase::Active) {
-    t += 10;
-    engine->tick(t);
+void test_ipsc_pause_freezes_the_clock_and_relights_what_is_left() {
+  const uint32_t t = startIpsc(ipscRequest());
+  engine->onHit(0, 0, t + 500, t + 500);
+  engine->onHit(0, 0, t + 700, t + 700);
+  engine->pause(t + 1000);
+  TEST_ASSERT_EQUAL_UINT32(1000, engine->snapshot(t + 9000).elapsedMs);
+  listener->leds.clear();
+  TEST_ASSERT_TRUE(engine->resume(t + 9000));
+  TEST_ASSERT_EQUAL_UINT32(1000, engine->snapshot(t + 9000).elapsedMs);
+  bool relit0 = false;
+  for (const auto& c : listener->leds) {
+    if (c.lane == 0 && c.steady.color == LedColor::Green) relit0 = c.zoneMask == 0b00010;
   }
-  const uint16_t misses = engine->snapshot(t).players[0].misses;
-  engine->onHit(0, zone, t + 50, t + 50);  // inside the 150 ms grace window
-  const auto s = engine->snapshot(t + 50);
-  TEST_ASSERT_EQUAL_UINT16(1, s.players[0].hits);
-  TEST_ASSERT_EQUAL_UINT16(misses - 1, s.players[0].misses);
+  TEST_ASSERT_TRUE(relit0);
+  engine->onHit(0, 1, t + 9200, t + 9200);
+  TEST_ASSERT_EQUAL_UINT32(1200, listener->events.back().atMs);
+}
+
+void test_ipsc_stopped_early_counts_targets_left() {
+  const uint32_t t = startIpsc(ipscRequest());
+  engine->onHit(1, 2, t + 500, t + 500);
+  engine->onHit(1, 2, t + 700, t + 700);
+  engine->stop(t + 3000);
+  const GameResult& r = listener->results.back();
+  TEST_ASSERT_EQUAL(static_cast<int>(EndReason::Stopped), static_cast<int>(r.reason));
+  TEST_ASSERT_EQUAL_UINT16(1, r.players[0].hits);
+  TEST_ASSERT_EQUAL_UINT16(2, r.players[0].misses);
+  TEST_ASSERT_EQUAL_UINT8(2, r.shotCount);
 }
 
 void test_sale_is_carried_into_the_result() {
@@ -730,9 +790,11 @@ int main(int, char**) {
   RUN_TEST(test_target_count_is_fixed_by_level_and_time);
   RUN_TEST(test_pace_from_the_order_wins_over_settings);
   RUN_TEST(test_accuracy_and_average_reaction_time);
-  RUN_TEST(test_ipsc_needs_two_hits_and_is_always_hard);
-  RUN_TEST(test_ipsc_single_hit_is_a_miss);
-  RUN_TEST(test_ipsc_late_second_round_inside_grace_scores);
+  RUN_TEST(test_ipsc_lights_every_zone_in_play_at_the_start_signal);
+  RUN_TEST(test_ipsc_target_goes_out_only_after_two_hits);
+  RUN_TEST(test_ipsc_ends_on_the_last_target_with_every_shot_timed);
+  RUN_TEST(test_ipsc_pause_freezes_the_clock_and_relights_what_is_left);
+  RUN_TEST(test_ipsc_stopped_early_counts_targets_left);
   RUN_TEST(test_sale_is_carried_into_the_result);
   return UNITY_END();
 }

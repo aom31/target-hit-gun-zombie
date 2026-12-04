@@ -124,6 +124,13 @@ void CloudLink::publishResult(uint32_t id, const String& historyLine, const Stri
   resultDirty_ = true;
 }
 
+void CloudLink::publishLiveResult(const String& resultMessage) {
+  if (!enabled_) return;
+  Lock l(mutex_);
+  resultMsg_ = resultMessage;
+  resultDirty_ = true;
+}
+
 void CloudLink::publishPath(const String& path, const String& json) {
   if (!enabled_) return;
   Lock l(mutex_);
