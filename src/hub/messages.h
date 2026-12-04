@@ -13,6 +13,7 @@
 #include "node_registry.h"
 #include "member_store.h"
 #include "orders.h"
+#include "ota_manager.h"
 #include "sd_archive.h"
 #include "storage.h"
 
@@ -38,6 +39,8 @@ String nodesDetail(const NodeRegistry& nodes, const HubSettings& s);
 String peaks(uint8_t nodeId, uint8_t zone, const uint16_t* peaks, bool fromHit);
 String crosstalk(const CrosstalkTest& t, const CrosstalkReport* report);
 String settings(const HubSettings& s);
+// Over-the-air update: versions, what is happening, the last problem (admins only).
+String ota(const OtaManager::Status& s);
 String storageStatus(const tr::hub::storage::Usage& flash, uint16_t games, uint16_t maxGames, const SdArchive::Status& sd);
 String authResult(bool ok);
 String cloudStatus(const CloudLink::Status& s);

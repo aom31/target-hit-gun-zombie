@@ -263,6 +263,8 @@
     'เกมหยุดชั่วคราว': 'Game paused',
     'เล่นต่อ': 'Resume',
     'กดค้างเพื่อพักเกม': 'Hold to pause the game',
+    'กำลังอัปเดตระบบ ยังเริ่มเกมไม่ได้ ห้ามปิดเครื่อง': 'Updating the system. Games can\'t start yet. Do not power off.',
+    'กำลังอัปเดตระบบ': 'Updating the system',
     'กดค้างเพื่อจบเกม': 'Hold to end the game',
     'ปิดเสียง': 'Sound off',
     'เปิดเสียง': 'Sound on',

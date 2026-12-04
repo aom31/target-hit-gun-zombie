@@ -33,6 +33,7 @@ class HubLink {
     std::function<void(uint8_t node, const proto::HitMsg&, uint32_t nowMs)> onHit;
     std::function<void(uint8_t node, const proto::HeartbeatMsg&, int8_t rssi)> onHeartbeat;
     std::function<void(uint8_t node, const proto::PeaksMsg&)> onPeaks;
+    std::function<void(uint8_t node, const proto::OtaStatusMsg&)> onOtaStatus;
   };
 
   // Wi-Fi must already be running in AP mode on `channel`.
@@ -44,6 +45,7 @@ class HubLink {
   bool sendConfig(uint8_t node, const proto::ConfigMsg& body);
   bool sendCommand(uint8_t node, proto::CommandOp op);
   bool sendSound(uint8_t node, uint8_t folder, uint8_t track);
+  bool sendOta(uint8_t node, const proto::OtaMsg& body);
   void forget(uint8_t node);  // drop queued commands (node went offline)
 
  private:
@@ -61,8 +63,9 @@ class HubLink {
     uint8_t attempts = 0;
     uint32_t order = 0;
     uint32_t nextAtMs = 0;
-    uint8_t data[sizeof(proto::ConfigMsg)] = {};
+    uint8_t data[sizeof(proto::OtaMsg)] = {};  // the largest command
   };
+  static_assert(sizeof(proto::ConfigMsg) <= sizeof(proto::OtaMsg), "outbox slot too small");
 
   static void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int len);
   bool enqueue(uint8_t node, const void* msg, uint8_t len, proto::MsgType type, uint16_t seq);

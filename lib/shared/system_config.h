@@ -21,6 +21,15 @@ constexpr uint8_t kFirmwareMinor = 0;
 constexpr uint8_t kFirmwarePatch = 0;
 constexpr const char* kFirmwareVersion = "1.0.0";
 
+// Build number for over-the-air updates. CI sets FW_BUILD (tools/fw_version.py) to a
+// number that grows with every deploy of main; boards compare it with the published
+// manifest. 1 = built on a Mac (older than any deploy). 0 is reserved for firmware
+// from before OTA existed, which can't take an update over the air.
+#ifndef FW_BUILD
+#define FW_BUILD 1
+#endif
+constexpr uint32_t kFirmwareBuild = FW_BUILD;
+
 // Node ids on the radio link: 0 is the hub, mannequins are 1..kLaneCount.
 constexpr uint8_t kHubNodeId = 0;
 constexpr uint8_t laneToNodeId(uint8_t lane) { return static_cast<uint8_t>(lane + 1); }

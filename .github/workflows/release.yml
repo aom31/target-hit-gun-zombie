@@ -1,0 +1,71 @@
+# Over-the-air release: every push to main builds the hub (ESP32-S3), its web UI
+# and the mannequin firmware, and publishes them to Firebase Hosting:
+#   https://v1-hit-detection-gun.web.app/ota/manifest.json   (+ hub-N.bin, web-N.bin, node-N.bin)
+# The hub checks that manifest over the shop Wi-Fi and offers "Install" on its
+# admin page. Nothing installs by itself.
+#
+# One-time setup: a repository secret FIREBASE_SERVICE_ACCOUNT holding a Firebase
+# service-account key (JSON) with the "Firebase Hosting Admin" role. Easiest way:
+# run `firebase init hosting:github` once on the Mac and let it create the secret.
+name: Release firmware (OTA)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-release
+  cancel-in-progress: false  # never interrupt a half-done publish
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Grows with every run; +100 keeps it above the "built on a Mac" build number (1).
+      - name: Build number
+        run: echo "FW_BUILD=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache PlatformIO (toolchains and libraries)
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      # A broken build must never reach the boards.
+      - name: Unit tests
+        run: pio test -e native
+
+      - name: Build hub, web UI and mannequin firmware
+        run: |
+          pio run -e hub_s3 -e node
+          pio run -e hub_s3 -t buildfs
+
+      - name: Assemble OTA release
+        run: python3 tools/make_ota.py _site/ota
+
+      - name: Keep the release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: ota-${{ env.FW_BUILD }}
+          path: _site/ota
+          retention-days: 30
+
+      - name: Publish to Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: v1-hit-detection-gun
+          channelId: live

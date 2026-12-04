@@ -619,6 +619,7 @@
     settings: null,
     nodesDetail: [],
     storage: null,      // flash + SD card status (admin only)
+    ota: null,          // over-the-air update status (admin only)
     cloud: null,        // internet uplink status (admin only)
     crosstalk: null,
     peaks: {},
@@ -838,6 +839,10 @@
         if (route() === 'admin') Admin.updateCloud();
         if (route() === 'admin') Admin.renderStatus();
         break;
+      case 'ota':
+        S.ota = m;
+        if (route() === 'admin') Admin.updateOta();
+        break;
       case 'storage':
         S.storage = m;
         if (route() === 'admin') Admin.updateStorage();
@@ -1035,6 +1040,10 @@
         ? t('สนามยังไม่ออนไลน์ หน้านี้จะอัปเดตเองเมื่อ hub ต่อเน็ต')
         : t('กำลังเชื่อมต่อ hub… ตรวจว่ามือถือต่อ WiFi ของสนามอยู่');
       banner.className = 'banner bad';
+      banner.hidden = false;
+    } else if (S.busy === 'updating') {
+      banner.textContent = t('กำลังอัปเดตระบบ ยังเริ่มเกมไม่ได้ ห้ามปิดเครื่อง');
+      banner.className = 'banner';
       banner.hidden = false;
     } else if (S.busy === 'tuning') {
       banner.textContent = t('กำลังจูนเซนเซอร์ ยังเริ่มเกมไม่ได้');
@@ -1327,6 +1336,8 @@
       ? t('หน้านี้ดูสดอย่างเดียว เริ่มเกมได้ที่สนาม')
       : !S.connected
       ? t('ยังไม่ได้เชื่อมต่อ hub')
+      : S.busy === 'updating'
+        ? t('กำลังอัปเดตระบบ')
       : S.busy === 'tuning'
         ? t('กำลังจูนเซนเซอร์อยู่')
         : (duel ? !allOnline() : onlineIds().length === 0)
@@ -1797,6 +1808,8 @@
         ? t('ยังไม่ได้เชื่อมต่อ hub')
         : gameActive()
           ? t('มีเกมกำลังเล่นอยู่ รอเกมจบแล้วกด START')
+          : S.busy === 'updating'
+            ? t('กำลังอัปเดตระบบ')
           : S.busy === 'tuning'
             ? t('กำลังจูนเซนเซอร์อยู่')
             : (duel ? !allOnline() : onlineIds().length === 0)
@@ -3569,6 +3582,18 @@
           </details>
 
           <details class="card">
+            <summary>อัปเดตเฟิร์มแวร์ (ไร้สาย)</summary>
+            <div class="stack">
+              <p class="muted small">ทุกครั้งที่ deploy main ระบบจะ build เวอร์ชันใหม่ให้ hub ตรวจผ่าน WiFi ร้าน (ต้องเปิดหัวข้ออินเทอร์เน็ตด้านล่าง) กดติดตั้งได้เฉพาะตอนไม่มีเกม hub จะอัปเดตหุ่นทีละตัวก่อน แล้วอัปเดตตัวเองและรีสตาร์ท ใช้เวลาราว 2–5 นาที ห้ามปิดเครื่องระหว่างนั้น</p>
+              <div id="ota-status" class="stack-sm"></div>
+              <div class="row">
+                <button class="btn small" type="button" id="ota-check">ตรวจเวอร์ชันตอนนี้</button>
+                <button class="btn primary small" type="button" id="ota-install" disabled>ติดตั้งเวอร์ชันใหม่</button>
+              </div>
+            </div>
+          </details>
+
+          <details class="card">
             <summary>อินเทอร์เน็ต (ดูสดผ่านเว็บ)</summary>
             <div class="stack">
               <div id="cloud-status" class="stack-sm"></div>
@@ -3748,6 +3773,11 @@
         $('#cloud-secret', root).value = '';
       });
       this.updateCloud();
+      $('#ota-check', root).addEventListener('click', () => send({ t: 'ota_check' }));
+      $('#ota-install', root).addEventListener('click', () => {
+        if (window.confirm?.('ติดตั้งเวอร์ชันใหม่? หุ่นและ hub จะรีสตาร์ท เล่นเกมไม่ได้ราว 2–5 นาที') !== false) send({ t: 'ota_install' });
+      });
+      this.updateOta();
 
       $('#wifi-form', root).addEventListener('submit', (ev) => {
         ev.preventDefault();
@@ -4033,6 +4063,40 @@
         node.threshold.forEach((v, i) => set(`thr-${i}`, v));
       }
       this.fillZones();
+    },
+
+    updateOta() {
+      const box = $('#ota-status');
+      if (!box) return;
+      const o = S.ota;
+      const install = $('#ota-install');
+      if (!o) {
+        box.innerHTML = '<span class="muted small">ยังไม่ได้รับสถานะ</span>';
+        if (install) install.disabled = true;
+        return;
+      }
+      const b = (n) => (n ? `#${n}` : 'ก่อน OTA');
+      const working = o.phase === 'installing' || o.phase === 'restarting';
+      const nodeNeeds = (n) => n.online && n.build > 0 && n.build < o.latest;
+      const needs = o.checked && (o.hub_build < o.latest || o.web_build < o.latest || o.nodes.some(nodeNeeds));
+      const tag = (ok, text) => `<span class="tag ${ok ? 'ok' : 'warn'}">${text}</span>`;
+      box.innerHTML = `
+        ${!o.supported ? '<span class="tag bad">บอร์ด hub นี้อัปเดตไร้สายไม่ได้ (ต้องเป็นบอร์ด S3)</span>' : ''}
+        <div class="row">
+          ${tag(!o.checked || o.hub_build >= o.latest, `hub ${b(o.hub_build)}`)}
+          ${tag(!o.checked || o.web_build >= o.latest, `หน้าเว็บ ${b(o.web_build)}`)}
+          ${o.nodes.map((n) => (n.online ? tag(!o.checked || n.build >= o.latest, `หุ่น ${n.id} ${b(n.build)}`) : `<span class="tag">หุ่น ${n.id} ไม่ออนไลน์</span>`)).join('')}
+        </div>
+        ${o.checked
+          ? `<span class="small">ล่าสุด <b>#${o.latest}</b> · ${esc(o.message)} <span class="muted">(${esc(o.commit)} · ${esc(o.date)})</span></span>
+             <span class="muted small">${needs ? 'มีเวอร์ชันใหม่ให้ติดตั้ง' : 'เป็นเวอร์ชันล่าสุดแล้ว'} · ตรวจเมื่อ ${o.checked_ago_s < 60 ? 'เมื่อสักครู่' : `${Math.round(o.checked_ago_s / 60)} นาทีที่แล้ว`}</span>`
+          : `<span class="muted small">${o.wifi ? (o.phase === 'checking' ? 'กำลังตรวจ…' : 'ยังไม่ได้ตรวจเวอร์ชัน') : 'hub ยังไม่ได้ต่อ WiFi ร้าน ตรวจเวอร์ชันไม่ได้'}</span>`}
+        ${o.step ? `<div class="stack-sm"><b class="small">${esc(o.step)}${working && o.percent ? ` ${o.percent}%` : ''}</b>${working ? `<div class="progress"><i style="width:${o.percent}%"></i></div>` : ''}</div>` : ''}
+        ${o.notice ? `<span class="small" style="color:var(--amber)">${esc(o.notice)}</span>` : ''}
+        ${o.error ? `<span class="small" style="color:var(--blood)">${esc(o.error)}</span>` : ''}`;
+      if (install) install.disabled = !o.supported || !needs || working || o.phase === 'checking' || gameActive();
+      const check = $('#ota-check');
+      if (check) check.disabled = working || o.phase === 'checking';
     },
 
     updateCloud() {

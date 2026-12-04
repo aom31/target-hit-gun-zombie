@@ -710,6 +710,11 @@
       if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
       switch (cmd.t) {
         case 'get_settings': return emit({ t: 'settings', settings });
+        case 'ota_check':
+          return emit({ t: 'ota', supported: true, wifi: true, checked: true, checked_ago_s: 0, hub_build: 105, web_build: 105, latest: 105,
+            commit: 'demo', message: '(จำลอง) ไม่มีเวอร์ชันใหม่', date: '', phase: 'idle', step: '', percent: 0, error: '', notice: '',
+            nodes: [1, 2].map((id) => ({ id, online: online[id - 1], build: 105, updating: false, percent: 0 })) });
+        case 'ota_install': return toast('(จำลอง) ไม่มีอะไรต้องติดตั้ง');
         case 'led_test': return toast(`(จำลอง) ไฟโซน ${cmd.zone + 1} ของหุ่น ${cmd.node} ติดสีเขียว 2 วินาที`);
         case 'identify': return ok('identify', `(จำลอง) หุ่น ${cmd.node} กระพริบไฟ`);
         case 'calibrate': return ok('calibrate', `(จำลอง) หุ่น ${cmd.node} calibrate แล้ว`);

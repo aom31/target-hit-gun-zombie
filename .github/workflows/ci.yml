@@ -32,7 +32,7 @@ jobs:
         run: pio test -e native
 
       - name: Compile node, hub and bench firmware (make build)
-        run: pio run -e node -e hub -e bench
+        run: pio run -e node -e hub -e hub_s3 -e bench
 
       - name: Check web scripts parse
         run: |

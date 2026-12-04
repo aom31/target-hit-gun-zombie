@@ -35,6 +35,8 @@ enum class MsgType : uint8_t {
   Config = 0x21,
   Command = 0x22,
   Sound = 0x23,
+  Ota = 0x24,        // hub -> node: fetch new firmware from the hub over Wi-Fi
+  OtaStatus = 0x13,  // node -> hub: progress of that update (fire-and-forget)
   Ack = 0x7F,
 };
 
@@ -76,6 +78,9 @@ struct HelloMsg {
   uint8_t fwPatch;
   uint8_t resetReason;
   uint8_t zoneCount;
+  // Added with OTA. Firmware from before it sends a Hello without this field: the
+  // hub reads such a Hello as build 0 (see decodeHello).
+  uint32_t build;
 };
 
 struct HitMsg {
@@ -132,6 +137,36 @@ struct SoundMsg {
   uint8_t track;
 };
 
+// Over-the-air update of a node. The node joins the hub's own Wi-Fi (the hub's
+// ESP-NOW address is its access point, on the current channel), downloads
+// http://<hub>/ota/node.bin, checks the MD5 and restarts into it.
+struct OtaMsg {
+  Header h;
+  uint32_t build;
+  uint32_t size;
+  char md5[33];   // hex, NUL-terminated
+  char ssid[33];  // hub Wi-Fi
+  char pass[65];
+};
+
+enum class OtaState : uint8_t { Joining = 1, Downloading = 2, Done = 3, Failed = 4 };
+enum class OtaError : uint8_t {
+  None = 0,
+  Busy = 1,       // already updating
+  NoSpace = 2,    // no second app slot / image too large
+  Join = 3,       // could not join the hub Wi-Fi
+  Http = 4,       // download refused or cut short
+  Write = 5,      // flash write failed
+  Checksum = 6,   // MD5 did not match
+};
+
+struct OtaStatusMsg {
+  Header h;
+  OtaState state;
+  uint8_t percent;
+  OtaError error;
+};
+
 struct CommandMsg {
   Header h;
   CommandOp op;
@@ -147,6 +182,7 @@ struct AckMsg {
 
 static_assert(sizeof(HeartbeatMsg) <= kMaxFrame, "heartbeat too large");
 static_assert(sizeof(HitMsg) <= kMaxFrame, "hit too large");
+static_assert(sizeof(OtaMsg) <= kMaxFrame, "ota too large");
 
 inline bool requiresAck(MsgType t) {
   switch (t) {
@@ -156,6 +192,7 @@ inline bool requiresAck(MsgType t) {
     case MsgType::Config:
     case MsgType::Command:
     case MsgType::Sound:
+    case MsgType::Ota:
       return true;
     default:
       return false;
@@ -182,6 +219,15 @@ template <typename T>
 bool decode(const uint8_t* data, size_t len, T& out) {
   if (len < sizeof(T)) return false;
   std::memcpy(&out, data, sizeof(T));
+  return true;
+}
+
+// A Hello from firmware older than OTA is 4 bytes shorter: accept it as build 0.
+inline bool decodeHello(const uint8_t* data, size_t len, HelloMsg& out) {
+  constexpr size_t kOldSize = sizeof(HelloMsg) - sizeof(uint32_t);
+  if (len < kOldSize) return false;
+  out = HelloMsg{};
+  std::memcpy(&out, data, len < sizeof(HelloMsg) ? len : sizeof(HelloMsg));
   return true;
 }
 

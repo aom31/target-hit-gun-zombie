@@ -21,6 +21,7 @@ struct NodeStatus {
   uint8_t flags = 0;
   uint32_t hitCount = 0;
   uint8_t fw[3] = {0, 0, 0};
+  uint32_t build = 0;  // OTA build number; 0 = firmware from before OTA
   uint8_t resetReason = 0;
   std::array<uint16_t, kZoneCount> baseline{};
   std::array<uint16_t, kZoneCount> noise{};

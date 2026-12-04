@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "history_store.h"
+#include "ota_manager.h"
 #include "storage.h"
 #include "system_config.h"
 #include "web_activity.h"
@@ -115,8 +116,18 @@ void WebServer::begin(SdArchive& archive, Callbacks callbacks) {
 
   // Every HTTP request, and every phone joining the hub Wi-Fi, tells the cloud
   // upload to free its TLS memory for a while (see web_activity.h).
-  server_.addMiddleware([](AsyncWebServerRequest*, ArMiddlewareNext next) {
+  server_.addMiddleware([](AsyncWebServerRequest* req, ArMiddlewareNext next) {
     noteWebActivity();
+    if (gWebLocked.load()) {
+      AsyncWebServerResponse* res = req->beginResponse(
+          503, "text/html; charset=utf-8",
+          "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+          "<meta http-equiv=refresh content=10><body style='font:18px sans-serif;text-align:center;padding:40px'>"
+          "<h2>กำลังอัปเดตระบบ</h2><p>ห้ามปิดเครื่อง hub · หน้านี้จะโหลดใหม่เอง</p>");
+      res->addHeader("Retry-After", "10");
+      req->send(res);
+      return;
+    }
     next();
   });
   WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { noteWebActivity(); },
@@ -147,6 +158,12 @@ void WebServer::begin(SdArchive& archive, Callbacks callbacks) {
 }
 
 void WebServer::addDataRoutes() {
+  // Over-the-air update of the mannequins: they join the hub Wi-Fi and fetch this.
+  server_.on("/ota/node.bin", HTTP_GET, [](AsyncWebServerRequest* req) {
+    if (!storage::data().exists(OtaManager::kNodePath)) return req->send(404, "text/plain", "no update staged");
+    req->send(storage::data(), OtaManager::kNodePath, "application/octet-stream");
+  });
+
   server_.on("/history.jsonl", HTTP_GET, [](AsyncWebServerRequest* req) {
     sendLines(req, "text/plain; charset=utf-8", nullptr, String(), storage::data().open(HistoryStore::kPath, "r"),
               nullptr);
