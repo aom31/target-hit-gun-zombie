@@ -18,6 +18,7 @@
 #include "hub_settings.h"
 #include "member_store.h"
 #include "orders.h"
+#include "ota_manager.h"
 #include "node_registry.h"
 #include "sd_archive.h"
 #include "status_lights.h"
@@ -82,6 +83,7 @@ class App : public game::GameListener {
   void onHit(uint8_t node, const proto::HitMsg& m, uint32_t nowMs);
   void onHeartbeat(uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi);
   void onPeaks(uint8_t node, const proto::PeaksMsg& m);
+  void tickOta(uint32_t nowMs);
   void pushConfig(uint8_t node);
   void pushDesiredLeds(uint8_t node, uint8_t zoneMask);
   void nodeLeds(uint8_t node, uint8_t zoneMask, const LedSteady& steady, LedColor flash = LedColor::Off,
@@ -104,6 +106,9 @@ class App : public game::GameListener {
   HubLink link_;
   WebServer web_;
   CloudLink cloud_;
+  OtaManager ota_;
+  uint32_t otaRev_ = 0;
+  uint32_t lastOtaMs_ = 0;
   HistoryStore history_;
   SdArchive archive_;
   StatusLights lights_;

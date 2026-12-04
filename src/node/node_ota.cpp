@@ -51,6 +51,7 @@ OtaError run(const Job& job, const Progress& progress) {
 
   HTTPClient http;
   http.setTimeout(kReadTimeoutMs);
+  http.useHTTP10(true);
   const String url = String("http://") + WiFi.gatewayIP().toString() + "/ota/node.bin";
   if (!http.begin(url) || http.GET() != HTTP_CODE_OK || http.getSize() != static_cast<int>(job.size)) {
     http.end();

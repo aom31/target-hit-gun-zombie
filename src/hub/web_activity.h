@@ -19,4 +19,8 @@ inline void noteWebActivity() { gWebActivityMs.store(millis()); }
 
 inline uint32_t msSinceWebActivity() { return millis() - gWebActivityMs.load(); }
 
+// Set while an over-the-air update rewrites the web partition: the files are
+// gone until the restart, so every page request gets a short "updating" reply.
+inline std::atomic<bool> gWebLocked{false};
+
 }  // namespace tr::hub

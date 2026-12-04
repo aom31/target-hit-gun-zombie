@@ -323,6 +323,37 @@ String crosstalk(const CrosstalkTest& t, const CrosstalkReport* report) {
   return serialize(doc);
 }
 
+String ota(const OtaManager::Status& s) {
+  JsonDocument doc;
+  doc["t"] = "ota";
+  doc["supported"] = s.supported;
+  doc["wifi"] = s.wifi;
+  doc["checked"] = s.checked;
+  doc["checked_ago_s"] = s.checkedAgoS;
+  doc["hub_build"] = s.hubBuild;
+  doc["web_build"] = s.webBuild;
+  doc["latest"] = s.latestBuild;
+  doc["commit"] = s.commit;
+  doc["message"] = s.message;
+  doc["date"] = s.date;
+  static const char* const phases[] = {"idle", "checking", "installing", "restarting"};
+  doc["phase"] = phases[static_cast<uint8_t>(s.phase)];
+  doc["step"] = s.step;
+  doc["percent"] = s.percent;
+  doc["error"] = s.error;
+  doc["notice"] = s.notice;
+  JsonArray nodes = doc["nodes"].to<JsonArray>();
+  for (uint8_t i = 0; i < kLaneCount; ++i) {
+    JsonObject o = nodes.add<JsonObject>();
+    o["id"] = laneToNodeId(i);
+    o["online"] = s.nodes[i].online;
+    o["build"] = s.nodes[i].build;
+    o["updating"] = s.nodes[i].updating;
+    o["percent"] = s.nodes[i].percent;
+  }
+  return serialize(doc);
+}
+
 String settings(const HubSettings& s) {
   JsonDocument doc;
   doc["t"] = "settings";

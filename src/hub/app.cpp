@@ -106,6 +106,7 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   h.onHit = [this](uint8_t node, const proto::HitMsg& m, uint32_t nowMs) { onHit(node, m, nowMs); };
   h.onHeartbeat = [this](uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi) { onHeartbeat(node, m, rssi); };
   h.onPeaks = [this](uint8_t node, const proto::PeaksMsg& m) { onPeaks(node, m); };
+  h.onOtaStatus = [this](uint8_t node, const proto::OtaStatusMsg& m) { ota_.onNodeStatus(node, m); };
   // Both callbacks run on other tasks and must never block them.
   radioOk_ = link_.begin(
       settings_.wifi.channel, [this](const HubLink::RawFrame& f) { xQueueSend(radioQueue_, &f, 0); }, h);
@@ -119,6 +120,7 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   publishAdminData();
   cloud_.begin(settings_.cloud);
   cloud_.publishHello(msg::hello(settings_, false));
+  ota_.begin();
 
   return xTaskCreatePinnedToCore(taskEntry, "app", kTaskStack, this, kTaskPriority, nullptr, 1) == pdPASS;
 }
@@ -193,6 +195,7 @@ void App::tick(uint32_t nowMs) {
     lights_.set(registry_.allOnline() ? StatusLights::Mode::Ready : StatusLights::Mode::WaitingForNodes);
   }
   lights_.update(nowMs);
+  tickOta(nowMs);
 
   const bool changed = engine_.revision() != lastBroadcastRev_ || nodesRev_ != broadcastNodesRev_;
   if ((changed && nowMs - lastBroadcastMs_ >= kStateMinIntervalMs) || nowMs - lastBroadcastMs_ >= kStateKeepaliveMs) {
@@ -243,7 +246,31 @@ void App::broadcastState(uint32_t nowMs, bool changed) {
   if (changed) cloud_.publishState(json);
 }
 
-const char* App::busyReason() const { return crosstalk_.active() ? "tuning" : nullptr; }
+const char* App::busyReason() const {
+  if (ota_.busy()) return "updating";
+  return crosstalk_.active() ? "tuning" : nullptr;
+}
+
+void App::tickOta(uint32_t nowMs) {
+  ota_.confirmBoot(storageOk_ && radioOk_, nowMs);
+  for (uint8_t node = 1; node <= kLaneCount; ++node) {
+    const NodeStatus& n = registry_.node(node);
+    ota_.setNode(node, n.online && !n.simulated, n.build);
+  }
+  // The install wants a mannequin updated: hand it the file details and our Wi-Fi.
+  if (const uint8_t node = ota_.takeNodeRequest()) {
+    proto::OtaMsg m = {};
+    ota_.nodeImage(m.build, m.size, m.md5);
+    strncpy(m.ssid, settings_.wifi.ssid.c_str(), sizeof(m.ssid) - 1);
+    strncpy(m.pass, settings_.wifi.password.c_str(), sizeof(m.pass) - 1);
+    link_.sendOta(node, m);
+  }
+  if (ota_.revision() != otaRev_ && nowMs - lastOtaMs_ >= 300 && !admins_.empty()) {
+    otaRev_ = ota_.revision();
+    lastOtaMs_ = nowMs;
+    toAdmins(msg::ota(ota_.status()));
+  }
+}
 
 uint64_t App::epochNow(uint32_t nowMs) const {
   return hasClock_ ? static_cast<uint64_t>(epochOffsetMs_ + static_cast<int64_t>(nowMs)) : 0;
@@ -336,6 +363,7 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
       reply(client, msg::nodesDetail(registry_, settings_));
       reply(client, msg::storageStatus(storage::dataUsage(), history_.count(), HistoryStore::kKeep, archive_.status()));
       reply(client, msg::cloudStatus(cloud_.status()));
+      reply(client, msg::ota(ota_.status()));
     }
   } else if (strncmp(type, "member_", 7) == 0 && strcmp(type, "member_search") != 0 &&
              strcmp(type, "member_reset_pin") != 0 && strcmp(type, "member_delete_admin") != 0) {
@@ -496,6 +524,10 @@ bool App::priceRequest(uint32_t client, JsonObjectConst cmd, StartRequest& req) 
 }
 
 bool App::launchGame(uint32_t client, StartRequest req, uint32_t nowMs) {
+  if (ota_.busy()) {
+    reply(client, msg::error("busy", "กำลังอัปเดตระบบ รอสักครู่"));
+    return false;
+  }
   if (crosstalk_.active()) {
     reply(client, msg::error("busy", "กำลังจูนเซนเซอร์อยู่"));
     return false;
@@ -689,6 +721,13 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     onMemberAdminCommand(client, type, cmd);
   } else if (strcmp(type, "get_settings") == 0) {
     reply(client, msg::settings(settings_));
+  } else if (strcmp(type, "ota_check") == 0) {
+    ota_.requestCheck();
+    reply(client, msg::ota(ota_.status()));
+  } else if (strcmp(type, "ota_install") == 0) {
+    if (!idle || crosstalk_.active()) return reply(client, msg::error("busy", "อัปเดตได้เฉพาะตอนไม่มีเกมและไม่ได้จูนอยู่"));
+    if (!ota_.requestInstall(error)) return reply(client, msg::error("ota", error));
+    reply(client, msg::ota(ota_.status()));
   } else if (strcmp(type, "led_test") == 0) {
     const long zone = cmd["zone"] | -1L;
     if (!validNode(cmd, node) || zone < 0 || zone >= kZoneCount || !idle) {

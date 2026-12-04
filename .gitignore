@@ -18,4 +18,4 @@ data/www/
 /*.jsonl
 /target-range-*.csv
 /target-range-*.jsonl
-# Keep partitions_hub*.csv tracked: the builds need them.
+# Keep partitions_hub*.csv tracked: the builds need them._site/
