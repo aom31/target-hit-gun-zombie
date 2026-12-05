@@ -935,6 +935,25 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
   } else if (strcmp(type, "reboot_hub") == 0) {
     reply(client, msg::ok(type, "กำลังรีสตาร์ท hub"));
     rebootAtMs_ = nowMs + 500;
+  } else if (strcmp(type, "clear_history") == 0) {
+    // The board's games and takings only: the SD archive is the permanent record.
+    if (!idle) return reply(client, msg::error("busy", "ล้างประวัติได้เฉพาะตอนไม่มีเกม"));
+    if (!history_.clear()) return reply(client, msg::error("storage", "ล้างประวัติไม่สำเร็จ"));
+    Serial.println("# admin: board history cleared");
+    reply(client, msg::ok(type, "ล้างประวัติเกมในบอร์ดแล้ว (SD card ไม่ถูกลบ)"));
+    web_.broadcast(msg::historyCleared());
+    sendStorageStatus();
+  } else if (strcmp(type, "factory_reset") == 0) {
+    // Settings (Wi-Fi, PIN, prices, tuning, cloud login), members and the board's games.
+    // The SD archive and the id floor stay, so game ids never repeat.
+    if (!idle) return reply(client, msg::error("busy", "รีเซ็ตได้เฉพาะตอนไม่มีเกม"));
+    fs::FS& fs = storage::data();
+    history_.clear();
+    fs.remove(MemberStore::kPath);
+    fs.remove("/settings.json");
+    Serial.println("# admin: factory reset, restarting");
+    reply(client, msg::ok(type, "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN 1234"));
+    rebootAtMs_ = nowMs + 1500;
   } else {
     reply(client, msg::error("unknown", String("ไม่รู้จักคำสั่ง ") + type));
   }
