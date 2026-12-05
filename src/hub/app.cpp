@@ -950,7 +950,7 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     fs::FS& fs = storage::data();
     history_.clear();
     fs.remove(MemberStore::kPath);
-    fs.remove("/settings.json");
+    fs.remove("/settings.json");  // hub_settings.cpp kPath
     Serial.println("# admin: factory reset, restarting");
     reply(client, msg::ok(type, "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN 1234"));
     rebootAtMs_ = nowMs + 1500;

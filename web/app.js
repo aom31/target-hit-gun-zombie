@@ -992,6 +992,11 @@
       case 'ok':
         if (m.msg) toast(tHub(m.msg), 'ok');
         break;
+      case 'history_cleared':
+        S.history = null;
+        Sales.data = null;
+        if (['home', 'history', 'report', 'ranking', 'challenge', 'players', 'screen'].includes(route())) render();
+        break;
       case 'orders':
         onOrders(m.orders ?? []);
         break;
@@ -3699,6 +3704,13 @@
                   <a class="btn small ghost" href="/api/archive.jsonl" download>คลังทั้งหมด JSONL</a>
                 </div>`}
               </div>
+              <div class="card stack" style="background:var(--surface-2)">
+                <h3>ล้างข้อมูล</h3>
+                <p class="muted small">ควรดาวน์โหลดไฟล์สำรองก่อน ทำได้เฉพาะตอนไม่มีเกม SD card ไม่ถูกลบ และเลขเกมจะนับต่อ ไม่ย้อนกลับไปใช้ซ้ำ</p>
+                <button class="btn danger small" type="button" data-wipe="clear_history">ล้างประวัติเกมและยอดขายในบอร์ด</button>
+                <button class="btn danger small" type="button" data-wipe="factory_reset">รีเซ็ตทั้งเครื่องเป็นค่าโรงงาน</button>
+                <p class="muted small">รีเซ็ตทั้งเครื่อง: ลบประวัติ สมาชิก และค่าตั้งทั้งหมด (ราคา ค่าจูน WiFi PIN และบัญชีอินเทอร์เน็ต) แล้วรีสตาร์ท กลับมาเป็น WiFi <b>TARGET-RANGE</b> รหัส <b>targetrange</b> PIN <b>1234</b></p>
+              </div>
             </div>
           </details>
 
@@ -3916,6 +3928,17 @@
       $('#backup-btn', root).addEventListener('click', () => DataIO.backup());
       $('#restore-file', root).addEventListener('change', (ev) => ($('#restore-btn').disabled = !ev.target.files?.length));
       $('#restore-btn', root).addEventListener('click', () => DataIO.restore($('#restore-file').files?.[0]));
+      // Destructive: the admin types a word to confirm, not just a tap on OK.
+      $$('[data-wipe]', root).forEach((b) =>
+        b.addEventListener('click', () => {
+          const t = b.dataset.wipe;
+          const [word, what] = t === 'factory_reset' ? ['รีเซ็ต', 'รีเซ็ตทั้งเครื่องเป็นค่าโรงงาน'] : ['ล้าง', 'ล้างประวัติเกมและยอดขายในบอร์ด'];
+          const typed = window.prompt?.(`${what}\nย้อนกลับไม่ได้ (ยกเว้นกู้จากไฟล์สำรอง)\nพิมพ์คำว่า "${word}" เพื่อยืนยัน`);
+          if (typed == null) return;
+          if (typed.trim() !== word) return toast('ยกเลิก: พิมพ์คำยืนยันไม่ตรง', 'bad');
+          send({ t });
+        }),
+      );
       $('#reboot-hub', root).addEventListener('click', () => {
         if (window.confirm?.('รีสตาร์ท hub? มือถือทุกเครื่องจะหลุดชั่วคราว') !== false) send({ t: 'reboot_hub' });
       });
