@@ -298,7 +298,7 @@ namespace {
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
-      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit",
+      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -946,14 +946,37 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
   } else if (strcmp(type, "factory_reset") == 0) {
     // Settings (Wi-Fi, PIN, prices, tuning, cloud login), members and the board's games.
     // The SD archive and the id floor stay, so game ids never repeat.
+    // From the public site nobody may be at the range: keep the hub's Wi-Fi and its
+    // internet login so it comes back online (and reachable) after the restart.
     if (!idle) return reply(client, msg::error("busy", "รีเซ็ตได้เฉพาะตอนไม่มีเกม"));
     fs::FS& fs = storage::data();
     history_.clear();
     fs.remove(MemberStore::kPath);
-    fs.remove("/settings.json");  // hub_settings.cpp kPath
-    Serial.println("# admin: factory reset, restarting");
-    reply(client, msg::ok(type, "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN 1234"));
-    rebootAtMs_ = nowMs + 1500;
+    const bool remote = client == kCloudClient;
+    if (remote) {
+      HubSettings fresh;
+      fresh.wifi = settings_.wifi;
+      fresh.cloud = settings_.cloud;
+      if (!fresh.save()) return reply(client, msg::error("storage", "บันทึกค่าเริ่มต้นไม่สำเร็จ"));
+    } else {
+      fs.remove("/settings.json");  // hub_settings.cpp kPath
+    }
+    Serial.printf("# admin: factory reset%s, restarting\n", remote ? " (kept Wi-Fi and internet)" : "");
+    reply(client, msg::ok(type, remote ? "รีเซ็ตแล้ว (คง WiFi และการต่อเน็ตไว้) PIN กลับเป็น 1234 hub จะรีสตาร์ท"
+                                       : "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN 1234"));
+    rebootAtMs_ = nowMs + (remote ? 6000 : 1500);
+  } else if (strcmp(type, "cloud_wipe") == 0) {
+    // From the range's admin page: the phone there has no internet, so the hub clears it.
+    if (!cloud_.enabled()) return reply(client, msg::error("cloud_off", "ยังไม่ได้เปิดอินเทอร์เน็ต (หัวข้อดูสดผ่านเว็บ)"));
+    const char* what = cmd["what"] | "";
+    const uint8_t mask = strcmp(what, "games") == 0 ? CloudLink::kWipeGames
+                         : strcmp(what, "log") == 0 ? CloudLink::kWipeLog
+                                                    : 0;
+    if (mask == 0) return reply(client, msg::error("bad_request", "ไม่รู้ว่าจะล้างอะไร"));
+    cloud_.requestWipe(mask);
+    reply(client, msg::ok(type, mask == CloudLink::kWipeGames
+                                    ? "สั่งล้างประวัติบน cloud แล้ว จะลบภายในไม่กี่วินาทีเมื่อ hub ต่อเน็ตได้"
+                                    : "สั่งล้าง log คำสั่งบน cloud แล้ว"));
   } else {
     reply(client, msg::error("unknown", String("ไม่รู้จักคำสั่ง ") + type));
   }

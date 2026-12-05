@@ -4,6 +4,8 @@
 #include <NetworkClientSecure.h>
 #include <WiFi.h>
 
+#include <algorithm>
+
 #include "cloud_config.h"
 #include "web_activity.h"
 
@@ -154,6 +156,47 @@ void CloudLink::publishAdminStatus(const String& json) {
   Lock l(mutex_);
   adminStatus_ = json;
   adminStatusDirty_ = true;
+}
+
+void CloudLink::requestWipe(uint8_t what) {
+  if (!enabled_ || what == 0) return;
+  if (what & kWipeGames) {
+    // Games still waiting to go up were played before the wipe: drop them too.
+    Lock l(mutex_);
+    results_.clear();
+    resultDirty_ = false;
+    paths_.erase(std::remove_if(paths_.begin(), paths_.end(),
+                                [](const std::pair<String, String>& p) {
+                                  return p.first.startsWith("members/") || p.first.startsWith("sales/");
+                                }),
+                 paths_.end());
+  }
+  wipe_.fetch_or(what);
+}
+
+bool CloudLink::sendWipe(HTTPClient& http, NetworkClientSecure& tls, uint8_t what) {
+  String body = "{";
+  if (what & kWipeGames) {
+    field(body, "games", "null");
+    field(body, "sales", "null");
+    field(body, "members", "null");
+    field(body, "live/result", "null");
+  }
+  if (what & kWipeLog) field(body, "admin/log", "null");
+  body += "}";
+  int code = -1;
+  if (http.begin(tls, cloud::kDbHost, 443, "/.json?print=silent&auth=" + idToken_, true)) {
+    http.addHeader("Content-Type", "application/json");
+    code = http.sendRequest("PATCH", body);
+    http.end();
+  }
+  if (code != 200 && code != 204) {
+    setError(String("ล้างข้อมูลบนเว็บไม่สำเร็จ (HTTP ") + code + ") ตรวจว่า publish rules ล่าสุดแล้ว · จะลองใหม่");
+    return false;
+  }
+  wipe_.fetch_and(static_cast<uint8_t>(~what));
+  Serial.printf("# cloud: wiped %s%s\n", what & kWipeGames ? "games " : "", what & kWipeLog ? "log" : "");
+  return true;
 }
 
 bool CloudLink::devSession() const {
@@ -377,6 +420,19 @@ void CloudLink::run() {
         continue;
       }
       if (!signIn()) {
+        backoff();
+        continue;
+      }
+    }
+
+    // A wipe goes first and alone: one PATCH can't hold "games" and "games/g..." together.
+    if (const uint8_t wipe = wipe_.load()) {
+      if (!tls.connected() && !heapOkForTls()) {
+        wait(5000);
+        continue;
+      }
+      if (!sendWipe(http, tls, wipe)) {
+        tls.stop();
         backoff();
         continue;
       }
