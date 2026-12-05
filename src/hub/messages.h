@@ -25,6 +25,9 @@ String state(const game::GameSnapshot& g, uint32_t nowMs, const NodeRegistry& no
 String event(const game::GameEvent& e);
 void result(JsonObject out, const game::GameResult& r, uint32_t id, uint64_t epochMs);
 String resultMessage(const game::GameResult& r, uint32_t id, uint64_t epochMs);
+// For the cloud: moves what was paid (charged, price, each player's price) out of a
+// result() object into `sale`, so the public copy has no money (sale goes to /sales).
+void splitSale(JsonObject game, JsonObject sale);
 // Every open order (no tokens): customers watch theirs, staff confirm payment.
 String orders(const std::vector<Order>& list, uint32_t nowMs);
 // To the phone that placed it: the token lets it start the game after payment.

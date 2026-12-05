@@ -29,6 +29,13 @@ constexpr uint32_t kMinBlockForTls = 20000;
 constexpr uint32_t kWebQuietMs = 15000;  // no phone joined / requested a page for this long
 constexpr uint32_t kRejoinMinMs = 30000;        // first retry after losing the shop Wi-Fi
 constexpr uint32_t kRejoinMaxMs = 5UL * 60000;  // then back off to every 5 minutes
+// Remote admin commands (/admin/q): looked for with every heartbeat, and every few
+// seconds for a while after one arrives so a developer can work interactively.
+constexpr uint32_t kPollMs = 30000;
+constexpr uint32_t kDevPollMs = 4000;
+constexpr uint32_t kDevSessionMs = 10UL * 60000;
+constexpr double kCommandMaxAgeMs = 10.0 * 60000;  // older ones (hub was offline) are dropped
+constexpr size_t kMaxCommandsPerPoll = 5;
 
 // Reason of the last shop Wi-Fi disconnect (WIFI_REASON_*), set by the Wi-Fi event task.
 std::atomic<uint8_t> gDisconnectReason{0};
@@ -129,6 +136,90 @@ void CloudLink::publishLiveResult(const String& resultMessage) {
   Lock l(mutex_);
   resultMsg_ = resultMessage;
   resultDirty_ = true;
+}
+
+bool CloudLink::takeCommand(RemoteCommand& out) {
+  if (!enabled_) return false;
+  Lock l(mutex_);
+  if (commands_.empty()) return false;
+  out = commands_.front();
+  commands_.pop_front();
+  return true;
+}
+
+void CloudLink::publishLog(const String& id, const String& json) { publishPath("admin/log/" + id, json); }
+
+void CloudLink::publishAdminStatus(const String& json) {
+  if (!enabled_) return;
+  Lock l(mutex_);
+  adminStatus_ = json;
+  adminStatusDirty_ = true;
+}
+
+bool CloudLink::devSession() const {
+  const uint32_t at = lastCommandMs_.load();
+  return at != 0 && millis() - at < kDevSessionMs;
+}
+
+// Reads /admin/q and deletes what it read in one PATCH before handing anything to the
+// app task: a command runs at most once, even one that restarts the hub.
+bool CloudLink::pollCommands(HTTPClient& http, NetworkClientSecure& tls) {
+  int code = -1;
+  String resp;
+  if (http.begin(tls, cloud::kDbHost, 443, "/admin/q.json?auth=" + idToken_, true)) {
+    code = http.GET();
+    if (code == 200) resp = http.getString();
+    http.end();
+  }
+  if (code != 200) {
+    Serial.printf("# cloud: reading admin commands failed (HTTP %d)%s\n", code,
+                  code == 401 || code == 403 ? ": publish firebase/database.rules.json" : "");
+    return false;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp) != DeserializationError::Ok || !doc.is<JsonObject>()) return true;  // null: none
+  const double now = doc["_now"] | 0.0;
+
+  String del = "{";
+  std::deque<RemoteCommand> fresh;
+  for (JsonPair kv : doc.as<JsonObject>()) {
+    const String id = kv.key().c_str();
+    if (id == "_now" || id.length() > 40) continue;
+    if (fresh.size() == kMaxCommandsPerPoll) break;  // the rest next time
+    field(del, "admin/q/" + id, "null");
+    JsonObjectConst c = kv.value().as<JsonObjectConst>();
+    const double at = c["at"] | 0.0;
+    if (!c["t"].is<const char*>() || (now > 0 && now - at > kCommandMaxAgeMs)) {
+      JsonDocument log;
+      log["t"] = c["t"] | "?";
+      log["ok"] = false;
+      log["replies"][0]["t"] = "error";
+      log["replies"][0]["msg"] = "คำสั่งค้างนานเกิน 10 นาที (hub ออฟไลน์) จึงไม่ทำ";
+      String logJson;
+      serializeJson(log, logJson);
+      field(del, "admin/log/" + id, logJson);
+      continue;
+    }
+    String json;
+    serializeJson(c, json);
+    fresh.push_back({id, json});
+  }
+  if (del.length() == 1) return true;
+  del += "}";
+  code = -1;
+  if (http.begin(tls, cloud::kDbHost, 443, "/.json?print=silent&auth=" + idToken_, true)) {
+    http.addHeader("Content-Type", "application/json");
+    code = http.sendRequest("PATCH", del);
+    http.end();
+  }
+  if (code != 200 && code != 204) return false;  // not deleted: read them again next time
+  if (!fresh.empty()) {
+    Serial.printf("# cloud: %u admin command(s) from the web\n", static_cast<unsigned>(fresh.size()));
+    lastCommandMs_.store(millis() | 1);
+    Lock l(mutex_);
+    for (auto& c : fresh) commands_.push_back(std::move(c));
+  }
+  return true;
 }
 
 void CloudLink::publishPath(const String& path, const String& json) {
@@ -293,7 +384,7 @@ void CloudLink::run() {
 
     // Snapshot what to send; nothing is removed until the upload succeeds.
     String body = "{";
-    String sentState, sentHello, sentResultMsg;
+    String sentState, sentHello, sentResultMsg, sentAdminStatus;
     size_t sentEvents = 0, sentResults = 0, sentPaths = 0;
     {
       Lock l(mutex_);
@@ -325,10 +416,16 @@ void CloudLink::run() {
         sentResultMsg = resultMsg_;
         field(body, "live/result", resultMsg_);
       }
+      if (adminStatusDirty_) {
+        sentAdminStatus = adminStatus_;
+        field(body, "admin/status", adminStatus_);
+      }
     }
     const bool hasData = body.length() > 1;
-    if (!hasData && lastOkMs_ != 0 && millis() - lastOkMs_ < kHeartbeatMs) continue;
+    const bool pollDue = millis() - lastPollMs_ >= (devSession() ? kDevPollMs : kPollMs);
+    if (!hasData && !pollDue && lastOkMs_ != 0 && millis() - lastOkMs_ < kHeartbeatMs) continue;
     field(body, "live/seen", kServerTime);
+    field(body, "admin/q/_now", kServerTime);  // lets pollCommands() tell how old a command is
     field(body, "live/fw", String("\"") + kFirmwareVersion + "\"");
     body += "}";
 
@@ -357,19 +454,26 @@ void CloudLink::run() {
         if (stateDirty_ && state_ == sentState) stateDirty_ = false;
         if (helloDirty_ && hello_ == sentHello) helloDirty_ = false;
         if (resultDirty_ && resultMsg_ == sentResultMsg) resultDirty_ = false;
+        if (adminStatusDirty_ && adminStatus_ == sentAdminStatus) adminStatusDirty_ = false;
         // Only this task removes from the front; the app task appends at the back.
         while (sentEvents-- > 0 && !events_.empty() && events_.front().first <= lastSeq) events_.pop_front();
         for (size_t i = 0; i < sentResults && !results_.empty(); ++i) results_.pop_front();
         for (size_t i = 0; i < sentPaths && !paths_.empty(); ++i) paths_.pop_front();
-        more = helloDirty_ || stateDirty_ || resultDirty_ || !events_.empty() || !results_.empty() || !paths_.empty();
+        more = helloDirty_ || stateDirty_ || resultDirty_ || adminStatusDirty_ || !events_.empty() || !results_.empty() ||
+               !paths_.empty();
         if (!status_.everOk) Serial.println("# cloud: first upload OK, live view is on");
         status_.everOk = true;
         ++status_.uploads;
         status_.error = "";
       }
-      if (!more) {
+      if (pollDue) {
+        lastPollMs_ = millis();
+        pollCommands(http, tls);
+      }
+      if (!more && !devSession()) {
         // Idle (between heartbeats): don't sit on ~45 KB the phones may need. Closed
-        // outside the lock so the app task never waits on network I/O.
+        // outside the lock so the app task never waits on network I/O. A developer
+        // working remotely keeps it open (phones loading a page still close it).
         http.end();
         tls.stop();
       }

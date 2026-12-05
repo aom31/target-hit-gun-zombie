@@ -16,6 +16,36 @@
       }
     },
 
+    "sales": {
+      ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+      "$game": {
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'",
+        ".validate": "$game.matches(/^g[0-9]{6}$/) && newData.hasChildren(['charged', 'price'])"
+      }
+    },
+
+    "admin": {
+      ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+      "status": {
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'"
+      },
+      "q": {
+        ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'",
+        "_now": {
+          ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'"
+        },
+        "$cmd": {
+          ".write": "(auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !data.exists()) || (auth != null && root.child('roles').child(auth.uid).val() === 'hub' && !newData.exists())",
+          ".validate": "!newData.exists() || (newData.child('t').isString() && newData.child('t').val().length <= 24 && newData.child('at').val() === now)"
+        }
+      },
+      "log": {
+        "$cmd": {
+          ".write": "(auth != null && root.child('roles').child(auth.uid).val() === 'hub') || (auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists())"
+        }
+      }
+    },
+
     "members": {
       "$key": {
         ".read": true,

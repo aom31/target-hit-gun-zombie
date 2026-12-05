@@ -1,6 +1,7 @@
 #include "sd_archive.h"
 
 #include <SD.h>
+#include <driver/gpio.h>
 
 #include "history_store.h"
 #include "storage.h"
@@ -25,6 +26,8 @@ uint32_t idOf(const char* line) {
 void SdArchive::begin(uint8_t sck, uint8_t miso, uint8_t mosi, uint8_t cs) {
   cs_ = cs;
   spi_.begin(sck, miso, mosi, cs);
+  // The card's DO line must idle high; cheap modules often have no pull-up on it.
+  gpio_pullup_en(static_cast<gpio_num_t>(miso));
   queue_ = xQueueCreate(kQueueDepth, sizeof(char*));
   if (mount()) {
     readLastId();
@@ -32,6 +35,7 @@ void SdArchive::begin(uint8_t sck, uint8_t miso, uint8_t mosi, uint8_t cs) {
     // Said once at boot; the background task keeps retrying every few seconds.
     Serial.printf("# SD archive: no card (CS %u, SCK %u, MOSI %u, MISO %u), retrying in the background\n", cs, sck,
                   mosi, miso);
+
   }
   if (queue_ == nullptr ||
       xTaskCreatePinnedToCore(taskEntry, "sd", kTaskStack, this, kTaskPriority, nullptr, 0) != pdPASS) {
@@ -94,9 +98,15 @@ void SdArchive::run() {
 bool SdArchive::mount() {
   if (!SD.begin(cs_, spi_, kSpiHz, "/sd", 4, false)) {
     SD.end();
-    setError("ไม่พบ SD card");
+    const String why = probe();
+    if (why != lastProbe_) {  // the task retries every few seconds: say each new finding once
+      lastProbe_ = why;
+      Serial.printf("# SD archive: %s\n", why.c_str());
+    }
+    setError(why);
     return false;
   }
+  lastProbe_ = "";
   if (!SD.exists(kDir) && !SD.mkdir(kDir)) {
     SD.end();
     setError("สร้างโฟลเดอร์บนการ์ดไม่ได้ (การ์ดป้องกันการเขียน?)");
@@ -111,6 +121,36 @@ bool SdArchive::mount() {
   refreshSpace();
   Serial.printf("# SD archive mounted, %llu MB\n", SD.cardSize() / (1024ull * 1024ull));
   return true;
+}
+
+String SdArchive::probe() {
+  // Speak to the card by hand: 80 idle clocks, then CMD0 (GO_IDLE_STATE). A live
+  // card answers 0x01. What comes back tells wiring/power apart from formatting.
+  pinMode(cs_, OUTPUT);
+  digitalWrite(cs_, HIGH);
+  spi_.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+  for (uint8_t i = 0; i < 10; ++i) spi_.transfer(0xFF);
+  digitalWrite(cs_, LOW);
+  const uint8_t cmd0[] = {0x40, 0x00, 0x00, 0x00, 0x00, 0x95};
+  for (uint8_t b : cmd0) spi_.transfer(b);
+  uint8_t r = 0xFF;
+  for (uint8_t i = 0; i < 10 && r == 0xFF; ++i) r = spi_.transfer(0xFF);
+  digitalWrite(cs_, HIGH);
+  spi_.transfer(0xFF);
+  spi_.endTransaction();
+
+  const String code = String("CMD0 0x") + (r < 0x10 ? "0" : "") + String(r, HEX);
+  if (r == 0x01) {
+    return "การ์ดตอบแล้ว แต่เปิดระบบไฟล์ไม่ได้: ฟอร์แมตการ์ดเป็น FAT32 (MS-DOS FAT, MBR) แล้วเสียบใหม่ (" + code + ")";
+  }
+  if (r == 0x00) {
+    return "ขา MISO/DO (GPIO13) ค้างเป็น LOW: สายช็อต GND, ต่อผิดขา หรือ MOSI/MISO สลับกัน (" + code + ")";
+  }
+  if (r == 0xFF) {
+    return "การ์ดไม่ตอบเลย: ตรวจไฟเลี้ยงโมดูล (โมดูลที่มี AMS1117 ต้องใช้ 5V), สาย CS=10 MOSI/DI=11 "
+           "SCK=12 MISO/DO=13 และเสียบการ์ดให้สุด (" + code + ")";
+  }
+  return "สัญญาณจากการ์ดเพี้ยน: สายหลวม ยาวเกินไป หรือ MOSI/MISO สลับกัน (" + code + ")";
 }
 
 void SdArchive::unmount(const char* why) {

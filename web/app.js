@@ -580,9 +580,32 @@
       const res = await fetch(`${this.db}/games.json`, { cache: 'no-store' });
       if (!res.ok) throw new Error(res.statusText);
       const data = await res.json();
-      return Object.values(data ?? {})
+      const games = Object.values(data ?? {})
         .filter((g) => g && typeof g.id === 'number')
         .sort((a, b) => a.id - b.id);
+      return S.admin ? this.withSales(games) : games;
+    }
+
+    // What was paid is not in the public /games: admins read /sales/gNNNNNN and put it
+    // back where the hub's own history has it (charged, price, each player's price).
+    async withSales(games) {
+      try {
+        const token = await CloudAuth.token();
+        const res = await fetch(`${this.db}/sales.json?auth=${encodeURIComponent(token)}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(res.statusText);
+        const sales = (await res.json()) ?? {};
+        for (const g of games) {
+          const sale = sales[`g${String(g.id).padStart(6, '0')}`];
+          if (!sale) continue;
+          g.charged = !!sale.charged;
+          g.price = sale.price ?? 0;
+          g.players.forEach((p, i) => (p.price = sale.prices?.[i] ?? 0));
+        }
+      } catch (err) {
+        console.warn('sales', err);
+        toast(t('โหลดยอดขายไม่ได้ ลองเข้าสู่ระบบใหม่'), 'bad');
+      }
+      return games;
     }
 
     // A member's games from home: /members/<key> lists their game ids (only someone
@@ -603,6 +626,100 @@
       return { name: entry.name ?? '', games: games.filter((g) => g && typeof g.id === 'number') };
     }
   }
+
+  // Admin sign-in on the public site: a Firebase Auth email/password account whose
+  // /roles/<uid> is "admin" (set by hand in the Firebase console, like the hub's "hub").
+  // Firebase checks the password, so nothing secret lives in this file. The cloud admin
+  // page only reads (status, sales report): settings stay on the hub's own Wi-Fi.
+  const CloudAuth = {
+    async post(url, body) {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error?.message ?? res.statusText);
+      return data;
+    },
+    async isAdmin(uid, idToken) {
+      const res = await fetch(`${hub.db}/roles/${encodeURIComponent(uid)}.json?auth=${encodeURIComponent(idToken)}`, { cache: 'no-store' });
+      return res.ok && (await res.json()) === 'admin';
+    },
+    idToken: '',
+    expires: 0,
+    async accept(uid, idToken, refresh, email, expiresIn) {
+      if (!(await this.isAdmin(uid, idToken))) throw new Error('NOT_ADMIN');
+      saved.set('cloudAdmin', { email, refresh });
+      this.idToken = idToken;
+      this.expires = Date.now() + (Number(expiresIn) || 3600) * 1000 - 60000;
+      S.admin = true;
+      S.history = null; // reload with the sales (admins only)
+    },
+    // A valid ID token for admin-only reads (they last an hour).
+    async token() {
+      if (this.idToken && Date.now() < this.expires) return this.idToken;
+      await this.refresh();
+      return this.idToken;
+    },
+    async refresh() {
+      const s = saved.get('cloudAdmin', null);
+      if (!s?.refresh) throw new Error('signed out');
+      const key = encodeURIComponent(window.TR_CLOUD?.apiKey ?? '');
+      const r = await this.post(`https://securetoken.googleapis.com/v1/token?key=${key}`, {
+        grant_type: 'refresh_token',
+        refresh_token: s.refresh,
+      });
+      await this.accept(r.user_id, r.id_token, r.refresh_token, s.email, r.expires_in);
+    },
+    async signIn(email, password) {
+      const key = encodeURIComponent(window.TR_CLOUD?.apiKey ?? '');
+      const r = await this.post(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${key}`, {
+        email,
+        password,
+        returnSecureToken: true,
+      });
+      await this.accept(r.localId, r.idToken, r.refreshToken, email, r.expiresIn);
+    },
+    // Signed in before on this phone: get a fresh token from the saved refresh token.
+    async restore() {
+      const s = saved.get('cloudAdmin', null);
+      if (!s?.refresh) return;
+      try {
+        await this.refresh();
+        if (['admin', 'report', 'history'].includes(route())) render();
+      } catch {
+        saved.set('cloudAdmin', { email: s.email });
+      }
+    },
+    // Admin-only database REST call (/admin, /sales).
+    async db(path, opts = {}, query = '') {
+      const token = await this.token();
+      const res = await fetch(`${hub.db}/${path}.json?auth=${encodeURIComponent(token)}${query}`, { cache: 'no-store', ...opts });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    // A command for the hub (/admin/q): it picks it up with its next heartbeat (≤30 s),
+    // then every few seconds for 10 minutes. See CloudLink::pollCommands.
+    async command(t, args = {}) {
+      const email = saved.get('cloudAdmin', null)?.email ?? '';
+      return this.db('admin/q', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...args, t, by: email, at: { '.sv': 'timestamp' } }),
+      });
+    },
+    signOut() {
+      saved.set('cloudAdmin', { email: saved.get('cloudAdmin', null)?.email ?? '' });
+      this.idToken = '';
+      S.admin = false;
+      S.history = null;
+      render();
+    },
+    message(err) {
+      const code = String(err?.message ?? '');
+      if (code === 'NOT_ADMIN') return 'บัญชีนี้ไม่มีสิทธิ์ผู้ดูแล';
+      if (code.startsWith('TOO_MANY_ATTEMPTS')) return 'ลองผิดหลายครั้งเกินไป รอสักครู่แล้วลองใหม่';
+      if (/INVALID|EMAIL_NOT_FOUND|MISSING_PASSWORD|USER_DISABLED/.test(code)) return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง';
+      return 'เข้าสู่ระบบไม่สำเร็จ ตรวจการเชื่อมต่ออินเทอร์เน็ต';
+    },
+  };
 
   // ------------------------------------------------------------------ state
 
@@ -1061,7 +1178,7 @@
 
   function onStatus(connected) {
     S.connected = connected;
-    if (!connected) S.admin = false;
+    if (!connected && !CLOUD) S.admin = false; // cloud admin is a Firebase login, not the hub link
     updateChrome();
     if (connected && route() === 'admin') render();
   }
@@ -1293,7 +1410,7 @@
         </div>
         <p class="hint" id="node-hint"></p>
         <div id="home-record">${loading()}</div>
-        ${CLOUD ? '' : `<div class="links"><a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a></div>`}`;
+        <div class="links"><a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a></div>`;
     },
     async mount(root) {
       $$('.mode', root).forEach((b) =>
@@ -2491,7 +2608,7 @@
   const Sales = {
     data: null,
     async load() {
-      if (!DEMO) {
+      if (!DEMO && !CLOUD) {
         try {
           const res = await fetch('/api/archive.jsonl');
           if (res.ok) {
@@ -2606,7 +2723,7 @@
     shown: 60,
     html() {
       return `<h1 class="page-title">${t('ประวัติการเล่น')}</h1>${historyTabs('history')}
-        ${S.admin && !CLOUD ? `<a class="btn block" href="#report">${icon('history')} รายงานยอดขายและสรุปเกม (ผู้ดูแล)</a>` : ''}
+        ${S.admin ? `<a class="btn block" href="#report">${icon('history')} รายงานยอดขายและสรุปเกม (ผู้ดูแล)</a>` : ''}
         ${GameFilter.html(this.filter, 'h')}
         <p class="muted small" id="h-count"></p>
         <div id="history-body">${loading()}</div>
@@ -3192,6 +3309,9 @@
 
   Views.poster = {
     html() {
+      if (CLOUD) {
+        return `<h1>${t('ป้าย QR เข้าร่วมเกม')}</h1><div class="card stack"><p>${t('พิมพ์ป้ายได้จากหน้าผู้ดูแลบนเครื่องที่ต่อ WiFi สนาม')}</p><a class="btn ghost" href="#admin">${t('กลับ')}</a></div>`;
+      }
       if (!S.admin) {
         return `
           <h1>${t('ป้าย QR เข้าร่วมเกม')}</h1>
@@ -3389,6 +3509,7 @@
 
   const Admin = {
     html() {
+      if (CLOUD) return this.cloudHtml();
       if (!S.admin) {
         return `
           <h1>ผู้ดูแลระบบ</h1>
@@ -3630,6 +3751,7 @@
     },
 
     mount(root) {
+      if (CLOUD) return this.cloudMount(root);
       this.zonesEditing.clear();  // chips are freshly rendered
       if (!S.admin) {
         $('#pin-form', root).addEventListener('submit', (ev) => {
@@ -3870,6 +3992,204 @@
       </div>`;
     },
 
+    // Public site: sign in with the Firebase admin account, then a read-only overview.
+    cloudHtml() {
+      if (!S.admin) {
+        const email = saved.get('cloudAdmin', null)?.email || window.TR_CLOUD?.adminEmail || '';
+        return `
+          <h1>ผู้ดูแลระบบ</h1>
+          <form class="card stack" id="cloud-login">
+            <label class="field">อีเมลผู้ดูแล
+              <input type="email" id="ca-email" autocomplete="username" maxlength="96" required value="${esc(email)}">
+            </label>
+            <label class="field">รหัสผ่าน
+              <input type="password" id="ca-pass" autocomplete="current-password" maxlength="128" required>
+            </label>
+            <button class="btn primary block" type="submit" id="ca-submit">เข้าสู่ระบบ</button>
+            <p class="muted small">ใช้บัญชีผู้ดูแลใน Firebase (ไม่ใช่ PIN ของ hub)</p>
+          </form>
+          <div class="links"><a class="btn ghost" href="#home">หน้าแรก</a></div>`;
+      }
+      return `
+        <h1>ผู้ดูแลระบบ</h1>
+        <div class="stack" id="cloud-admin">
+          <div class="admin-status" id="admin-status"></div>
+          <div class="admin-links">
+            <a class="btn" href="#report">${icon('history')} รายงานยอดขาย</a>
+            <a class="btn" href="#screen">${icon('trophy')} จอกลางสนาม</a>
+            <a class="btn" href="#history">${icon('clock')} ประวัติทุกเกม</a>
+          </div>
+          ${this.devHtml()}
+          <p class="muted small">การตั้งค่า ราคา จูนเซนเซอร์ สมาชิก และยืนยันชำระเงิน ทำได้ที่หน้าผู้ดูแลบนมือถือที่ต่อ WiFi สนามเท่านั้น</p>
+          <button class="btn ghost block" type="button" id="ca-out">ออกจากระบบ</button>
+        </div>`;
+    },
+
+    // Remote check, update and test for developers (commands go through /admin/q).
+    devHtml() {
+      return `
+          <details class="card" open>
+            <summary>สถานะระบบ (ระยะไกล)</summary>
+            <div class="stack">
+              <div id="dev-sys" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
+              <div id="cloud-status" class="stack-sm"></div>
+              <button class="btn small" type="button" data-dev="status">ขอสถานะล่าสุดจาก hub</button>
+              <p class="muted small">hub ส่งสถานะทุก 1 นาที หลังสั่งคำสั่งใดก็ตาม จะรับคำสั่งและส่งสถานะทุกไม่กี่วินาทีเป็นเวลา 10 นาที คำสั่งแรกอาจรอได้ถึง 30 วินาที</p>
+            </div>
+          </details>
+          <details class="card" open>
+            <summary>อัปเดตซอฟต์แวร์ทั้งระบบ</summary>
+            <div class="stack">
+              <p class="muted small">merge เข้า main แล้ว CI จะ build hub, หน้าเว็บ และหุ่น ขึ้น Firebase Hosting ภายในราว 5 นาที กดตรวจแล้วติดตั้งจากที่นี่ได้ hub จะอัปเดตหุ่นทีละตัว แล้วอัปเดตตัวเองและรีสตาร์ท (2–5 นาที) ติดตั้งได้เฉพาะตอนไม่มีเกม ถ้า hub ใหม่ล่มภายใน 1 นาที จะกลับไปใช้เวอร์ชันเดิมเอง</p>
+              <div id="ota-status" class="stack-sm"></div>
+              <div class="row">
+                <button class="btn small" type="button" id="ota-check">ตรวจเวอร์ชันตอนนี้</button>
+                <button class="btn primary small" type="button" id="ota-install" disabled>ติดตั้งเวอร์ชันใหม่</button>
+              </div>
+            </div>
+          </details>
+          <details class="card">
+            <summary>หุ่นและการทดสอบ</summary>
+            <div class="stack">
+              <div id="nodes-detail" class="stack"></div>
+              <label class="toggle"><input type="checkbox" id="sim-nodes"> โหมดทดสอบ: จำลองหุ่นที่ไม่ออนไลน์</label>
+              <div class="row">
+                <button class="btn small" type="button" data-dev="test_start">เริ่มเกมทดสอบ (IPSC ไม่บันทึก ไม่คิดเงิน)</button>
+                <button class="btn small" type="button" data-dev="stop">หยุดเกม</button>
+                <a class="btn small ghost" href="#play">ดูเกมสด</a>
+              </div>
+              <button class="btn small ghost" type="button" data-dev="reboot_hub">รีสตาร์ท hub</button>
+              <p class="muted small">สั่งจากระยะไกลมีคนอยู่ที่สนามหรือไม่ก็ได้ แต่ควรแจ้งพนักงานก่อนเริ่มเกมทดสอบหรือรีสตาร์ท</p>
+            </div>
+          </details>
+          <details class="card" open>
+            <summary>คำสั่งล่าสุด</summary>
+            <div id="dev-log" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
+          </details>`;
+    },
+    cloudMount(root) {
+      if (S.admin) {
+        $('#ca-out', root).addEventListener('click', () => CloudAuth.signOut());
+        this.renderStatus();
+        this.devMount(root);
+        return;
+      }
+      $('#cloud-login', root).addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const btn = $('#ca-submit', root);
+        btn.disabled = true;
+        try {
+          await CloudAuth.signIn($('#ca-email', root).value.trim(), $('#ca-pass', root).value);
+          toast('เข้าสู่ระบบแล้ว', 'ok');
+          if (route() === 'admin') render();
+        } catch (err) {
+          toast(CloudAuth.message(err), 'bad');
+          btn.disabled = false;
+        }
+      });
+      setTimeout(() => $(saved.get('cloudAdmin', null)?.email ? '#ca-pass' : '#ca-email', root)?.focus(), 50);
+    },
+
+    devMount(root) {
+      const cmd = async (t, args, label) => {
+        try {
+          await CloudAuth.command(t, args);
+          toast(`${label ?? t}: ส่งแล้ว รอ hub รับคำสั่ง`, 'ok');
+          this.devPending = (this.devPending ?? 0) + 1;
+          this.devRefresh();
+        } catch (err) {
+          toast(`ส่งคำสั่งไม่ได้ (${err.message})`, 'bad');
+        }
+      };
+      // On the freshly rendered page, not on #view (which outlives every render).
+      $('#cloud-admin', root).addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-dev], [data-node-action]');
+        if (!b) return;
+        const [act, arg] = (b.dataset.dev ?? b.dataset.nodeAction).split(':');
+        const node = Number(arg);
+        if (act === 'status') cmd('status', {}, 'ขอสถานะ');
+        else if (act === 'stop') cmd('stop', {}, 'หยุดเกม');
+        else if (act === 'test_start') cmd('start', { mode: 3, players: ['TEST'] }, 'เกมทดสอบ');
+        else if (act === 'reboot_hub') confirm('รีสตาร์ท hub? เกมที่เล่นอยู่จะหยุด') && cmd('reboot_hub', {}, 'รีสตาร์ท hub');
+        else if (act === 'reboot_node') confirm(`รีสตาร์ทหุ่น ${node}?`) && cmd('reboot_node', { node }, `รีสตาร์ทหุ่น ${node}`);
+        else if (act === 'identify' || act === 'calibrate') cmd(act, { node }, `${act} หุ่น ${node}`);
+      });
+      $('#sim-nodes', root).addEventListener('change', (ev) => cmd('sim_nodes', { on: ev.target.checked }, 'โหมดทดสอบ'));
+      $('#ota-check', root).addEventListener('click', () => cmd('ota_check', {}, 'ตรวจเวอร์ชัน'));
+      $('#ota-install', root).addEventListener('click', () => {
+        if (confirm('ติดตั้งเวอร์ชันใหม่จากระยะไกล? หุ่นและ hub จะรีสตาร์ท เล่นเกมไม่ได้ราว 2–5 นาที')) cmd('ota_install', {}, 'ติดตั้งอัปเดต');
+      });
+      clearInterval(this.devTimer);
+      this.devTimer = setInterval(() => {
+        if (route() !== 'admin' || !S.admin || !$('#dev-sys')) return clearInterval(this.devTimer);
+        if (document.visibilityState === 'visible') this.devRefresh();
+      }, 5000);
+      this.devRefresh();
+    },
+    async devRefresh() {
+      try {
+        const [status, log, queue] = await Promise.all([
+          CloudAuth.db('admin/status'),
+          CloudAuth.db('admin/log', {}, '&orderBy=%22$key%22&limitToLast=15'),
+          CloudAuth.db('admin/q'),
+        ]);
+        if (route() !== 'admin' || !$('#dev-sys')) return;
+        this.devStatus = status;
+        if (status) {
+          S.ota = status.ota ?? null;
+          S.cloud = status.cloud ?? null;
+          S.nodesDetail = status.nodes?.nodes ?? [];
+        }
+        this.updateOta();
+        this.updateCloud();
+        this.updateNodes();
+        this.drawDevSys(status, Object.keys(queue ?? {}).filter((k) => k !== '_now').length);
+        this.drawDevLog(log);
+      } catch (err) {
+        const box = $('#dev-sys');
+        if (box) box.innerHTML = `<span class="small" style="color:var(--blood)">อ่านสถานะไม่ได้ (${esc(err.message)}) ตรวจว่า publish rules ล่าสุดแล้ว</span>`;
+      }
+    },
+    drawDevSys(st, pending) {
+      const box = $('#dev-sys');
+      if (!box) return;
+      if (!st?.sys) {
+        box.innerHTML = '<span class="muted small">hub ยังไม่เคยส่งสถานะ (ต้องใช้เฟิร์มแวร์ที่รองรับและเปิดอินเทอร์เน็ตไว้)</span>';
+        return;
+      }
+      const y = st.sys;
+      const age = Math.max(0, Math.round((Date.now() - (st.at ?? 0)) / 1000));
+      const kb = (n) => `${Math.round((n ?? 0) / 1024)} KB`;
+      const tag = (ok, text) => `<span class="tag ${ok ? 'ok' : 'bad'}">${text}</span>`;
+      box.innerHTML = `
+        <div class="row">
+          ${tag(age < 90, `สถานะเมื่อ ${age < 60 ? `${age} วิ` : fmtUptime(age)} ที่แล้ว`)}
+          <span class="tag">fw ${esc(y.fw)} #${y.build}</span>
+          ${tag(y.storage_ok, y.storage_ok ? 'หน่วยความจำ OK' : 'หน่วยความจำมีปัญหา')}
+          ${tag(y.radio_ok, y.radio_ok ? 'วิทยุ OK' : 'วิทยุมีปัญหา')}
+          ${pending ? `<span class="tag warn">รอ hub รับ ${pending} คำสั่ง</span>` : ''}
+        </div>
+        <span class="muted small num">เปิดมา ${fmtUptime(y.uptime_s)} · รีสตาร์ทล่าสุดเพราะ ${esc(y.reset)} · RAM ว่าง ${kb(y.heap)} (ต่ำสุด ${kb(y.heap_min)}, ก้อนใหญ่สุด ${kb(y.heap_block)}) · PSRAM ${kb(y.psram)} · ผู้ดูแลที่สนาม ${y.admins} เครื่อง</span>
+        ${st.storage ? `<span class="muted small">ประวัติในเครื่อง ${st.storage.flash?.games ?? '-'} เกม · SD ${st.storage.sd?.mounted ? 'พร้อมใช้' : 'ไม่พบ'}</span>` : ''}`;
+    },
+    drawDevLog(log) {
+      const box = $('#dev-log');
+      if (!box) return;
+      const rows = Object.entries(log ?? {}).reverse();
+      if (!rows.length) {
+        box.innerHTML = '<span class="muted small">ยังไม่มีคำสั่ง</span>';
+        return;
+      }
+      const text = (r) => r?.msg ?? (r?.t === 'ota' ? `OTA: ${r.step || r.phase}${r.error ? ` · ${r.error}` : ''}` : r?.t ?? '');
+      box.innerHTML = rows
+        .map(([, e]) => {
+          const when = e.done ? new Date(e.done).toLocaleTimeString('th-TH') : '';
+          const replies = (e.replies ?? []).map(text).filter(Boolean).join(' · ');
+          return `<div class="row"><span class="tag ${e.ok ? 'ok' : 'bad'}">${esc(e.t)}</span><span class="small">${esc(replies || (e.ok ? 'ทำแล้ว' : 'ไม่สำเร็จ'))}</span><span class="spacer"></span><span class="muted small">${when}</span></div>`;
+        })
+        .join('');
+    },
+
     // One line per thing that can stop the range: mannequins, SD card, cloud, payments.
     renderStatus() {
       const box = $('#admin-status');
@@ -3879,6 +4199,22 @@
         const n = S.nodes.find((x) => x.id === id);
         return tile(n ? Boolean(n.online || n.sim) : false, `หุ่น ${id}`, n?.sim ? 'จำลอง' : n?.online ? 'ออนไลน์' : 'ไม่ออนไลน์');
       };
+      if (CLOUD) {
+        const g = S.game?.state;
+        const today = dayMs(dayInput(Date.now()));
+        const games = (S.history ?? []).filter((x) => x.ts && x.ts >= today);
+        const sales = games.reduce((sum, x) => sum + (x.charged ? Number(x.price) || 0 : 0), 0);
+        box.innerHTML = [
+          tile(S.connected, 'สนาม', S.connected ? 'ออนไลน์' : 'ออฟไลน์'),
+          node(1),
+          node(2),
+          tile(g === 'running' || g === 'countdown' ? true : null, 'เกมตอนนี้', g === 'running' || g === 'countdown' ? 'กำลังเล่น' : g === 'paused' ? 'พักเกม' : 'ว่าง'),
+          tile(null, 'เกมวันนี้', `${games.length} เกม`),
+          tile(null, 'ยอดขายวันนี้', baht(sales)),
+        ].join('');
+        if (!S.history) Stats.load().then(() => route() === 'admin' && this.renderStatus());
+        return;
+      }
       const sd = S.storage?.sd;
       const cloud = S.cloud;
       const unpaid = S.orders.filter((o) => !o.paid).length;
@@ -4268,6 +4604,7 @@
     const override = QUERY.get('cloud') ?? '';
     hub = new CloudHub({ ...window.TR_CLOUD, ...(/^https?:\/\//.test(override) ? { dbUrl: override } : {}) });
     boot();
+    CloudAuth.restore();
   } else {
     hub = new HubSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     boot();

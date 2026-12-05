@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <esp_random.h>
+#include <esp_system.h>
 
 #include <algorithm>
 
@@ -196,6 +197,8 @@ void App::tick(uint32_t nowMs) {
   }
   lights_.update(nowMs);
   tickOta(nowMs);
+  runCloudCommands(nowMs);
+  publishAdminStatus(nowMs);
 
   const bool changed = engine_.revision() != lastBroadcastRev_ || nodesRev_ != broadcastNodesRev_;
   if ((changed && nowMs - lastBroadcastMs_ >= kStateMinIntervalMs) || nowMs - lastBroadcastMs_ >= kStateKeepaliveMs) {
@@ -277,7 +280,113 @@ uint64_t App::epochNow(uint32_t nowMs) const {
 }
 
 bool App::isAdmin(uint32_t client) const {
-  return std::find(admins_.begin(), admins_.end(), client) != admins_.end();
+  return client == kCloudClient || std::find(admins_.begin(), admins_.end(), client) != admins_.end();
+}
+
+void App::reply(uint32_t client, const String& m) {
+  if (client == kCloudClient) {
+    if (cloudReplies_.size() < 8) cloudReplies_.push_back(m);
+  } else {
+    web_.sendTo(client, m);
+  }
+}
+
+namespace {
+
+// What an admin may do from the public site: look, update, restart and test. Settings,
+// prices, PIN, Wi-Fi, members and payments stay on the range's own Wi-Fi.
+bool cloudAllowed(const char* type) {
+  static const char* const kAllowed[] = {
+      "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
+      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit",
+  };
+  for (const char* t : kAllowed) {
+    if (strcmp(type, t) == 0) return true;
+  }
+  return false;
+}
+
+const char* resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    default: return "other";
+  }
+}
+
+}  // namespace
+
+void App::runCloudCommands(uint32_t nowMs) {
+  CloudLink::RemoteCommand c;
+  for (uint8_t i = 0; i < 2 && cloud_.takeCommand(c); ++i) {
+    JsonDocument doc;
+    const bool parsed = deserializeJson(doc, c.json) == DeserializationError::Ok && doc["t"].is<const char*>();
+    const char* type = parsed ? doc["t"].as<const char*>() : "?";
+    cloudReplies_.clear();
+    bool ok = true;
+    if (!parsed || !cloudAllowed(type)) {
+      ok = false;
+      reply(kCloudClient, msg::error("not_allowed", String("คำสั่ง ") + type + " สั่งจากเว็บไม่ได้ ทำได้บน WiFi สนามเท่านั้น"));
+    } else if (strcmp(type, "status") != 0) {
+      onCommand(kCloudClient, doc.as<JsonObjectConst>(), nowMs);
+      if (strcmp(type, "reboot_hub") == 0) rebootAtMs_ = nowMs + 6000;  // let the log reach Firebase first
+    }
+    Serial.printf("# cloud: ran web command %s (%s)\n", type, c.id.c_str());
+    adminStatusDue_ = true;
+    if (strcmp(type, "status") == 0) continue;  // just wakes up the dev session: no log entry
+
+    String log = String("{\"t\":\"") + (parsed && cloudAllowed(type) ? type : "?") + "\",\"done\":{\".sv\":\"timestamp\"},\"replies\":[";
+    for (size_t r = 0; r < cloudReplies_.size(); ++r) {
+      if (r > 0) log += ",";
+      log += cloudReplies_[r];
+      if (cloudReplies_[r].startsWith("{\"t\":\"error\"")) ok = false;
+    }
+    log += String("],\"ok\":") + (ok ? "true" : "false") + "}";
+    cloud_.publishLog(c.id, log);
+    cloudReplies_.clear();
+  }
+}
+
+// Hub health for developers at /admin/status (admins only): the same messages the
+// admin page gets on the range's Wi-Fi, plus memory and uptime.
+void App::publishAdminStatus(uint32_t nowMs) {
+  if (!cloud_.enabled()) return;
+  const uint32_t gap = cloud_.devSession() ? 5000 : 60000;
+  if (!adminStatusDue_ && nowMs - lastAdminStatusMs_ < gap) return;
+  if (adminStatusDue_ && nowMs - lastAdminStatusMs_ < 1000) return;  // a burst of commands
+  adminStatusDue_ = false;
+  lastAdminStatusMs_ = nowMs;
+
+  JsonDocument sys;
+  sys["fw"] = kFirmwareVersion;
+  sys["build"] = kFirmwareBuild;
+  sys["uptime_s"] = nowMs / 1000;
+  sys["reset"] = resetReason();
+  sys["heap"] = ESP.getFreeHeap();
+  sys["heap_min"] = ESP.getMinFreeHeap();
+  sys["heap_block"] = ESP.getMaxAllocHeap();
+  sys["psram"] = ESP.getFreePsram();
+  sys["storage_ok"] = storageOk_;
+  sys["radio_ok"] = radioOk_;
+  sys["admins"] = admins_.size();
+  sys["clock"] = hasClock_;
+  String sysJson;
+  serializeJson(sys, sysJson);
+
+  String s = "{\"at\":{\".sv\":\"timestamp\"},\"sys\":" + sysJson;
+  s += ",\"nodes\":" + msg::nodesDetail(registry_, settings_);
+  s += ",\"ota\":" + msg::ota(ota_.status());
+  s += ",\"cloud\":" + msg::cloudStatus(cloud_.status());
+  s += ",\"storage\":" +
+       msg::storageStatus(storage::dataUsage(), history_.count(), HistoryStore::kKeep, archive_.status());
+  s += "}";
+  cloud_.publishAdminStatus(s);
 }
 
 void App::toAdmins(const String& m) {
@@ -995,10 +1104,23 @@ void App::onGameFinished(const GameResult& result) {
   archive_.submit(line);
   const String message = msg::resultMessage(result, id, ts);
   web_.broadcast(message);
-  cloud_.publishResult(id, line, message);
-  // Members' "view from home" index: /members/<key>/games/g000123 = true.
   char gameKey[12];
   snprintf(gameKey, sizeof(gameKey), "g%06lu", static_cast<unsigned long>(id));
+  if (cloud_.enabled()) {
+    // /games and /live are public: what was paid goes to /sales/gNNNNNN (admins only).
+    JsonDocument sale;
+    msg::splitSale(doc.as<JsonObject>(), sale.to<JsonObject>());
+    JsonDocument pub;
+    pub["t"] = "result";
+    pub["game"] = doc.as<JsonObject>();
+    String publicLine, publicMessage, saleJson;
+    serializeJson(doc, publicLine);
+    serializeJson(pub, publicMessage);
+    serializeJson(sale, saleJson);
+    cloud_.publishResult(id, publicLine, publicMessage);
+    cloud_.publishPath(String("sales/") + gameKey, saleJson);
+  }
+  // Members' "view from home" index: /members/<key>/games/g000123 = true.
   for (uint8_t p = 0; p < result.playerCount; ++p) {
     const game::Member* m = members_.book().find(result.sale.member[p]);
     if (m == nullptr) continue;
