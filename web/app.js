@@ -4012,7 +4012,7 @@
       }
       return `
         <h1>ผู้ดูแลระบบ</h1>
-        <div class="stack">
+        <div class="stack" id="cloud-admin">
           <div class="admin-status" id="admin-status"></div>
           <div class="admin-links">
             <a class="btn" href="#report">${icon('history')} รายงานยอดขาย</a>
@@ -4058,7 +4058,6 @@
                 <button class="btn small" type="button" data-dev="stop">หยุดเกม</button>
                 <a class="btn small ghost" href="#play">ดูเกมสด</a>
               </div>
-              <div class="row">${[1, 2].map((id) => `<button class="btn small ghost" type="button" data-dev="led:${id}">ไฟทดสอบหุ่น ${id}</button>`).join('')}</div>
               <button class="btn small ghost" type="button" data-dev="reboot_hub">รีสตาร์ท hub</button>
               <p class="muted small">สั่งจากระยะไกลมีคนอยู่ที่สนามหรือไม่ก็ได้ แต่ควรแจ้งพนักงานก่อนเริ่มเกมทดสอบหรือรีสตาร์ท</p>
             </div>
@@ -4102,7 +4101,8 @@
           toast(`ส่งคำสั่งไม่ได้ (${err.message})`, 'bad');
         }
       };
-      root.addEventListener('click', (ev) => {
+      // On the freshly rendered page, not on #view (which outlives every render).
+      $('#cloud-admin', root).addEventListener('click', (ev) => {
         const b = ev.target.closest('[data-dev], [data-node-action]');
         if (!b) return;
         const [act, arg] = (b.dataset.dev ?? b.dataset.nodeAction).split(':');
@@ -4110,7 +4110,6 @@
         if (act === 'status') cmd('status', {}, 'ขอสถานะ');
         else if (act === 'stop') cmd('stop', {}, 'หยุดเกม');
         else if (act === 'test_start') cmd('start', { mode: 3, players: ['TEST'] }, 'เกมทดสอบ');
-        else if (act === 'led') [0, 1, 2, 3, 4].forEach((z, i) => setTimeout(() => cmd('led_test', { node, zone: z }, `ไฟหุ่น ${node} โซน ${z + 1}`), i * 50));
         else if (act === 'reboot_hub') confirm('รีสตาร์ท hub? เกมที่เล่นอยู่จะหยุด') && cmd('reboot_hub', {}, 'รีสตาร์ท hub');
         else if (act === 'reboot_node') confirm(`รีสตาร์ทหุ่น ${node}?`) && cmd('reboot_node', { node }, `รีสตาร์ทหุ่น ${node}`);
         else if (act === 'identify' || act === 'calibrate') cmd(act, { node }, `${act} หุ่น ${node}`);
@@ -4171,7 +4170,7 @@
           ${pending ? `<span class="tag warn">รอ hub รับ ${pending} คำสั่ง</span>` : ''}
         </div>
         <span class="muted small num">เปิดมา ${fmtUptime(y.uptime_s)} · รีสตาร์ทล่าสุดเพราะ ${esc(y.reset)} · RAM ว่าง ${kb(y.heap)} (ต่ำสุด ${kb(y.heap_min)}, ก้อนใหญ่สุด ${kb(y.heap_block)}) · PSRAM ${kb(y.psram)} · ผู้ดูแลที่สนาม ${y.admins} เครื่อง</span>
-        ${st.storage ? `<span class="muted small">ประวัติในเครื่อง ${st.storage.games ?? '-'} เกม · SD ${st.storage.sd?.mounted ? 'พร้อมใช้' : 'ไม่พบ'}</span>` : ''}`;
+        ${st.storage ? `<span class="muted small">ประวัติในเครื่อง ${st.storage.flash?.games ?? '-'} เกม · SD ${st.storage.sd?.mounted ? 'พร้อมใช้' : 'ไม่พบ'}</span>` : ''}`;
     },
     drawDevLog(log) {
       const box = $('#dev-log');
