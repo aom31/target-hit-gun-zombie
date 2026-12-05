@@ -81,6 +81,12 @@ class CloudLink {
   void publishLog(const String& id, const String& json);
   // App task: the whole /admin/status object (latest wins).
   void publishAdminStatus(const String& json);
+  // Admin "clear cloud data" from the range's own admin page (phones there have no
+  // internet, so the hub does it). Done with the next upload, before anything newer.
+  static constexpr uint8_t kWipeGames = 1;  // /games, /sales, /members, /live/result
+  static constexpr uint8_t kWipeLog = 2;    // /admin/log
+  void requestWipe(uint8_t what);
+
   // A command arrived recently: commands and status are exchanged every few seconds
   // instead of every heartbeat, so a developer can work interactively.
   bool devSession() const;
@@ -101,6 +107,7 @@ class CloudLink {
   bool signIn();
   bool upload(const String& body);
   bool pollCommands(HTTPClient& http, NetworkClientSecure& tls);
+  bool sendWipe(HTTPClient& http, NetworkClientSecure& tls, uint8_t what);
   void setError(const String& e);
 
   bool enabled_ = false;
@@ -121,6 +128,7 @@ class CloudLink {
   String adminStatus_;
   bool adminStatusDirty_ = false;
   std::atomic<uint32_t> lastCommandMs_{0};          // 0 = never
+  std::atomic<uint8_t> wipe_{0};                    // kWipe* still to do
   String resultMsg_;
   bool resultDirty_ = false;
   Status status_;

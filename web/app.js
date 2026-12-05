@@ -3710,6 +3710,10 @@
                 <button class="btn danger small" type="button" data-wipe="clear_history">ล้างประวัติเกมและยอดขายในบอร์ด</button>
                 <button class="btn danger small" type="button" data-wipe="factory_reset">รีเซ็ตทั้งเครื่องเป็นค่าโรงงาน</button>
                 <p class="muted small">รีเซ็ตทั้งเครื่อง: ลบประวัติ สมาชิก และค่าตั้งทั้งหมด (ราคา ค่าจูน WiFi PIN และบัญชีอินเทอร์เน็ต) แล้วรีสตาร์ท กลับมาเป็น WiFi <b>TARGET-RANGE</b> รหัส <b>targetrange</b> PIN <b>1234</b></p>
+                <h3>ข้อมูลบนเว็บ (cloud)</h3>
+                <p class="muted small">hub ลบให้ผ่านเน็ตร้าน (ต้องเปิดหัวข้อดูสดผ่านเว็บไว้) ข้อมูลในบอร์ดและ SD card ไม่ถูกลบ</p>
+                <button class="btn danger small" type="button" data-wipe="cloud_games">ล้างประวัติเกมบน cloud</button>
+                <button class="btn small ghost" type="button" data-wipe="cloud_log">ล้าง log คำสั่งบน cloud</button>
               </div>
             </div>
           </details>
@@ -3932,11 +3936,19 @@
       $$('[data-wipe]', root).forEach((b) =>
         b.addEventListener('click', () => {
           const t = b.dataset.wipe;
-          const [word, what] = t === 'factory_reset' ? ['รีเซ็ต', 'รีเซ็ตทั้งเครื่องเป็นค่าโรงงาน'] : ['ล้าง', 'ล้างประวัติเกมและยอดขายในบอร์ด'];
+          if (t === 'cloud_log') {
+            if (window.confirm?.('ล้าง log คำสั่งบน cloud ทั้งหมด?') !== false) send({ t: 'cloud_wipe', what: 'log' });
+            return;
+          }
+          const [word, what] = {
+            factory_reset: ['รีเซ็ต', 'รีเซ็ตทั้งเครื่องเป็นค่าโรงงาน'],
+            clear_history: ['ล้าง', 'ล้างประวัติเกมและยอดขายในบอร์ด'],
+            cloud_games: ['ล้าง', 'ล้างประวัติเกม ยอดขาย และรายการของสมาชิกบน cloud'],
+          }[t];
           const typed = window.prompt?.(`${what}\nย้อนกลับไม่ได้ (ยกเว้นกู้จากไฟล์สำรอง)\nพิมพ์คำว่า "${word}" เพื่อยืนยัน`);
           if (typed == null) return;
           if (typed.trim() !== word) return toast('ยกเลิก: พิมพ์คำยืนยันไม่ตรง', 'bad');
-          send({ t });
+          send(t === 'cloud_games' ? { t: 'cloud_wipe', what: 'games' } : { t });
         }),
       );
       $('#reboot-hub', root).addEventListener('click', () => {
@@ -4095,7 +4107,15 @@
             <div class="stack">
               <p class="muted small">ลบประวัติเกม ยอดขาย และรายการเกมของสมาชิกบนเว็บ (หน้าดูสด อันดับ ประวัติจากบ้าน) ข้อมูลใน hub และ SD card ไม่ถูกลบ เกมใหม่จะขึ้นเว็บต่อตามปกติ</p>
               <button class="btn danger small" type="button" data-wipe="cloud">ล้างประวัติเกมบน cloud</button>
-              <p class="muted small">ล้างประวัติใน hub หรือรีเซ็ตทั้งเครื่อง ทำได้ที่หน้าผู้ดูแลบน WiFi สนามเท่านั้น (หัวข้อสำรองข้อมูล) เพื่อไม่ให้ hub หลุดจากเน็ตโดยไม่มีคนอยู่หน้าเครื่อง</p>
+            </div>
+          </details>
+          <details class="card">
+            <summary>ล้างข้อมูลใน hub</summary>
+            <div class="stack">
+              <p class="muted small">ส่งเป็นคำสั่งให้ hub ทำได้เฉพาะตอนไม่มีเกม SD card ไม่ถูกลบ และเลขเกมนับต่อ</p>
+              <button class="btn danger small" type="button" data-dev="hub_clear">ล้างประวัติเกมและยอดขายใน hub</button>
+              <button class="btn danger small" type="button" data-dev="hub_reset">รีเซ็ต hub เป็นค่าเริ่มต้น</button>
+              <p class="muted small">รีเซ็ตจากเว็บ: ลบประวัติ สมาชิก ราคา ค่าจูน และ PIN กลับเป็น 1234 แต่<b>คง WiFi สนามและการต่อเน็ตไว้</b> hub จึงกลับมาออนไลน์เองหลังรีสตาร์ท (รีเซ็ตทั้งหมดจริงต้องทำที่หน้าผู้ดูแลบน WiFi สนาม)</p>
             </div>
           </details>`;
     },
@@ -4152,6 +4172,16 @@
         else if (act === 'reboot_hub') confirm('รีสตาร์ท hub? เกมที่เล่นอยู่จะหยุด') && cmd('reboot_hub', {}, 'รีสตาร์ท hub');
         else if (act === 'reboot_node') confirm(`รีสตาร์ทหุ่น ${node}?`) && cmd('reboot_node', { node }, `รีสตาร์ทหุ่น ${node}`);
         else if (act === 'identify' || act === 'calibrate') cmd(act, { node }, `${act} หุ่น ${node}`);
+        else if (act === 'hub_clear' || act === 'hub_reset') {
+          const reset = act === 'hub_reset';
+          const word = reset ? 'รีเซ็ต' : 'ล้าง';
+          const typed = prompt(
+            `${reset ? 'รีเซ็ต hub เป็นค่าเริ่มต้น (คง WiFi และการต่อเน็ตไว้)' : 'ล้างประวัติเกมและยอดขายใน hub'}\nย้อนกลับไม่ได้ (ยกเว้นกู้จากไฟล์สำรอง)\nพิมพ์คำว่า "${word}" เพื่อยืนยัน`,
+          );
+          if (typed == null) return;
+          if (typed.trim() !== word) return toast('ยกเลิก: พิมพ์คำยืนยันไม่ตรง', 'bad');
+          cmd(reset ? 'factory_reset' : 'clear_history', {}, reset ? 'รีเซ็ต hub' : 'ล้างประวัติ hub');
+        }
       });
       $('#sim-nodes', root).addEventListener('change', (ev) => cmd('sim_nodes', { on: ev.target.checked }, 'โหมดทดสอบ'));
       $$('[data-wipe]', root).forEach((b) =>
