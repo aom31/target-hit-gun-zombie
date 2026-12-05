@@ -4088,7 +4088,23 @@
           <details class="card" open>
             <summary>คำสั่งล่าสุด</summary>
             <div id="dev-log" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
+            <button class="btn small ghost" type="button" data-wipe="log">ล้าง log คำสั่ง</button>
+          </details>
+          <details class="card">
+            <summary>ล้างข้อมูลบน cloud</summary>
+            <div class="stack">
+              <p class="muted small">ลบประวัติเกม ยอดขาย และรายการเกมของสมาชิกบนเว็บ (หน้าดูสด อันดับ ประวัติจากบ้าน) ข้อมูลใน hub และ SD card ไม่ถูกลบ เกมใหม่จะขึ้นเว็บต่อตามปกติ</p>
+              <button class="btn danger small" type="button" data-wipe="cloud">ล้างประวัติเกมบน cloud</button>
+              <p class="muted small">ล้างประวัติใน hub หรือรีเซ็ตทั้งเครื่อง ทำได้ที่หน้าผู้ดูแลบน WiFi สนามเท่านั้น (หัวข้อสำรองข้อมูล) เพื่อไม่ให้ hub หลุดจากเน็ตโดยไม่มีคนอยู่หน้าเครื่อง</p>
+            </div>
           </details>`;
+    },
+
+    // Wipes cloud data with admin-only deletes (rules: "admin && !newData.exists()").
+    async wipeCloud(kind) {
+      const paths = kind === 'cloud' ? ['games', 'sales', 'members', 'live/result'] : ['admin/log'];
+      for (const path of paths) await CloudAuth.db(path, { method: 'DELETE' });
+      if (kind === 'cloud') S.history = null;
     },
     cloudMount(root) {
       if (S.admin) {
@@ -4138,6 +4154,29 @@
         else if (act === 'identify' || act === 'calibrate') cmd(act, { node }, `${act} หุ่น ${node}`);
       });
       $('#sim-nodes', root).addEventListener('change', (ev) => cmd('sim_nodes', { on: ev.target.checked }, 'โหมดทดสอบ'));
+      $$('[data-wipe]', root).forEach((b) =>
+        b.addEventListener('click', async () => {
+          const cloud = b.dataset.wipe === 'cloud';
+          if (cloud) {
+            const typed = prompt('ล้างประวัติเกม ยอดขาย และรายการของสมาชิกบน cloud ย้อนกลับไม่ได้\nพิมพ์คำว่า "ล้าง" เพื่อยืนยัน');
+            if (typed == null) return;
+            if (typed.trim() !== 'ล้าง') return toast('ยกเลิก: พิมพ์คำยืนยันไม่ตรง', 'bad');
+          } else if (!confirm('ล้าง log คำสั่งทั้งหมด?')) {
+            return;
+          }
+          b.disabled = true;
+          try {
+            await this.wipeCloud(b.dataset.wipe);
+            if (cloud) this.renderStatus();
+            toast(cloud ? 'ล้างประวัติบน cloud แล้ว' : 'ล้าง log แล้ว', 'ok');
+            this.devRefresh();
+          } catch (err) {
+            toast(`ล้างไม่สำเร็จ (${err.message}) ตรวจว่า publish rules ล่าสุดแล้ว`, 'bad');
+          } finally {
+            b.disabled = false;
+          }
+        }),
+      );
       $('#ota-check', root).addEventListener('click', () => cmd('ota_check', {}, 'ตรวจเวอร์ชัน'));
       $('#ota-install', root).addEventListener('click', () => {
         if (confirm('ติดตั้งเวอร์ชันใหม่จากระยะไกล? หุ่นและ hub จะรีสตาร์ท เล่นเกมไม่ได้ราว 2–5 นาที')) cmd('ota_install', {}, 'ติดตั้งอัปเดต');
