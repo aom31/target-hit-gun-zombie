@@ -41,7 +41,10 @@ void HistoryStore::begin() {
   lines_ = 0;
   nextId_ = 1;
   File f = storage::data().open(kPath, "r");
-  if (!f) return;
+  if (!f) {
+    readFloor();
+    return;
+  }
   while (f.available()) {
     const String line = f.readStringUntil('\n');
     uint32_t id = 0;
@@ -50,6 +53,25 @@ void HistoryStore::begin() {
     if (id >= nextId_) nextId_ = id + 1;
   }
   f.close();
+  readFloor();
+}
+
+void HistoryStore::readFloor() {
+  File fl = storage::data().open(kFloorPath, "r");
+  if (!fl) return;
+  reserveIdsThrough(static_cast<uint32_t>(fl.readString().toInt()));
+  fl.close();
+}
+
+bool HistoryStore::clear() {
+  File fl = storage::data().open(kFloorPath, "w");
+  if (!fl) return false;
+  const bool ok = fl.print(nextId_ - 1) > 0;
+  fl.close();
+  if (!ok) return false;
+  if (storage::data().exists(kPath) && !storage::data().remove(kPath)) return false;
+  lines_ = 0;
+  return true;
 }
 
 void HistoryStore::reserveIdsThrough(uint32_t id) {
