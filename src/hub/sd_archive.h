@@ -48,6 +48,7 @@ class SdArchive {
   static void taskEntry(void* arg);
   void run();
   bool mount();
+  String probe();  // why the card did not mount, in Thai (wiring, power or format)
   void unmount(const char* why);
   void readLastId();
   void backfill();
@@ -61,6 +62,7 @@ class SdArchive {
   SPIClass spi_{VSPI};
 #endif
   uint8_t cs_ = 0;
+  String lastProbe_;  // last diagnosis printed (task only)
   QueueHandle_t queue_ = nullptr;
   std::atomic<uint32_t> lastId_{0};
   std::atomic<bool> mounted_{false};

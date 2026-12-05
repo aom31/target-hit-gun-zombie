@@ -14,7 +14,12 @@
 //   /live/events/eN  last 16 events, each with a "seq" number
 //   /live/result     latest result message
 //   /live/seen       server time of the last upload or heartbeat (hub online?)
-//   /games/gNNNNNN   every finished game, same JSON as a history.jsonl line
+//   /games/gNNNNNN   every finished game, a history.jsonl line without the money
+//   /sales/gNNNNNN   what was paid for it: {charged, price, prices[]} (admins only)
+//   /admin/status    hub health for developers: fw, heap, nodes, OTA, storage (admins only)
+//   /admin/q/<id>    commands an admin sent from the public site; the hub runs and deletes them
+//   /admin/q/_now    server time of the hub's last upload (to drop stale commands)
+//   /admin/log/<id>  what each command did (the hub's replies)
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -26,6 +31,9 @@
 #include <utility>
 
 #include "hub_settings.h"
+
+class HTTPClient;
+class NetworkClientSecure;
 
 namespace tr::hub {
 
@@ -62,6 +70,21 @@ class CloudLink {
 
   Status status();
 
+  // Remote admin (public site, admins only, see firebase/database.rules.json).
+  struct RemoteCommand {
+    String id;    // Firebase push id
+    String json;  // {"t":"ota_install", ...}
+  };
+  // App task: the next command an admin sent, if any.
+  bool takeCommand(RemoteCommand& out);
+  // App task: what a command did, written to /admin/log/<id>.
+  void publishLog(const String& id, const String& json);
+  // App task: the whole /admin/status object (latest wins).
+  void publishAdminStatus(const String& json);
+  // A command arrived recently: commands and status are exchanged every few seconds
+  // instead of every heartbeat, so a developer can work interactively.
+  bool devSession() const;
+
   // Called from the app task every tick. While a game runs, a lost shop Wi-Fi is not
   // retried: a retry may scan other channels and drop the phones and the mannequins.
   void setGameActive(bool active) { gameActive_.store(active); }
@@ -77,6 +100,7 @@ class CloudLink {
   void run();
   bool signIn();
   bool upload(const String& body);
+  bool pollCommands(HTTPClient& http, NetworkClientSecure& tls);
   void setError(const String& e);
 
   bool enabled_ = false;
@@ -93,6 +117,10 @@ class CloudLink {
   uint32_t eventSeq_ = 0;
   std::deque<std::pair<uint32_t, String>> results_; // (game id, history line)
   std::deque<std::pair<String, String>> paths_;     // (path, json) not yet uploaded
+  std::deque<RemoteCommand> commands_;              // fetched, not yet taken by the app task
+  String adminStatus_;
+  bool adminStatusDirty_ = false;
+  std::atomic<uint32_t> lastCommandMs_{0};          // 0 = never
   String resultMsg_;
   bool resultDirty_ = false;
   Status status_;
@@ -101,6 +129,8 @@ class CloudLink {
   String idToken_;
   uint32_t tokenAtMs_ = 0;
   uint32_t lastOkMs_ = 0;
+  uint32_t lastPollMs_ = 0;
+  bool nowSent_ = false;  // /admin/q/_now went out with the last upload
 };
 
 }  // namespace tr::hub

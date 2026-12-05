@@ -252,6 +252,18 @@ String orderCreated(const Order& o) {
   return serialize(doc);
 }
 
+void splitSale(JsonObject game, JsonObject sale) {
+  sale["charged"] = game["charged"] | false;
+  sale["price"] = game["price"] | 0UL;
+  JsonArray prices = sale["prices"].to<JsonArray>();
+  for (JsonObject p : game["players"].as<JsonArray>()) {
+    prices.add(p["price"] | 0UL);
+    p.remove("price");
+  }
+  game.remove("charged");
+  game.remove("price");
+}
+
 String resultMessage(const GameResult& r, uint32_t id, uint64_t epochMs) {
   JsonDocument doc;
   doc["t"] = "result";

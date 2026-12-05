@@ -71,12 +71,18 @@ class App : public game::GameListener {
   void expireOrders(uint32_t nowMs);
   bool laneNodesOnline() const;  // every mannequin in the current game is online
   bool isAdmin(uint32_t client) const;
-  void reply(uint32_t client, const String& msg) { web_.sendTo(client, msg); }
+  void reply(uint32_t client, const String& msg);
   void toAdmins(const String& msg);
   bool persist(uint32_t client);
   void publishAdminData();
   void sendStorageStatus();
   void restoreBackup();
+
+  // Remote admin from the public site (CloudLink /admin): a signed-in admin's commands
+  // run as this pseudo client, limited to checking, updating and testing.
+  static constexpr uint32_t kCloudClient = 0xFFFFFFFFu;
+  void runCloudCommands(uint32_t nowMs);
+  void publishAdminStatus(uint32_t nowMs);
 
   // Node traffic.
   void onHello(uint8_t node, const proto::HelloMsg& m);
@@ -139,6 +145,9 @@ class App : public game::GameListener {
   int64_t epochOffsetMs_ = 0;
   bool hasClock_ = false;
   uint32_t rebootAtMs_ = 0;
+  std::vector<String> cloudReplies_;  // what the running cloud command replied
+  uint32_t lastAdminStatusMs_ = 0;
+  bool adminStatusDue_ = true;
 };
 
 }  // namespace tr::hub
