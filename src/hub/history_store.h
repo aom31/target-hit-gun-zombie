@@ -12,12 +12,18 @@ class HistoryStore {
  public:
   static constexpr const char* kPath = "/history.jsonl";
   static constexpr uint16_t kKeep = 300;  // ~200 KB: enough history for long-running leaderboards
+  // The last id ever handed out, kept when the history is cleared (also by a factory
+  // reset) so game ids are never reused: the SD archive and the cloud key games by id.
+  static constexpr const char* kFloorPath = "/history.floor";
 
   void begin();
   uint32_t nextId() const { return nextId_; }
   uint16_t count() const { return lines_; }
   // Never hand out an id at or below `id` (keeps ids unique against the SD archive).
   void reserveIdsThrough(uint32_t id);
+
+  // Deletes every game on the board (not the SD archive). Ids keep counting up.
+  bool clear();
 
   // line must be a single-line JSON object that already contains its id.
   bool append(const String& line);
@@ -35,6 +41,7 @@ class HistoryStore {
 
  private:
   void trim();
+  void readFloor();
 
   uint32_t nextId_ = 1;
   uint16_t lines_ = 0;

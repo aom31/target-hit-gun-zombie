@@ -252,6 +252,8 @@ String orderCreated(const Order& o) {
   return serialize(doc);
 }
 
+String historyCleared() { return "{\"t\":\"history_cleared\"}"; }
+
 void splitSale(JsonObject game, JsonObject sale) {
   sale["charged"] = game["charged"] | false;
   sale["price"] = game["price"] | 0UL;

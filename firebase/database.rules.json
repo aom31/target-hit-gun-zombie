@@ -5,11 +5,15 @@
 
     "live": {
       ".read": true,
-      ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'"
+      ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'",
+      "result": {
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists()"
+      }
     },
 
     "games": {
       ".read": true,
+      ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists()",
       "$game": {
         ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'",
         ".validate": "$game.matches(/^g[0-9]{6}$/) && newData.hasChildren(['id', 'players'])"
@@ -18,6 +22,7 @@
 
     "sales": {
       ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+      ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists()",
       "$game": {
         ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'",
         ".validate": "$game.matches(/^g[0-9]{6}$/) && newData.hasChildren(['charged', 'price'])"
@@ -40,6 +45,7 @@
         }
       },
       "log": {
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists()",
         "$cmd": {
           ".write": "(auth != null && root.child('roles').child(auth.uid).val() === 'hub') || (auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists())"
         }
@@ -47,6 +53,7 @@
     },
 
     "members": {
+      ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists()",
       "$key": {
         ".read": true,
         ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'",
