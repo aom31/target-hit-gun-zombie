@@ -11,6 +11,11 @@
  */
 window.TR_CLOUD = {
   dbUrl: 'https://v1-hit-detection-gun-default-rtdb.asia-southeast1.firebasedatabase.app',
+  // Web API key (public, same as kApiKey in src/hub/cloud_config.h): used for the admin sign-in.
+  apiKey: 'AIzaSyBIeCp8A9EeDh6qO-pX9LZwV195xU82Af0',
+  // Optional: pre-fills the admin sign-in form. The account must exist in Firebase
+  // Authentication and have /roles/<uid> = "admin" in the Realtime Database.
+  adminEmail: '',
   publicUrl: 'https://aom31.github.io/target-hit-gun-zombie/web/',
   // The hub sends a heartbeat every 30 s; older than this means the range is offline.
   offlineAfterMs: 75000,
