@@ -29,6 +29,7 @@
 #include <atomic>
 #include <deque>
 #include <utility>
+#include <vector>
 
 #include "hub_settings.h"
 
@@ -67,6 +68,9 @@ class CloudLink {
   // Any other path to write with the next upload, e.g. a member's history index
   // ("members/<key>/games/g000123" = true) or a deletion ("members/<key>" = null).
   void publishPath(const String& path, const String& json);
+  // Deletes these games (and what was paid for them) from the cloud, including any
+  // still waiting to go up. A member's index entry is a publishPath(..., "null").
+  void deleteGames(const std::vector<uint32_t>& ids);
 
   Status status();
 
@@ -98,7 +102,7 @@ class CloudLink {
  private:
   static constexpr size_t kEventSlots = 16;
   static constexpr size_t kMaxPendingResults = 30;
-  static constexpr size_t kMaxPendingPaths = 60;
+  static constexpr size_t kMaxPendingPaths = 100;  // a deletion of 20 games is up to 80
   static constexpr uint32_t kHeartbeatMs = 30000;
   static constexpr uint32_t kTokenRefreshMs = 50UL * 60UL * 1000UL;  // ID tokens last 60 min
 

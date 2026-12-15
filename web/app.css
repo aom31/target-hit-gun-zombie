@@ -685,6 +685,49 @@ body.kiosk .open-here { display: none !important; }
 #start-btn { position: sticky; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); z-index: 5; box-shadow: 0 8px 30px rgb(0 0 0 / 55%); }
 /* history rows */
 .game-row .tags { gap: 6px; flex-wrap: wrap; }
+/* Admin picking games to delete. */
+.list-head { align-items: center; margin: 4px 0 8px; }
+.list-head p { margin: 0; }
+.delete-toggle { color: #ff7b7b; border-color: rgb(255 61 61 / 45%); }
+.delete-toggle .ico { width: 18px; height: 18px; }
+/* Select mode: a big checkbox in its own column, left of each card. */
+.pick-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 6px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.pick-row .game-row { transition: border-color .15s, background .15s; }
+.pick-box {
+  appearance: none; -webkit-appearance: none; margin: 0 auto; width: 30px; height: 30px; cursor: pointer;
+  border: 2.5px solid #eef5ef; border-radius: 8px; background: rgb(255 255 255 / 8%);
+  display: grid; place-content: center; transition: background .12s, border-color .12s;
+}
+.pick-box::after {
+  content: ""; width: 9px; height: 16px; margin-top: -3px; rotate: 45deg;
+  border: solid #fff; border-width: 0 3.5px 3.5px 0; opacity: 0; transition: opacity .12s;
+}
+.pick-box:checked { background: var(--blood); border-color: var(--blood); box-shadow: 0 0 0 4px rgb(255 61 61 / 25%); }
+.pick-box:checked::after { opacity: 1; }
+.pick-box:focus-visible { outline: 3px solid var(--ice); outline-offset: 2px; }
+.pick-row.picked .game-row { border-color: var(--blood); box-shadow: inset 0 0 0 1px var(--blood); background: rgb(255 61 61 / 10%); }
+.game-list.full .pick-row:not(.picked) { opacity: .4; cursor: not-allowed; }
+.game-list.full .pick-row:not(.picked) .pick-box { cursor: not-allowed; }
+/* The select-mode actions sit at the top of the list, pinned under the top bar. */
+.delete-bar {
+  position: sticky; top: calc(54px + env(safe-area-inset-top, 0px)); z-index: 6;
+  display: grid; gap: 10px; margin-bottom: 12px;
+  background: #111815; border-color: rgb(255 61 61 / 45%); box-shadow: 0 8px 24px rgb(0 0 0 / 70%);
+}
+.delete-bar .btn .ico { width: 18px; height: 18px; }
+#g-delete { margin-top: 16px; }
+/* The "delete these games?" sheet. */
+.confirm-sheet {
+  width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); padding: 18px;
+  border: 1px solid rgb(255 61 61 / 45%); border-radius: var(--radius); background: #111815; color: var(--ink);
+}
+.confirm-sheet::backdrop { background: rgb(0 0 0 / 65%); backdrop-filter: blur(3px); }
+.confirm-sheet h2 { display: flex; align-items: center; gap: 8px; margin: 0; color: #ff7b7b; }
+.confirm-sheet h2 .ico { width: 22px; height: 22px; }
+.confirm-sheet p { margin: 0; }
+.confirm-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 45dvh; overflow-y: auto; }
+.confirm-list li { padding: 8px 10px; border-radius: 12px; background: var(--panel-2); display: grid; gap: 2px; }
+.warn-text { color: var(--amber); }
 .hp-list { display: grid; gap: 6px; }
 .hp-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .hp-line .nm { font-weight: 700; }

@@ -27,6 +27,7 @@ constexpr uint32_t kRestoreRebootMs = 2000;
 constexpr const char* kBackupMagic = "target-range-backup";
 constexpr size_t kMaxNameChars = 16;
 constexpr uint16_t kLedTestMs = 2000;
+constexpr size_t kMaxDeleteGames = 20;  // per delete_games: keeps the cloud upload queue in bounds
 
 constexpr LedSteady kOff{};
 constexpr LedSteady kCrosstalkTarget{LedColor::Cyan, LedFx::Solid, 0};
@@ -298,7 +299,7 @@ namespace {
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
-      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "factory_reset",
+      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -942,6 +943,38 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     Serial.println("# admin: board history cleared");
     reply(client, msg::ok(type, "ล้างประวัติเกมในบอร์ดแล้ว (SD card ไม่ถูกลบ)"));
     web_.broadcast(msg::historyCleared());
+    sendStorageStatus();
+  } else if (strcmp(type, "delete_games") == 0) {
+    // Chosen games, everywhere they are kept: the board, the SD card and the cloud.
+    std::vector<uint32_t> ids;
+    for (JsonVariantConst v : cmd["ids"].as<JsonArrayConst>()) {
+      const uint32_t id = v | 0UL;
+      if (id > 0) ids.push_back(id);
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    if (ids.empty()) return reply(client, msg::error("bad_request", "ยังไม่ได้เลือกเกม"));
+    if (ids.size() > kMaxDeleteGames) {
+      return reply(client, msg::error("bad_request", String("ลบได้ครั้งละไม่เกิน ") + kMaxDeleteGames + " เกม"));
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> played;  // (game id, member id)
+    if (storageOk_ && history_.remove(ids, played) < 0) {
+      return reply(client, msg::error("storage", "ลบเกมในบอร์ดไม่สำเร็จ"));
+    }
+    const bool card = archive_.status().mounted;
+    archive_.remove(ids);
+    cloud_.deleteGames(ids);
+    for (const auto& gm : played) {
+      const game::Member* m = members_.book().find(gm.second);
+      if (m == nullptr) continue;
+      char gameKey[12];
+      snprintf(gameKey, sizeof(gameKey), "g%06lu", static_cast<unsigned long>(gm.first));
+      cloud_.publishPath(String("members/") + m->key.c_str() + "/games/" + gameKey, "null");
+    }
+    Serial.printf("# admin: deleted %u game(s)\n", static_cast<unsigned>(ids.size()));
+    reply(client, msg::ok(type, String("ลบ ") + ids.size() + " เกมแล้ว" +
+                                    (card ? "" : " (ไม่พบ SD card: เกมที่อยู่บนการ์ดยังไม่ถูกลบ)")));
+    web_.broadcast(msg::gamesDeleted(ids));
     sendStorageStatus();
   } else if (strcmp(type, "factory_reset") == 0) {
     // Settings (Wi-Fi, PIN, prices, tuning, cloud login), members and the board's games.

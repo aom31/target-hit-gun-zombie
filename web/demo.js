@@ -791,6 +791,15 @@
         case 'set_pin':
           pin = cmd.pin;
           return ok('set_pin', 'เปลี่ยน PIN แล้ว');
+        case 'delete_games': {
+          // As the hub: up to 20 at a time, gone from every list (board, SD and cloud).
+          const ids = [...new Set((cmd.ids ?? []).map(Number).filter((id) => id > 0))].sort((a, b) => a - b);
+          if (!ids.length) return error('bad_request', 'ยังไม่ได้เลือกเกม');
+          if (ids.length > 20) return error('bad_request', 'ลบได้ครั้งละไม่เกิน 20 เกม');
+          for (let i = history.length - 1; i >= 0; i--) if (ids.includes(history[i].id)) history.splice(i, 1);
+          ok('delete_games', `ลบ ${ids.length} เกมแล้ว`);
+          return emit({ t: 'games_deleted', ids });
+        }
         case 'reboot_hub': return ok('reboot_hub', '(จำลอง) รีสตาร์ท hub');
         case 'sim_nodes': return ok('sim_nodes', '(จำลอง) หุ่นในโหมดทดลองออนไลน์อยู่แล้ว');
         case 'save_cloud': return ok('save_cloud', '(จำลอง) บันทึกค่าอินเทอร์เน็ตแล้ว');

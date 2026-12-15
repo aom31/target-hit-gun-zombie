@@ -133,6 +133,25 @@ void CloudLink::publishResult(uint32_t id, const String& historyLine, const Stri
   resultDirty_ = true;
 }
 
+void CloudLink::deleteGames(const std::vector<uint32_t>& ids) {
+  if (!enabled_ || ids.empty()) return;
+  Lock l(mutex_);
+  const auto deleted = [&ids](uint32_t id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
+  results_.erase(std::remove_if(results_.begin(), results_.end(),
+                                [&](const std::pair<uint32_t, String>& r) { return deleted(r.first); }),
+                 results_.end());
+  for (uint32_t id : ids) {
+    const String key = gameKey(id);
+    // A pending write to the same path would land after the deletion: drop it.
+    paths_.erase(std::remove_if(paths_.begin(), paths_.end(),
+                                [&key](const std::pair<String, String>& p) { return p.first.endsWith("/" + key); }),
+                 paths_.end());
+    paths_.emplace_back("games/" + key, "null");
+    paths_.emplace_back("sales/" + key, "null");
+  }
+  while (paths_.size() > kMaxPendingPaths) paths_.pop_front();
+}
+
 void CloudLink::publishLiveResult(const String& resultMessage) {
   if (!enabled_) return;
   Lock l(mutex_);

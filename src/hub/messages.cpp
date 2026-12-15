@@ -254,6 +254,16 @@ String orderCreated(const Order& o) {
 
 String historyCleared() { return "{\"t\":\"history_cleared\"}"; }
 
+String gamesDeleted(const std::vector<uint32_t>& ids) {
+  JsonDocument doc;
+  doc["t"] = "games_deleted";
+  JsonArray a = doc["ids"].to<JsonArray>();
+  for (uint32_t id : ids) a.add(id);
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
 void splitSale(JsonObject game, JsonObject sale) {
   sale["charged"] = game["charged"] | false;
   sale["price"] = game["price"] | 0UL;

@@ -27,6 +27,8 @@ void result(JsonObject out, const game::GameResult& r, uint32_t id, uint64_t epo
 String resultMessage(const game::GameResult& r, uint32_t id, uint64_t epochMs);
 // To every phone: the board's history was cleared (reload it).
 String historyCleared();
+// To every phone: these games were deleted (drop them from every list).
+String gamesDeleted(const std::vector<uint32_t>& ids);
 // For the cloud: moves what was paid (charged, price, each player's price) out of a
 // result() object into `sale`, so the public copy has no money (sale goes to /sales).
 void splitSale(JsonObject game, JsonObject sale);

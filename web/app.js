@@ -723,6 +723,11 @@
 
   // ------------------------------------------------------------------ state
 
+  // Games an admin deleted this session. The hub deletes them from the board at once,
+  // from the SD card and the cloud a little later: keep them out of every list meanwhile.
+  const Deleted = new Set();
+  const notDeleted = (g) => !Deleted.has(g.id);
+
   const S = {
     connected: false,
     hello: null,
@@ -903,7 +908,7 @@
       if (S.history && !force) return S.history;
       S.historyLoading ??= hub
         .history()
-        .then((h) => (S.history = h))
+        .then((h) => (S.history = h.filter(notDeleted)))
         .catch(() => (S.history ??= []))
         .finally(() => (S.historyLoading = null));
       return S.historyLoading;
@@ -991,6 +996,13 @@
         break;
       case 'ok':
         if (m.msg) toast(tHub(m.msg), 'ok');
+        break;
+      case 'games_deleted':
+        for (const id of m.ids ?? []) Deleted.add(id);
+        S.history = S.history?.filter(notDeleted) ?? null;
+        if (Sales.data) Sales.data.rows = Sales.data.rows.filter(notDeleted);
+        if (route() === 'game' && Deleted.has(Number(hashParts()[1]))) go('history');
+        else if (['home', 'history', 'report', 'ranking', 'challenge', 'players', 'screen', 'me'].includes(route())) render();
         break;
       case 'history_cleared':
         S.history = null;
@@ -1235,6 +1247,7 @@
     crown: '<path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5z"/>',
     skull: '<path d="M12 3a8 8 0 0 0-8 8c0 2.6 1.3 4.6 3 6v3h10v-3c1.7-1.4 3-3.4 3-6a8 8 0 0 0-8-8z"/><circle cx="9" cy="12" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><path d="M10 20v-2M14 20v-2"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/>',
     sound: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
     mute: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="m16 9 6 6M22 9l-6 6"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -2489,6 +2502,11 @@
       if (route() !== 'game') return;
       const g = S.history.find((x) => String(x.id) === routeParam()) ?? Sales.data?.rows.find((x) => String(x.id) === routeParam());
       root.innerHTML = g ? gameDetailHtml(g, false) : `<h1 class="page-title">${t('ไม่พบเกมนี้')}</h1><a class="btn" href="#history">${t('ประวัติ')}</a>`;
+      if (!g || !S.admin) return;
+      root.insertAdjacentHTML('beforeend', `<button class="btn ghost block delete-toggle" type="button" id="g-delete">${icon('trash')} ลบเกมนี้ (ผู้ดูแล)</button>`);
+      $('#g-delete', root).addEventListener('click', async () => {
+        if (await GameDelete.run([g])) go('history');
+      });
     },
   };
 
@@ -2627,7 +2645,7 @@
                 }
               })
               .filter(Boolean);
-            if (rows.length) return (this.data = { rows, source: 'sd' });
+            if (rows.length) return (this.data = { rows: rows.filter(notDeleted), source: 'sd' });
           }
         } catch {
           /* no card: fall back to the board's history */
@@ -2645,7 +2663,11 @@
       g.ended === 'stopped' ? `<span class="tag">${t('หยุดก่อนหมดเวลา')}</span>` : '',
       opts.money && g.charged ? `<span class="tag good">${baht(g.price)}</span>` : '',
     ].join('');
-    return `<a class="panel game-row" href="#game/${g.id}">
+    const picked = opts.pick?.has(g.id);
+    const open = opts.pick
+      ? `<label class="pick-row${picked ? ' picked' : ''}"><input type="checkbox" class="pick-box" data-pick="${g.id}"${picked ? ' checked' : ''} aria-label="เลือกเกม #${g.id}"><div class="panel game-row">`
+      : `<a class="panel game-row" href="#game/${g.id}">`;
+    return `${open}
       <div class="row"><b>${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts) || `#${g.id}`}</span></div>
       ${tags ? `<div class="row tags">${tags}</div>` : ''}
       <div class="hp-list">${g.players
@@ -2659,7 +2681,7 @@
           </div>`,
         )
         .join('')}</div>
-    </a>`;
+    ${opts.pick ? '</div></label>' : '</a>'}`;
   }
 
   // Filters for lists of games: free text (player name), mode, date range.
@@ -2723,19 +2745,113 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
+  // Deleting games (admins): from the history list (pick several) or one game's page.
+  // The hub deletes them from the board, the SD card and the cloud.
+  const GameDelete = {
+    MAX: 20, // per delete, the hub's kMaxDeleteGames
+
+    // A confirmation sheet that shows exactly what goes: when, mode, players, takings.
+    confirm(games) {
+      const money = games.reduce((sum, g) => sum + (g.charged ? Number(g.price) || 0 : 0), 0);
+      const rows = [...games]
+        .sort((a, b) => b.id - a.id)
+        .map(
+          (g) => `<li><div class="row"><b>${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${
+            fmtDate(g.ts) || `#${g.id}`
+          }</span></div><span class="muted small">${g.players.map((p) => `${nameOf(p)} ${p.score}`).join(' · ')}${
+            g.charged ? ` · ${baht(g.price)}` : ''
+          }</span></li>`,
+        )
+        .join('');
+      const dlg = document.createElement('dialog');
+      dlg.className = 'confirm-sheet';
+      dlg.innerHTML = `<form method="dialog" class="stack">
+        <h2>${icon('trash')} ลบ ${games.length} เกม?</h2>
+        <ul class="confirm-list">${rows}</ul>
+        <p class="muted small">ลบออกจากบอร์ด SD card และ cloud${money ? ` ยอดขาย <b class="warn-text">${baht(money)}</b> จะหายจากรายงานด้วย` : ''} ย้อนกลับไม่ได้</p>
+        <div class="grid-2">
+          <button class="btn ghost" value="cancel" autofocus>ยกเลิก</button>
+          <button class="btn danger" value="ok">ลบถาวร</button>
+        </div>
+      </form>`;
+      document.body.append(dlg);
+      return new Promise((resolve) => {
+        dlg.addEventListener('close', () => {
+          resolve(dlg.returnValue === 'ok');
+          dlg.remove();
+        });
+        dlg.addEventListener('click', (ev) => ev.target === dlg && dlg.close('cancel')); // tap outside
+        dlg.showModal();
+      });
+    },
+
+    // Asks, then sends. True once the command is on its way.
+    async run(games) {
+      if (!games.length || !(await this.confirm(games))) return false;
+      const ids = games.map((g) => g.id).sort((a, b) => a - b);
+      if (!CLOUD) return send({ t: 'delete_games', ids }); // the hub answers with games_deleted
+      // From the public site the hub picks the command up from the cloud.
+      try {
+        await CloudAuth.command('delete_games', { ids });
+      } catch (err) {
+        toast(`ส่งคำสั่งไม่ได้ (${err.message})`, 'bad');
+        return false;
+      }
+      toast(`ส่งคำสั่งลบ ${ids.length} เกมแล้ว hub จะลบเมื่อออนไลน์`, 'ok');
+      for (const id of ids) Deleted.add(id);
+      S.history = S.history?.filter(notDeleted) ?? null;
+      return true;
+    },
+  };
+
   Views.history = {
     filter: { mode: 'all' },
     shown: 60,
+    picking: false,     // admin: tapping a row selects it for deleting
+    picked: new Set(),
     html() {
       return `<h1 class="page-title">${t('ประวัติการเล่น')}</h1>${historyTabs('history')}
         ${S.admin ? `<a class="btn block" href="#report">${icon('history')} รายงานยอดขายและสรุปเกม (ผู้ดูแล)</a>` : ''}
         ${GameFilter.html(this.filter, 'h')}
-        <p class="muted small" id="h-count"></p>
+        <div class="row list-head">
+          <p class="muted small" id="h-count"></p><span class="spacer"></span>
+          ${S.admin ? `<button class="btn ghost small delete-toggle" type="button" id="h-pick">${icon('trash')} เลือกเพื่อลบ</button>` : ''}
+        </div>
+        <div class="panel delete-bar" id="h-delete-bar" hidden>
+          <div class="row">
+            <span><b id="h-picked"></b> <span class="muted small" id="h-picked-hint"></span></span><span class="spacer"></span>
+            <button class="linklike" type="button" id="h-pick-all"></button>
+          </div>
+          <div class="grid-2">
+            <button class="btn ghost" type="button" id="h-pick-cancel">${icon('x')} ยกเลิก</button>
+            <button class="btn danger" type="button" id="h-delete" disabled>ลบ</button>
+          </div>
+        </div>
         <div id="history-body">${loading()}</div>
         ${DEMO || CLOUD ? '' : `<div class="links"><a class="btn ghost small" href="/export.csv" download>${t('ดาวน์โหลด CSV')}</a></div>`}`;
     },
     async mount(root) {
       this.shown = 60;
+      this.picking = false;
+      this.picked.clear();
+      $('#h-pick', root)?.addEventListener('click', () => this.setPicking(root, true));
+      $('#h-pick-cancel', root).addEventListener('click', () => this.setPicking(root, false));
+      $('#h-pick-all', root).addEventListener('click', () => this.pickAll(root));
+      $('#h-delete', root).addEventListener('click', async () => {
+        const games = (this.games ?? []).filter((g) => this.picked.has(g.id));
+        if (!(await GameDelete.run(games))) return;
+        if (CLOUD) this.games = this.games.filter(notDeleted);
+        this.setPicking(root, false);
+      });
+      $('#history-body', root).addEventListener('change', (ev) => {
+        const box = ev.target.closest('[data-pick]');
+        if (!box) return;
+        const id = Number(box.dataset.pick);
+        if (box.checked) this.picked.add(id);
+        else this.picked.delete(id);
+        box.closest('.pick-row').classList.toggle('picked', box.checked);
+        this.updateDeleteBar(root);
+      });
       GameFilter.bind(root, this.filter, 'h', () => {
         this.shown = 60;
         this.draw(root);
@@ -2753,18 +2869,61 @@
       if (route() !== 'history') return;
       this.draw(root);
     },
+    // The games the filters show, newest first.
+    visible() {
+      return GameFilter.apply([...(this.games ?? [])].sort((a, b) => b.id - a.id), this.filter);
+    },
     draw(root) {
-      const all = [...(this.games ?? [])].sort((a, b) => b.id - a.id);
-      const games = GameFilter.apply(all, this.filter);
+      const games = this.visible();
       $('#h-count', root).textContent = t('{n} เกม', { n: games.length });
       $('#history-body', root).innerHTML = games.length
-        ? `<div class="game-list">${games
+        ? `<div class="game-list" id="h-list">${games
             .slice(0, this.shown)
-            .map((g) => gameRowHtml(g, { money: S.admin }))
+            .map((g) => gameRowHtml(g, { money: S.admin, pick: S.admin && this.picking ? this.picked : null }))
             .join('')}</div>${
             games.length > this.shown ? `<button class="btn ghost block" type="button" id="h-more">${t('แสดงเพิ่ม')}</button>` : ''
           }`
         : `<div class="panel"><p class="muted">${t('ไม่พบเกมตามที่เลือก')}</p></div>`;
+      this.updateDeleteBar(root);
+    },
+    setPicking(root, on) {
+      this.picking = on;
+      this.picked.clear();
+      this.draw(root);
+      if (on) $('#h-delete-bar', root).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    },
+    // The games shown, up to the limit; again to clear.
+    pickAll(root) {
+      const shown = this.visible().slice(0, this.shown);
+      if (this.picked.size && (this.picked.size >= GameDelete.MAX || shown.every((g) => this.picked.has(g.id)))) {
+        this.picked.clear();
+      } else {
+        for (const g of shown) {
+          if (this.picked.size >= GameDelete.MAX) break;
+          this.picked.add(g.id);
+        }
+      }
+      this.draw(root);
+    },
+    updateDeleteBar(root) {
+      const on = S.admin && this.picking;
+      const n = this.picked.size;
+      const full = n >= GameDelete.MAX;
+      $('#h-delete-bar', root).hidden = !on;
+      const toggle = $('#h-pick', root);
+      if (toggle) toggle.hidden = on;
+      if (!on) return;
+      // At the limit the rows not picked are locked (and look it).
+      $('#h-list', root)?.classList.toggle('full', full);
+      $$('[data-pick]', root).forEach((b) => (b.disabled = full && !b.checked));
+      $('#h-picked', root).textContent = n ? `เลือกแล้ว ${n} เกม` : 'แตะเกมที่ต้องการลบ';
+      $('#h-picked-hint', root).textContent = full ? `(ครบ ${GameDelete.MAX} แล้ว ลบชุดนี้ก่อน)` : `(ได้ครั้งละไม่เกิน ${GameDelete.MAX})`;
+      const shown = this.visible().slice(0, this.shown);
+      const all = n > 0 && (full || shown.every((g) => this.picked.has(g.id)));
+      $('#h-pick-all', root).textContent = all ? 'ไม่เลือกเลย' : `เลือก${shown.length > GameDelete.MAX ? ` ${GameDelete.MAX} เกมแรก` : 'ทั้งหมด'}`;
+      const del = $('#h-delete', root);
+      del.disabled = n === 0;
+      del.innerHTML = `${icon('trash')} ลบ${n ? ` ${n} เกม` : ''}`;
     },
   };
 
@@ -3053,6 +3212,7 @@
       let data;
       try {
         data = await hub.memberGames(who);
+        data.games = data.games.filter(notDeleted);
       } catch {
         if (route() !== 'me') return;
         box.innerHTML = `<div class="panel"><p class="muted">${t('โหลดประวัติไม่สำเร็จ ตรวจการเชื่อมต่อแล้วลองใหม่')}</p></div>`;

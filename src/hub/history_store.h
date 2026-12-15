@@ -6,6 +6,9 @@
 #include <Arduino.h>
 #include <FS.h>
 
+#include <utility>
+#include <vector>
+
 namespace tr::hub {
 
 class HistoryStore {
@@ -25,6 +28,11 @@ class HistoryStore {
   // Deletes every game on the board (not the SD archive). Ids keep counting up.
   bool clear();
 
+  // Deletes the games whose id is in `ids` (sorted, unique). Ids are never reused.
+  // Returns how many were on the board, or -1 on a storage error (then nothing changed).
+  // `members` gets (game id, member id) for every member who played a deleted game.
+  int remove(const std::vector<uint32_t>& ids, std::vector<std::pair<uint32_t, uint32_t>>& members);
+
   // line must be a single-line JSON object that already contains its id.
   bool append(const String& line);
 
@@ -42,6 +50,7 @@ class HistoryStore {
  private:
   void trim();
   void readFloor();
+  bool writeFloor();
 
   uint32_t nextId_ = 1;
   uint16_t lines_ = 0;
