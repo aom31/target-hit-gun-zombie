@@ -85,8 +85,7 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
   slotsLit_ = 0;
   // Spread the targets evenly over the whole game; never faster than the level's pace.
   slotMs_ = ipsc ? 0 : static_cast<uint32_t>(req.durationS) * 1000u / targets;
-  // IPSC is practice: nothing is sold, whatever the request says.
-  sale_ = ipsc ? Sale{} : req.sale;
+  sale_ = req.sale;
   durationS_ = ipsc ? 0 : req.durationS;
   shotCount_ = 0;
   playerCount_ = playerCount;

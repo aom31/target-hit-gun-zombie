@@ -12,6 +12,7 @@ const char* PriceList::validate() const {
   }
   if (trialDurationS < kMinDurationS || trialDurationS > kMaxDurationS) return "เวลาทดลองเล่นต้องอยู่ระหว่าง 10–600 วินาที";
   if (trialPrice > kMaxPrice) return "ราคาทดลองเล่นสูงเกินไป";
+  if (ipscPrice > kMaxPrice) return "ราคาโหมด IPSC สูงเกินไป";
   if (guns.size() > kMaxGuns) return "มีปืนได้ไม่เกิน 12 รายการ";
   for (const Gun& g : guns) {
     if (g.name.empty() || g.name.size() > kMaxGunNameBytes) return "ชื่อปืนต้องไม่ว่าง และยาวไม่เกิน 16 ตัวอักษร";
@@ -53,7 +54,9 @@ Quote quote(const PriceList& list, const QuoteRequest& req) {
   Quote q;
   const uint8_t players = req.players == 0 ? 1 : (req.players > kMaxPlayers ? kMaxPlayers : req.players);
   int column = -1;
-  if (req.trial) {
+  if (req.ipsc) {
+    q.durationS = 0;
+  } else if (req.trial) {
     q.durationS = list.trialDurationS;
   } else {
     column = list.durationIndex(req.durationS);
@@ -77,7 +80,9 @@ Quote quote(const PriceList& list, const QuoteRequest& req) {
       }
     }
     uint32_t price = 0;
-    if (req.trial) {
+    if (req.ipsc) {
+      price = list.ipscPrice;
+    } else if (req.trial) {
       price = list.trialPrice;
     } else if (g >= 0 && static_cast<size_t>(column) < list.guns[g].prices.size()) {
       price = list.guns[g].prices[column];

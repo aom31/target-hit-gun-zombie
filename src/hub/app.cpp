@@ -166,8 +166,7 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
       reply(e.clientId, msg::hello(settings_, false));
       reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason()));
       if (engine_.state() == GameState::Finished) {
-        const bool practice = engine_.lastResult().mode == GameMode::Ipsc;  // never saved, so no id
-        reply(e.clientId, msg::resultMessage(engine_.lastResult(), practice ? 0 : history_.nextId() - 1, 0));
+        reply(e.clientId, msg::resultMessage(engine_.lastResult(), history_.nextId() - 1, 0));
       }
       reply(e.clientId, msg::orders(orders_, nowMs));
       break;
@@ -606,9 +605,8 @@ void App::startGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
     req.sale.free = true;
     req.sale.total = 0;
     req.sale.price.fill(0);
-  } else if (settings_.pricing.enabled && req.mode != GameMode::Ipsc && !isStaff(client, cmd)) {
+  } else if (settings_.pricing.enabled && !isStaff(client, cmd)) {
     // With pricing on, customers pay through an order; only staff start a game directly.
-    // IPSC practice is free, so anyone may start it.
     return reply(client, msg::error("payment_required", "ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม"));
   }
   launchGame(client, req, nowMs);
@@ -621,26 +619,24 @@ bool App::isStaff(uint32_t client, JsonObjectConst cmd) const {
 bool App::priceRequest(uint32_t client, JsonObjectConst cmd, StartRequest& req) {
   const int mode = cmd["mode"] | 1;
   req.mode = mode == 2 ? GameMode::Duel : mode == 3 ? GameMode::Ipsc : GameMode::Solo;
-  if (req.mode == GameMode::Ipsc) {
-    // IPSC test speed: free practice, no time, level, gun or price, and never saved,
-    // so a name is optional and members don't matter.
-    JsonVariantConst v = cmd["players"].as<JsonArrayConst>()[0];
-    const String name = cleanName(v.is<const char*>() ? v.as<const char*>() : nullptr, 0);
-    req.names[0] = name.length() > 0 ? name.c_str() : "IPSC";
-    return true;
+  // IPSC test speed has no play time or level: it runs until every target is cleared,
+  // and costs a fixed price per player (no trial).
+  const bool ipsc = req.mode == GameMode::Ipsc;
+  if (!ipsc) {
+    req.difficulty = static_cast<Difficulty>(cmd["difficulty"] | 1);
+    req.durationS = cmd["duration_s"] | 60;
+    // Fix the pace now: an order plays the number of targets it was sold with.
+    const uint8_t level = static_cast<uint8_t>(req.difficulty);
+    if (level < game::kDifficultyCount) req.timing = settings_.game.difficulty[level];
   }
-  req.difficulty = static_cast<Difficulty>(cmd["difficulty"] | 1);
-  req.durationS = cmd["duration_s"] | 60;
-  // Fix the pace now: an order plays the number of targets it was sold with.
-  const uint8_t level = static_cast<uint8_t>(req.difficulty);
-  if (level < game::kDifficultyCount) req.timing = settings_.game.difficulty[level];
 
   // Price the game here, never on the phone.
   const game::PriceList& prices = settings_.pricing;
-  const bool trial = prices.enabled && (cmd["trial"] | false);
+  const bool trial = !ipsc && prices.enabled && (cmd["trial"] | false);
   game::QuoteRequest q;
   q.durationS = req.durationS;
   q.trial = trial;
+  q.ipsc = ipsc;
   q.players = req.mode == GameMode::Duel ? 2 : 1;
   JsonArrayConst guns = cmd["guns"].as<JsonArrayConst>();
   for (uint8_t p = 0; p < kMaxPlayers; ++p) q.gun[p] = p < guns.size() ? guns[p].as<int>() : -1;
@@ -756,7 +752,6 @@ void App::expireOrders(uint32_t nowMs) {
 void App::onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd, uint32_t nowMs) {
   if (strcmp(type, "order") == 0) {
     if (!settings_.pricing.enabled) return reply(client, msg::error("pricing_off", "ระบบราคาปิดอยู่ กด START ได้เลย"));
-    if ((cmd["mode"] | 1) == 3) return reply(client, msg::error("ipsc_free", "โหมด IPSC ไม่คิดเงิน กด START ได้เลย"));
     Order o;
     if (!priceRequest(client, cmd, o.req)) return;
     if (orders_.size() >= kMaxOrders) {
@@ -1280,14 +1275,6 @@ void App::onGameEvent(const GameEvent& event) {
 
 void App::onGameFinished(const GameResult& result) {
   const uint64_t ts = epochNow(millis());
-  if (result.mode == GameMode::Ipsc) {
-    // Practice: the summary goes to the screens and live viewers only, never to the
-    // history, the SD archive, the takings or a member's games.
-    const String message = msg::resultMessage(result, 0, ts);
-    web_.broadcast(message);
-    cloud_.publishLiveResult(message);
-    return;
-  }
   const uint32_t id = history_.nextId();
   JsonDocument doc;
   msg::result(doc.to<JsonObject>(), result, id, ts);

@@ -152,13 +152,6 @@ void CloudLink::deleteGames(const std::vector<uint32_t>& ids) {
   while (paths_.size() > kMaxPendingPaths) paths_.pop_front();
 }
 
-void CloudLink::publishLiveResult(const String& resultMessage) {
-  if (!enabled_) return;
-  Lock l(mutex_);
-  resultMsg_ = resultMessage;
-  resultDirty_ = true;
-}
-
 bool CloudLink::takeCommand(RemoteCommand& out) {
   if (!enabled_) return false;
   Lock l(mutex_);

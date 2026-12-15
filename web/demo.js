@@ -36,6 +36,7 @@
         durations_s: [30, 60, 90, 120],
         trial_s: 30,
         trial_price: 50,
+        ipsc_price: 100,
         promptpay: '0812345678', // sample number for the demo QR
         payee: 'สนามยิงเป้า (ตัวอย่าง)',
         cash: true,
@@ -103,24 +104,20 @@
     // Returns the frozen game request, or null after replying with the reason.
     function priceRequest(cmd) {
       const mode = cmd.mode === 2 ? 2 : cmd.mode === 3 ? 3 : 1;
-      if (mode === 3) {
-        // IPSC test speed: free practice, optional name, no time, level or gun.
-        const name = String((cmd.players ?? [])[0] ?? '').trim().replace(/\s+/g, ' ').slice(0, 16);
-        return {
-          memberIds: [0], mode, count: 1, difficulty: 1, pace: null, duration: 0, names: [name || 'IPSC'],
-          sale: { charged: false, trial: false, price: 0, each: [0], guns: [''] },
-        };
-      }
+      // IPSC test speed: no time or level, a fixed price per player whatever the gun.
+      const ipsc = mode === 3;
       const count = mode === 2 ? 2 : 1;
       const pr = settings.pricing;
-      const trial = pr.enabled && !!cmd.trial;
+      const trial = !ipsc && pr.enabled && !!cmd.trial;
       const guns = cmd.guns ?? [];
       const column = pr.durations_s.indexOf(cmd.duration_s);
-      if (!trial && column < 0) return error('bad_duration', 'เวลาเล่นนี้ไม่มีในรายการราคา'), null;
+      if (!ipsc && !trial && column < 0) return error('bad_duration', 'เวลาเล่นนี้ไม่มีในรายการราคา'), null;
       if (pr.guns.length && Array.from({ length: count }, (_, i) => guns[i]).some((gi) => !(gi >= 0 && gi < pr.guns.length))) {
         return error('no_gun', 'เลือกปืนก่อนเริ่มเกม'), null;
       }
-      const each = Array.from({ length: count }, (_, i) => (trial ? pr.trial_price : pr.guns[guns[i]]?.prices[column] ?? 0));
+      const each = Array.from({ length: count }, (_, i) =>
+        ipsc ? pr.ipsc_price ?? 0 : trial ? pr.trial_price : pr.guns[guns[i]]?.prices[column] ?? 0,
+      );
       // Players: guest names, or { member, token } (port of the hub's priceRequest).
       const names = [];
       const memberIds = [];
@@ -147,8 +144,8 @@
         mode,
         count,
         difficulty: Math.min(2, Math.max(0, cmd.difficulty ?? 1)),
-        pace: { ...settings.game.difficulty[Math.min(2, Math.max(0, cmd.difficulty ?? 1))] },
-        duration: trial ? pr.trial_s : cmd.duration_s ?? 60,
+        pace: ipsc ? null : { ...settings.game.difficulty[Math.min(2, Math.max(0, cmd.difficulty ?? 1))] },
+        duration: ipsc ? 0 : trial ? pr.trial_s : cmd.duration_s ?? 60,
         names,
         sale: {
           charged: pr.enabled, trial,
@@ -180,7 +177,7 @@
           // Owner's free play: any mode, nothing charged.
           if (role !== 3) return error('forbidden', 'เล่นฟรีได้เฉพาะเจ้าของ (PIN ระดับเจ้าของ)');
           req.sale = { ...req.sale, charged: false, trial: false, free: true, price: 0, each: req.sale.each.map(() => 0) };
-        } else if (settings.pricing.enabled && req.mode !== 3 && !admin && !roleFor(cmd.pin)) {
+        } else if (settings.pricing.enabled && !admin && !roleFor(cmd.pin)) {
           return error('payment_required', 'ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม');
         }
       }
@@ -282,7 +279,7 @@
         t: 'orders',
         orders: orders.map((o) => ({
           id: o.id, paid: o.paid, ...((o.paid ? o.req.sale.pay : o.want) ? { pay: o.paid ? o.req.sale.pay : o.want } : {}), age_s: Math.round((Date.now() - o.created) / 1000), mode: o.req.mode,
-          duration_s: o.req.duration, difficulty: o.req.difficulty, targets: targetCount(o.req.duration, o.req.pace),
+          duration_s: o.req.duration, difficulty: o.req.difficulty, targets: o.req.pace ? targetCount(o.req.duration, o.req.pace) : 0,
           trial: o.req.sale.trial, total: o.req.sale.price,
           players: o.req.names.map((name, i) => ({ name, gun: o.req.sale.guns[i], price: o.req.sale.each[i] })),
         })),
@@ -292,7 +289,6 @@
       const o = orders.find((x) => x.id === cmd.id);
       if (cmd.t === 'order') {
         if (!settings.pricing.enabled) return error('pricing_off', 'ระบบราคาปิดอยู่ กด START ได้เลย');
-        if (cmd.mode === 3) return error('ipsc_free', 'โหมด IPSC ไม่คิดเงิน กด START ได้เลย');
         const req = priceRequest(cmd);
         if (!req) return;
         const order = { id: nextOrder++, token: Math.floor(Math.random() * 2 ** 31) + 1, paid: false, created: Date.now(), req };
@@ -461,20 +457,12 @@
         else if (a.hits !== b.hits) winner = a.hits > b.hits ? 0 : 1;
       }
       g.state = 'finished';
+      let ipsc = {};
       if (g.mode === 3) {
-        // Practice: never in the history (as the hub).
-        const p = g.players[0];
-        p.misses = g.targets - g.slotsLit;
-        const elapsed = g.shots.reduce((m, s) => Math.max(m, s[3]), 0);
-        g.elapsed = elapsed;
-        g.last = {
-          id: 0, ts: Date.now(), mode: 'ipsc', difficulty: 'normal', duration_s: 0, ended: reason, winner: -1,
-          targets: g.targets, targets_shown: g.slotsLit, players: [{ ...playerJson(p), price: 0 }],
-          charged: false, trial: false, price: 0, elapsed_ms: elapsed, shots: g.shots.map((s) => [...s]),
-        };
-        rev++;
-        emit({ t: 'result', game: g.last });
-        return;
+        // IPSC: targets left standing, the run's time and every shot (as the hub).
+        g.players[0].misses = g.targets - g.slotsLit;
+        g.elapsed = g.shots.reduce((m, s) => Math.max(m, s[3]), 0);
+        ipsc = { elapsed_ms: g.elapsed, shots: g.shots.map((s) => [...s]) };
       }
       const id = (history.at(-1)?.id ?? 0) + 1;
       g.last = {
@@ -488,6 +476,7 @@
         })),
         charged: !!g.sale?.charged, ...(g.sale?.charged && g.sale?.pay ? { pay: g.sale.pay } : {}), ...(g.sale?.free ? { free: true } : {}),
         trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
+        ...ipsc,
       };
       history.push(g.last);
       rev++;

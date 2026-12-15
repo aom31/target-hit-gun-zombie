@@ -129,8 +129,10 @@ StartRequest ipscRequest() {
   r.zoneMask[0] = 0b00011;
   r.zoneMask[1] = 0b00100;
   r.useLane[1] = true;
-  r.sale.charged = true;  // ignored: IPSC is never sold
+  r.sale.charged = true;
   r.sale.total = 100;
+  r.sale.price[0] = 100;
+  r.sale.gun[0] = "AR GBB";
   return r;
 }
 
@@ -710,8 +712,10 @@ void test_ipsc_ends_on_the_last_target_with_every_shot_timed() {
   TEST_ASSERT_EQUAL_UINT8(2, r.shots[2].zone);
   TEST_ASSERT_EQUAL_UINT16(3, r.players[0].hits);
   TEST_ASSERT_EQUAL_UINT16(0, r.players[0].misses);
-  TEST_ASSERT_FALSE(r.sale.charged);  // practice is never sold
-  TEST_ASSERT_EQUAL_UINT32(0, r.sale.total);
+  // Sold like the other modes: what was paid is in the result.
+  TEST_ASSERT_TRUE(r.sale.charged);
+  TEST_ASSERT_EQUAL_UINT32(100, r.sale.total);
+  TEST_ASSERT_EQUAL_STRING("AR GBB", r.sale.gun[0].c_str());
 }
 
 void test_ipsc_pause_freezes_the_clock_and_relights_what_is_left() {

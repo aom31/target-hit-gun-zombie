@@ -1,6 +1,7 @@
 #pragma once
 
-// What a game costs: a price table of gun x play time, plus a fixed-price trial.
+// What a game costs: a price table of gun x play time, plus a fixed-price trial and a
+// fixed price per player for an IPSC run (it has no play time).
 // The hub owns the table (admin page) and prices every game itself, so a phone can
 // never send its own price. No Arduino dependencies.
 
@@ -35,6 +36,7 @@ struct PriceList {
   std::vector<Gun> guns;
   uint16_t trialDurationS = 30;  // trial package: same price whatever the gun
   uint32_t trialPrice = 50;
+  uint32_t ipscPrice = 100;  // IPSC test speed: per player per run, whatever the gun
   // Where customers pay: the phones draw a PromptPay QR for the exact amount.
   // Digits only: mobile (10), national/tax ID (13) or e-wallet (15). Empty = no QR.
   std::string promptpayId;
@@ -56,15 +58,16 @@ PriceList defaultPriceList();
 enum class QuoteError : uint8_t { None, BadDuration, NoGun, BadGun };
 
 struct QuoteRequest {
-  uint16_t durationS = 0;  // ignored for a trial
+  uint16_t durationS = 0;  // ignored for a trial and IPSC
   bool trial = false;
+  bool ipsc = false;  // IPSC run: PriceList::ipscPrice per player, no play time
   uint8_t players = 1;
   std::array<int, kMaxPlayers> gun{{-1, -1}};  // index into PriceList::guns, -1 = none
 };
 
 struct Quote {
   QuoteError error = QuoteError::None;
-  uint16_t durationS = 0;  // what the game will actually run for
+  uint16_t durationS = 0;  // what the game will actually run for (0 for IPSC)
   uint32_t total = 0;
   std::array<uint32_t, kMaxPlayers> price{};
 };

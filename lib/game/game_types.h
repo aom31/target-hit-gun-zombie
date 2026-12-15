@@ -12,10 +12,10 @@
 namespace tr::game {
 
 enum class GameState : uint8_t { Idle, Countdown, Running, Paused, Finished };
-// Ipsc: "IPSC test speed", sport practice. Free (never priced, never saved to the
-// history): at the start signal every zone in play lights at once, each needs two hits
-// (a double tap) to go out, and the game ends when the last one does. The result is
-// the time of every shot, so the shooter can see total time and the splits.
+// Ipsc: "IPSC test speed": at the start signal every zone in play lights at once, each
+// needs two hits (a double tap) to go out, and the game ends when the last one does.
+// The result is the time of every shot, so the shooter can see total time and the
+// splits. Sold (a fixed price per player), saved and ranked (fastest time) like the others.
 enum class GameMode : uint8_t { Solo = 1, Duel = 2, Ipsc = 3 };
 enum class Difficulty : uint8_t { Easy = 0, Normal = 1, Hard = 2 };
 enum class LanePhase : uint8_t { Inactive, Gap, Active, FeedbackHit, FeedbackMiss };

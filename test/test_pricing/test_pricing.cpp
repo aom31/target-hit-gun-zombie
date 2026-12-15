@@ -12,6 +12,7 @@ PriceList menu() {
   list.durationsS = {30, 60, 90};
   list.trialDurationS = 20;
   list.trialPrice = 50;
+  list.ipscPrice = 70;
   list.guns = {
       {"AR GBB", GunKind::Long, "ต้องเปลี่ยนแม็ก", {100, 150, 200}},
       {"AR AEG", GunKind::Electric, "", {80, 120, 160}},
@@ -53,6 +54,21 @@ void test_trial_is_one_price_and_its_own_time() {
   const Quote q = quote(menu(), r);
   TEST_ASSERT_EQUAL_UINT16(20, q.durationS);
   TEST_ASSERT_EQUAL_UINT32(50, q.total);
+}
+
+void test_ipsc_is_a_fixed_price_per_player_with_no_time() {
+  QuoteRequest r;
+  r.ipsc = true;
+  r.durationS = 45;  // ignored: not on the menu, IPSC has no play time
+  r.gun[0] = 1;
+  Quote q = quote(menu(), r);
+  TEST_ASSERT_EQUAL(static_cast<int>(QuoteError::None), static_cast<int>(q.error));
+  TEST_ASSERT_EQUAL_UINT16(0, q.durationS);
+  TEST_ASSERT_EQUAL_UINT32(70, q.price[0]);
+  TEST_ASSERT_EQUAL_UINT32(70, q.total);
+  r.gun[0] = -1;  // the gun is still needed, so the history shows what was used
+  q = quote(menu(), r);
+  TEST_ASSERT_EQUAL(static_cast<int>(QuoteError::NoGun), static_cast<int>(q.error));
 }
 
 void test_rejects_unknown_time_and_missing_gun() {
@@ -127,6 +143,7 @@ int main(int, char**) {
   RUN_TEST(test_price_comes_from_the_gun_and_time_cell);
   RUN_TEST(test_duel_adds_each_players_gun);
   RUN_TEST(test_trial_is_one_price_and_its_own_time);
+  RUN_TEST(test_ipsc_is_a_fixed_price_per_player_with_no_time);
   RUN_TEST(test_rejects_unknown_time_and_missing_gun);
   RUN_TEST(test_no_guns_configured_is_free_and_needs_no_gun);
   RUN_TEST(test_validation);

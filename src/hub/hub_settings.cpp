@@ -167,6 +167,7 @@ void pricingToJson(JsonObject out, const game::PriceList& p) {
   for (uint16_t s : p.durationsS) d.add(s);
   out["trial_s"] = p.trialDurationS;
   out["trial_price"] = p.trialPrice;
+  out["ipsc_price"] = p.ipscPrice;
   out["promptpay"] = p.promptpayId.c_str();
   out["payee"] = p.payeeName.c_str();
   out["cash"] = p.acceptCash;
@@ -204,6 +205,15 @@ bool HubSettings::applyPricing(JsonObjectConst in, String& error) {
   }
   next.trialDurationS = in["trial_s"].as<uint16_t>();
   next.trialPrice = in["trial_price"].as<uint32_t>();
+  // Settings and backups from before IPSC was sold have no IPSC price: keep the current one.
+  if (in["ipsc_price"].isNull()) {
+    next.ipscPrice = pricing.ipscPrice;
+  } else if (!inRange(in["ipsc_price"], 0, game::kMaxPrice)) {
+    error = "ราคาโหมด IPSC ไม่ถูกต้อง";
+    return false;
+  } else {
+    next.ipscPrice = in["ipsc_price"].as<uint32_t>();
+  }
   next.promptpayId = String(in["promptpay"] | "").c_str();
   next.payeeName = String(in["payee"] | "").c_str();
   next.acceptCash = in["cash"] | true;
