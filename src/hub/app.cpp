@@ -429,7 +429,7 @@ void App::restoreBackup() {
     uint16_t games = 0;
     if (deserializeJson(doc, header) != DeserializationError::Ok || doc["t"] != kBackupMagic ||
         doc["v"].as<int>() != 1) {
-      error = "ไม่ใช่ไฟล์สำรองของ Target Range";
+      error = "ไม่ใช่ไฟล์สำรองของ Zombie Blaster";
     } else if (!restored.applyAll(doc["settings"].as<JsonObjectConst>(), true, error)) {
       error = "ค่าตั้งในไฟล์ไม่ถูกต้อง: " + error;
     } else if (!doc["member_store"].isNull() &&

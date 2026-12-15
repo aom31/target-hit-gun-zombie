@@ -1390,8 +1390,8 @@
             <circle cx="100" cy="100" r="92" class="r1"/><circle cx="100" cy="100" r="64" class="r2"/><circle cx="100" cy="100" r="34" class="r3"/>
             <path d="M100 0v40M100 160v40M0 100h40M160 100h40" class="r2"/><circle cx="100" cy="100" r="6" class="dot"/>
           </svg>
-          <span class="eyebrow">${icon('skull')} ZOMBIE TARGET CHALLENGE</span>
-          <h1 class="title">TARGET<br><em>RANGE</em></h1>
+          <span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span>
+          <h1 class="title">ZOMBIE<br><em>BLASTER</em></h1>
           <p class="tagline">${t('ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ')}</p>
         </section>
         ${active ? `<a class="btn primary huge block pulse" href="#play">${t('กลับไปที่เกม')}</a>` : ''}
@@ -2991,7 +2991,7 @@
         .sort((a, b) => b.score - a.score)
         .slice(0, 5);
       return `<div class="screen stack">
-        <div class="screen-head"><span class="eyebrow">${icon('skull')} ZOMBIE TARGET CHALLENGE</span><h1 class="title">TARGET <em>RANGE</em></h1></div>
+        <div class="screen-head"><span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span><h1 class="title">ZOMBIE <em>BLASTER</em></h1></div>
         <div class="screen-join">
           ${w?.password ? `<div class="screen-qr">${qrSvg(wifiQrText(w.ssid, w.password), 240)}<b>${t('① สแกนต่อ WiFi')}</b><span>${esc(w.ssid)}</span></div>` : ''}
           <div class="screen-qr">${qrSvg(join, 240)}<b>${t('② สแกนเปิดเกม')}</b><span>${esc(join)}</span></div>
@@ -3226,7 +3226,7 @@
     // Header.
     ctx.shadowColor = 'rgba(124,255,79,0.6)';
     ctx.shadowBlur = 30;
-    text('TARGET RANGE', 70, 140, 'italic 800 92px', '#7cff4f');
+    text('ZOMBIE BLASTER', 70, 140, 'italic 800 92px', '#7cff4f');
     ctx.shadowBlur = 0;
     text(`${Stats.categoryLabel(Stats.categoryOf(g))}${g.ts ? `  ·  ${fmtDate(g.ts)}` : ''}`, 72, 200, '600 34px', '#9fb3a6');
 
@@ -3340,7 +3340,7 @@
           <header class="poster-head">
             <span class="poster-mark">${icon('target')}</span>
             <div>
-              <h2>TARGET RANGE</h2>
+              <h2>ZOMBIE BLASTER</h2>
               <p>${t('สแกน 2 ขั้น แล้วยิงได้เลย')}</p>
             </div>
           </header>
@@ -3432,7 +3432,7 @@
         if (!navigator.canShare?.({ files: [shareFile] })) return;
         const btn = $('#share-btn', root);
         btn.hidden = false;
-        btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'Target Range' }).catch(() => {}));
+        btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'Zombie Blaster' }).catch(() => {}));
       });
     }
   }
@@ -3488,7 +3488,7 @@
       } catch {
         /* handled below */
       }
-      if (header?.t !== 'target-range-backup') return toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของ Target Range', 'bad');
+      if (header?.t !== 'target-range-backup') return toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของ Zombie Blaster', 'bad');
       const games = Math.max(0, (await file.text()).split('\n').filter((l) => l.trim()).length - 1);
       if (window.confirm?.(`กู้คืนประวัติ ${games} เกมและค่าตั้งทั้งหมดจากไฟล์นี้? ข้อมูลปัจจุบันในบอร์ดจะถูกเขียนทับ`) === false) return;
       if (DEMO) return toast(`(จำลอง) กู้คืน ${games} เกมแล้ว`, 'ok');
