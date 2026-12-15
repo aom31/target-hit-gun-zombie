@@ -267,7 +267,7 @@
     'ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ': 'Shoot where the light is · Faster and sharper means a higher rank',
     'กลับไปที่เกม': 'Back to the game',
     'ยิงหุ่นทั้ง 2 ตัว เป้าขึ้นพร้อมกันได้ 2 จุด': 'Shoot both targets. Up to 2 zones light at once.',
-    'คนละหุ่น เป้าลำดับเดียวกัน ใครแต้มสูงกว่าชนะ': 'One target each, same sequence. Higher score wins.',
+    'คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ': 'One mannequin each, same target at the same moment. Higher score wins.',
     'ผู้ดูแลระบบ': 'Staff',
     'ยังไม่มีสถิติ': 'No records yet',
     'เล่นเกมแรกแล้วชื่อคุณจะขึ้นเป็นอันดับ 1': 'Play the first game and your name goes straight to #1',

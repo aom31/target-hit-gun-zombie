@@ -358,14 +358,20 @@
     }
 
     function lightSlot(t) {
-      if (g.mode === 2) g.lanes.forEach((l) => enterActive(l, t));
-      else enterActive(g.lanes[rand(0, g.lanes.length - 1)], t);
+      if (g.mode === 2) {
+        // Duel (as the hub): the same zone on both mannequins, lit for the same time.
+        const zone = nextZone(g.lanes[0]);
+        g.lanes.forEach((l) => enterActive(l, t, zone));
+      } else {
+        const lane = g.lanes[rand(0, g.lanes.length - 1)];
+        enterActive(lane, t, nextZone(lane));
+      }
       g.slotsLit++;
       scheduleSlot();
     }
 
-    function enterActive(lane, t) {
-      lane.target = nextZone(lane);
+    function enterActive(lane, t, zone) {
+      lane.target = zone;
       lane.phase = 'active';
       lane.taps = 0;
       lane.litAt = t;
