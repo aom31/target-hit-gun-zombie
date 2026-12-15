@@ -38,7 +38,7 @@ class App : public game::GameListener {
   void onGameFinished(const game::GameResult& result) override;
 
  private:
-  enum class WebEventKind : uint8_t { Connect, Disconnect, Text, RestoreUploaded };
+  enum class WebEventKind : uint8_t { Connect, Disconnect, Text, RestoreUploaded, PayImageUploaded };
   struct WebEvent {
     WebEventKind kind;
     uint32_t clientId;
@@ -69,6 +69,8 @@ class App : public game::GameListener {
   Order* findOrder(uint32_t id);
   void broadcastOrders(uint32_t nowMs);
   void expireOrders(uint32_t nowMs);
+  // The payment picture changed (uploaded or deleted): tell every phone.
+  void payImageChanged(uint32_t version);
   bool laneNodesOnline() const;  // every mannequin in the current game is online
   bool isAdmin(uint32_t client) const;
   void reply(uint32_t client, const String& msg);

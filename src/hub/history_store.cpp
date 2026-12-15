@@ -210,7 +210,7 @@ bool HistoryStore::replaceFrom(fs::File& src, uint16_t& games, String& error) {
 
 const char* HistoryStore::csvHeader() {
   return "id,time_utc_ms,mode,difficulty,duration_s,ended,player,score,hits,misses,wrong,accuracy_pct,"
-         "rt_avg_ms,rt_best_ms,winner,gun,price_baht,trial,paid\r\n";
+         "rt_avg_ms,rt_best_ms,winner,gun,price_baht,trial,paid,pay_method\r\n";
 }
 
 void HistoryStore::appendCsvRows(const String& line, String& out) {
@@ -233,8 +233,10 @@ void HistoryStore::appendCsvRows(const String& line, String& out) {
     out += buf;
     // One row per player, each with what that player paid, so summing price_baht gives the takings.
     csvField(out, p["gun"] | "");
-    snprintf(buf, sizeof(buf), ",%lu,%s,%s\r\n", static_cast<unsigned long>(p["price"] | 0UL),
-             (doc["trial"] | false) ? "yes" : "", (doc["charged"] | false) ? "yes" : "");
+    // pay_method: transfer / cash, empty when unknown (older games, staff direct starts).
+    snprintf(buf, sizeof(buf), ",%lu,%s,%s,%s\r\n", static_cast<unsigned long>(p["price"] | 0UL),
+             (doc["trial"] | false) ? "yes" : "", (doc["charged"] | false) ? "yes" : "",
+             (doc["charged"] | false) ? (doc["pay"] | "") : "");
     out += buf;
   }
 }

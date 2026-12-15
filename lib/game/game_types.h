@@ -86,10 +86,15 @@ struct GameSettings {
   }
 };
 
+// How a paid game was paid. Unknown: paid before this was recorded, or a staff
+// direct start.
+enum class PayMethod : uint8_t { Unknown = 0, Transfer = 1, Cash = 2 };
+
 // What the player paid for, carried from start to the saved result. The engine
 // never reads it; the hub prices the game (see pricing.h).
 struct Sale {
   bool charged = false;  // staff confirmed payment (pricing was on)
+  PayMethod pay = PayMethod::Unknown;  // what staff confirmed: money transfer or cash
   bool trial = false;    // fixed-price trial package
   uint32_t total = 0;    // baht
   std::array<uint32_t, kMaxPlayers> price{};  // baht per player

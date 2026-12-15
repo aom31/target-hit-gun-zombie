@@ -169,6 +169,7 @@ void result(JsonObject o, const GameResult& r, uint32_t id, uint64_t epochMs) {
   }
   // What was paid: summed per day/month on the history page.
   o["charged"] = r.sale.charged;
+  if (r.sale.charged && r.sale.pay != game::PayMethod::Unknown) o["pay"] = game::toString(r.sale.pay);
   o["trial"] = r.sale.trial;
   o["price"] = r.sale.total;
   if (r.mode == GameMode::Ipsc) {
@@ -193,6 +194,9 @@ String orders(const std::vector<Order>& list, uint32_t nowMs) {
     JsonObject j = arr.add<JsonObject>();
     j["id"] = o.id;
     j["paid"] = o.paid;
+    // Customer's choice before payment; what staff took after.
+    const game::PayMethod how = o.paid ? o.req.sale.pay : o.want;
+    if (how != game::PayMethod::Unknown) j["pay"] = game::toString(how);
     j["age_s"] = (nowMs - o.createdMs) / 1000;
     j["mode"] = static_cast<uint8_t>(o.req.mode);
     j["duration_s"] = o.req.durationS;
@@ -267,6 +271,7 @@ String gamesDeleted(const std::vector<uint32_t>& ids) {
 void splitSale(JsonObject game, JsonObject sale) {
   sale["charged"] = game["charged"] | false;
   sale["price"] = game["price"] | 0UL;
+  if (!game["pay"].isNull()) sale["pay"] = game["pay"];
   JsonArray prices = sale["prices"].to<JsonArray>();
   for (JsonObject p : game["players"].as<JsonArray>()) {
     prices.add(p["price"] | 0UL);
@@ -274,6 +279,7 @@ void splitSale(JsonObject game, JsonObject sale) {
   }
   game.remove("charged");
   game.remove("price");
+  game.remove("pay");
 }
 
 String resultMessage(const GameResult& r, uint32_t id, uint64_t epochMs) {

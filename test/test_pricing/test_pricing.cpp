@@ -109,6 +109,19 @@ void test_validation() {
   TEST_ASSERT_NOT_NULL(p.validate());
 }
 
+void test_pay_method_round_trips() {
+  PayMethod m = PayMethod::Unknown;
+  TEST_ASSERT_TRUE(parsePayMethod("cash", m));
+  TEST_ASSERT_EQUAL(static_cast<int>(PayMethod::Cash), static_cast<int>(m));
+  TEST_ASSERT_EQUAL_STRING("cash", toString(m));
+  TEST_ASSERT_TRUE(parsePayMethod("transfer", m));
+  TEST_ASSERT_EQUAL_STRING("transfer", toString(m));
+  TEST_ASSERT_FALSE(parsePayMethod("card", m));
+  TEST_ASSERT_FALSE(parsePayMethod(nullptr, m));
+  TEST_ASSERT_EQUAL(static_cast<int>(PayMethod::Transfer), static_cast<int>(m));  // unchanged on failure
+  TEST_ASSERT_EQUAL_STRING("", toString(PayMethod::Unknown));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_price_comes_from_the_gun_and_time_cell);
@@ -117,5 +130,6 @@ int main(int, char**) {
   RUN_TEST(test_rejects_unknown_time_and_missing_gun);
   RUN_TEST(test_no_guns_configured_is_free_and_needs_no_gun);
   RUN_TEST(test_validation);
+  RUN_TEST(test_pay_method_round_trips);
   return UNITY_END();
 }

@@ -38,6 +38,8 @@
         trial_price: 50,
         promptpay: '0812345678', // sample number for the demo QR
         payee: 'สนามยิงเป้า (ตัวอย่าง)',
+        cash: true,
+        pay_image: 0, // upload one on the admin page; the demo keeps it as pay_image_url
         guns: [
           { name: 'AR GBB', kind: 'long', note: 'ต้องเปลี่ยนแม็ก', prices: [100, 150, 200, 250] },
           { name: 'AR AEG', kind: 'electric', note: 'ปืนไฟฟ้า ไม่ต้องเปลี่ยนแม็ก', prices: [80, 120, 160, 200] },
@@ -267,7 +269,7 @@
       emit({
         t: 'orders',
         orders: orders.map((o) => ({
-          id: o.id, paid: o.paid, age_s: Math.round((Date.now() - o.created) / 1000), mode: o.req.mode,
+          id: o.id, paid: o.paid, ...((o.paid ? o.req.sale.pay : o.want) ? { pay: o.paid ? o.req.sale.pay : o.want } : {}), age_s: Math.round((Date.now() - o.created) / 1000), mode: o.req.mode,
           duration_s: o.req.duration, difficulty: o.req.difficulty, targets: targetCount(o.req.duration, o.req.pace),
           trial: o.req.sale.trial, total: o.req.sale.price,
           players: o.req.names.map((name, i) => ({ name, gun: o.req.sale.guns[i], price: o.req.sale.each[i] })),
@@ -288,9 +290,15 @@
       }
       if (!o) return error('order_gone', 'ไม่พบรายการนี้ (ถูกยกเลิกหรือหมดเวลา)');
       const staff = admin || (cmd.pin != null && cmd.pin === pin);
+      if (cmd.t === 'order_want') {
+        if (o.paid || !(staff || cmd.token === o.token) || !['cash', 'transfer'].includes(cmd.method)) return;
+        o.want = cmd.method;
+        return emitOrders();
+      }
       if (cmd.t === 'order_paid') {
         if (!staff) return error('payment_pin', 'PIN พนักงานไม่ถูกต้อง');
         o.paid = true;
+        o.req.sale.pay = ['cash', 'transfer'].includes(cmd.method) ? cmd.method : '';
         ok('order_paid', 'ยืนยันรับเงินแล้ว ผู้เล่นกด START ได้เลย');
         return emitOrders();
       }
@@ -466,7 +474,8 @@
           ...(g.memberIds?.[i] ? { member: g.memberIds[i] } : {}),
           price: g.sale?.each[i] ?? 0,
         })),
-        charged: !!g.sale?.charged, trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
+        charged: !!g.sale?.charged, ...(g.sale?.charged && g.sale?.pay ? { pay: g.sale.pay } : {}),
+        trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
       };
       history.push(g.last);
       rev++;
@@ -683,6 +692,7 @@
         case 'order':
         case 'order_paid':
         case 'order_cancel':
+        case 'order_want':
           return orderCommand(cmd);
         case 'member_register':
         case 'member_login':
@@ -764,10 +774,19 @@
           const np = cmd.pricing;
           if (!np.durations_s.length || np.guns.some((x) => !x.name)) return error('invalid', 'ชื่อปืนต้องไม่ว่าง และต้องมีเวลาเล่นอย่างน้อย 1 แบบ');
           if (np.enabled && !np.guns.length) return error('invalid', 'เปิดระบบรับเงินต้องมีปืนอย่างน้อย 1 รายการ');
-          settings.pricing = np;
+          // The picture is not part of the form (as on the hub).
+          settings.pricing = { ...np, pay_image: settings.pricing.pay_image, pay_image_url: settings.pricing.pay_image_url };
           emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
           emit({ t: 'settings', settings });
           return ok('save_pricing', 'บันทึกราคาและรายการปืนแล้ว');
+        }
+        case 'pay_image_demo': // the demo's stand-in for POST /api/pay-image
+        case 'pay_image_delete': {
+          const url = cmd.t === 'pay_image_demo' ? String(cmd.url ?? '') : '';
+          settings.pricing = { ...settings.pricing, pay_image: url ? Date.now() : 0, pay_image_url: url };
+          emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
+          emit({ t: 'settings', settings });
+          return url ? ok('pay_image', 'บันทึกรูปรับเงินแล้ว') : ok('pay_image_delete', 'ลบรูปรับเงินแล้ว');
         }
         case 'save_hardware':
           settings.hardware = { ...settings.hardware, ...cmd.hardware };
@@ -909,7 +928,7 @@
       games.push({
         id, ts: Date.now() - (19 - id) * 0.4 * day, mode: duel ? 'duel' : 'solo', difficulty: ['easy', 'normal', 'hard'][difficulty],
         duration_s: duration, ended: id === 7 ? 'stopped' : 'finished', winner, players,
-        charged: true, trial: false, price: price * players.length,
+        charged: true, pay: id % 3 === 0 ? 'cash' : 'transfer', trial: false, price: price * players.length,
       });
     }
     return games;

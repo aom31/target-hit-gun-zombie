@@ -90,6 +90,12 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   archive_.begin(pins::kSdSck, pins::kSdMiso, pins::kSdMosi, pins::kSdCs);
   history_.reserveIdsThrough(archive_.lastId());
   storage::data().remove(WebServer::kRestorePath);  // leftover from an interrupted restore
+  storage::data().remove(WebServer::kPayImageTemp);
+  // The payment picture is a file, not a setting: its size stands in for a version at boot.
+  if (File f = storage::data().open(WebServer::kPayImagePath, "r")) {
+    settings_.pricing.payImageVer = static_cast<uint32_t>(f.size()) | 1u;
+    f.close();
+  }
 
   // Members: the token secret is made once and kept in settings (and backups).
   if (settings_.memberSecret.length() < 32) {
@@ -118,6 +124,7 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   cb.onDisconnect = [this](uint32_t id) { postWeb(WebEventKind::Disconnect, id, nullptr, 0); };
   cb.onText = [this](uint32_t id, const char* text, size_t len) { postWeb(WebEventKind::Text, id, text, len); };
   cb.onRestoreUploaded = [this]() { postWeb(WebEventKind::RestoreUploaded, 0, nullptr, 0); };
+  cb.onPayImageUploaded = [this]() { postWeb(WebEventKind::PayImageUploaded, 0, nullptr, 0); };
   web_.begin(archive_, std::move(cb));
   publishAdminData();
   cloud_.begin(settings_.cloud);
@@ -169,6 +176,9 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
       break;
     case WebEventKind::RestoreUploaded:
       restoreBackup();
+      break;
+    case WebEventKind::PayImageUploaded:
+      payImageChanged(esp_random() | 1u);
       break;
     case WebEventKind::Text: {
       JsonDocument doc;
@@ -478,7 +488,8 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
   } else if (strncmp(type, "member_", 7) == 0 && strcmp(type, "member_search") != 0 &&
              strcmp(type, "member_reset_pin") != 0 && strcmp(type, "member_delete_admin") != 0) {
     onMemberCommand(client, type, cmd, nowMs);
-  } else if (strcmp(type, "order") == 0 || strcmp(type, "order_paid") == 0 || strcmp(type, "order_cancel") == 0) {
+  } else if (strcmp(type, "order") == 0 || strcmp(type, "order_paid") == 0 || strcmp(type, "order_cancel") == 0 ||
+             strcmp(type, "order_want") == 0) {
     onOrderCommand(client, type, cmd, nowMs);
   } else if (strcmp(type, "start") == 0) {
     startGame(client, cmd, nowMs);
@@ -707,8 +718,21 @@ void App::onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     Order* o = findOrder(cmd["id"] | 0UL);
     if (o == nullptr) return reply(client, msg::error("order_gone", "ไม่พบรายการนี้ (ถูกยกเลิกหรือหมดเวลา)"));
     if (!isStaff(client, cmd)) return reply(client, msg::error("payment_pin", "PIN พนักงานไม่ถูกต้อง"));
+    // How the money came in, for the takings by cash / transfer. Older pages send none.
+    game::PayMethod how = game::PayMethod::Unknown;
+    game::parsePayMethod(cmd["method"] | "", how);
     o->paid = true;
+    o->req.sale.pay = how;
     reply(client, msg::ok(type, "ยืนยันรับเงินแล้ว ผู้เล่นกด START ได้เลย"));
+    broadcastOrders(nowMs);
+  } else if (strcmp(type, "order_want") == 0) {
+    // The customer picked how they will pay (so staff know to expect cash).
+    Order* o = findOrder(cmd["id"] | 0UL);
+    if (o == nullptr || o->paid) return;
+    if ((cmd["token"] | 0UL) != o->token && !isStaff(client, cmd)) return;
+    game::PayMethod how = game::PayMethod::Unknown;
+    if (!game::parsePayMethod(cmd["method"] | "", how) || how == o->want) return;
+    o->want = how;
     broadcastOrders(nowMs);
   } else if (strcmp(type, "order_cancel") == 0) {
     Order* o = findOrder(cmd["id"] | 0UL);
@@ -724,6 +748,13 @@ void App::onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     reply(client, msg::ok(type, "ยกเลิกรายการแล้ว"));
     broadcastOrders(nowMs);
   }
+}
+
+void App::payImageChanged(uint32_t version) {
+  settings_.pricing.payImageVer = version;
+  toAdmins(msg::settings(settings_));
+  web_.broadcast(msg::publicConfig(settings_));
+  cloud_.publishHello(msg::hello(settings_, false));
 }
 
 // ---------------------------------------------------------------- members
@@ -890,6 +921,10 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       web_.broadcast(msg::publicConfig(settings_));
       cloud_.publishHello(msg::hello(settings_, false));
     }
+  } else if (strcmp(type, "pay_image_delete") == 0) {
+    storage::data().remove(WebServer::kPayImagePath);
+    payImageChanged(0);
+    reply(client, msg::ok(type, "ลบรูปรับเงินแล้ว"));
   } else if (strcmp(type, "save_pricing") == 0) {
     if (!idle) return reply(client, msg::error("busy", "แก้ราคาได้เฉพาะตอนไม่มีเกม"));
     if (!settings_.applyPricing(cmd["pricing"], error)) return reply(client, msg::error("invalid", error));
@@ -977,7 +1012,7 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     web_.broadcast(msg::gamesDeleted(ids));
     sendStorageStatus();
   } else if (strcmp(type, "factory_reset") == 0) {
-    // Settings (Wi-Fi, PIN, prices, tuning, cloud login), members and the board's games.
+    // Settings (Wi-Fi, PIN, prices, payment picture, tuning, cloud login), members and the board's games.
     // The SD archive and the id floor stay, so game ids never repeat.
     // From the public site nobody may be at the range: keep the hub's Wi-Fi and its
     // internet login so it comes back online (and reachable) after the restart.
@@ -985,6 +1020,7 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     fs::FS& fs = storage::data();
     history_.clear();
     fs.remove(MemberStore::kPath);
+    fs.remove(WebServer::kPayImagePath);
     const bool remote = client == kCloudClient;
     if (remote) {
       HubSettings fresh;

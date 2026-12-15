@@ -628,6 +628,10 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .pay-card.paid .pay-amount { color: var(--toxic); }
 .pay-qr { display: flex; justify-content: center; }
 .pay-qr .qr { background: #fff; padding: 10px; border-radius: 12px; width: min(260px, 70vw); height: auto; }
+.pay-img { display: block; background: #fff; padding: 8px; border-radius: 12px; width: min(300px, 78vw); height: auto; max-height: 60vh; object-fit: contain; }
+.pay-img.admin { width: min(200px, 60vw); }
+.pay-tabs { justify-content: center; }
+.pay-cash { font-size: 72px; text-align: center; line-height: 1; }
 .order-row { border-bottom: 1px solid var(--line); padding-bottom: 10px; }
 .order-row:last-child { border-bottom: 0; }
 

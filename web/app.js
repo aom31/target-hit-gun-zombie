@@ -599,6 +599,7 @@
           if (!sale) continue;
           g.charged = !!sale.charged;
           g.price = sale.price ?? 0;
+          if (sale.pay) g.pay = sale.pay;
           g.players.forEach((p, i) => (p.price = sale.prices?.[i] ?? 0));
         }
       } catch (err) {
@@ -934,6 +935,7 @@
           if (m.lane_zones) S.hello.lane_zones = m.lane_zones;
         }
         if (route() === 'setup') render();
+        if (route() === 'pay') Views.pay.update(); // payment options or picture changed
         break;
       case 'state':
         onState(m);
@@ -1293,6 +1295,35 @@
       ${zones}
       <g class="reticle" id="ret-${lane}"><circle r="19"/><circle r="3" class="dot"/><path d="M0-27v10M0 17v10M-27 0h10M17 0h10"/></g>
     </svg>`;
+  }
+
+  // A photo from the phone as a JPEG small enough for the hub (payment picture):
+  // longest side at most maxSide, lowering the quality until it fits maxBytes.
+  async function shrinkToJpeg(file, maxSide, maxBytes) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((ok, bad) => {
+        const i = new Image();
+        i.onload = () => ok(i);
+        i.onerror = bad;
+        i.src = url;
+      });
+      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; // transparent PNGs: QR codes need a light background
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      for (const q of [0.92, 0.85, 0.75, 0.65, 0.5]) {
+        const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
+        if (blob && blob.size <= maxBytes) return blob;
+      }
+      throw new Error('too big');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
   // Plain SVG QR code, generated offline by vendor/qrcode.js.
@@ -1860,9 +1891,24 @@
 
   // ------------------------------------------------------------------ views: pay
 
-  // Customer side of a paid game: amount + PromptPay QR, wait for staff to confirm
-  // the money, then START. The hub keeps the order, so a reload comes back here.
+  // How customers can pay, from the price settings: PromptPay QR for the exact amount,
+  // the shop's own payment picture (uploaded by the admin), cash to staff.
+  const payImageUrl = (p) => (DEMO ? p.pay_image_url ?? '' : `/pay-image?v=${p.pay_image}`);
+  function payOptions(p) {
+    return [
+      p.promptpay ? ['promptpay', t('พร้อมเพย์')] : null,
+      p.pay_image ? ['image', p.promptpay ? t('QR ของร้าน') : t('โอน / สแกน QR')] : null,
+      p.cash !== false ? ['cash', t('เงินสด')] : null,
+    ].filter(Boolean);
+  }
+  // What staff saw the money come in as: everything but cash is a transfer.
+  const payMethodOf = (option) => (option === 'cash' ? 'cash' : 'transfer');
+  const payName = (m) => (m === 'cash' ? 'เงินสด' : m === 'transfer' ? 'โอน' : 'ไม่ระบุ');
+
+  // Customer side of a paid game: amount + how to pay (QR / picture / cash), wait for
+  // staff to confirm the money, then START. The hub keeps the order, so a reload comes back here.
   Views.pay = {
+    choice: null, // { id, option } the customer's pick for their current order
     html() {
       return `<h1 class="page-title">${t('ชำระเงิน')}</h1><div id="pay-steps">${steps(2)}</div><div id="pay-body" class="stack">${loading()}</div>
         <a class="btn ghost block" href="#home">${t('กลับหน้าแรก')}</a>`;
@@ -1870,6 +1916,29 @@
     mount(root) {
       $('#pay-body', root).addEventListener('click', (ev) => this.onClick(ev));
       this.update();
+    },
+    option(o, options) {
+      const keys = options.map(([k]) => k);
+      if (this.choice?.id === o.id && keys.includes(this.choice.option)) return this.choice.option;
+      // After a reload: what this customer already told staff, else the first way on offer.
+      if (o.pay === 'cash' && keys.includes('cash')) return 'cash';
+      return keys[0] ?? null;
+    },
+    howToPay(o, p, option) {
+      const payee = p.payee ? `<br><b>${esc(p.payee)}</b>` : '';
+      switch (option) {
+        case 'promptpay':
+          return `<div class="pay-qr">${qrSvg(PromptPay.payload(p.promptpay, o.total), 240)}</div>
+             <p class="muted small center">${t('สแกนจ่ายด้วยแอปธนาคาร (พร้อมเพย์)')}${payee}</p>`;
+        case 'image':
+          return `<div class="pay-qr"><img class="pay-img" src="${esc(payImageUrl(p))}" alt="${t('รูปสำหรับชำระเงิน')}"></div>
+             <p class="muted small center">${t('สแกนหรือโอนตามรูป ยอด {amount}', { amount: baht(o.total) })}${payee}</p>`;
+        case 'cash':
+          return `<div class="pay-cash" aria-hidden="true">💵</div>
+             <p class="center"><b>${t('จ่ายเงินสด {amount} ที่พนักงาน', { amount: baht(o.total) })}</b></p>`;
+        default:
+          return `<p class="muted center">${t('ชำระเงินที่พนักงาน')}</p>`;
+      }
     },
     update() {
       const box = $('#pay-body');
@@ -1896,26 +1965,42 @@
       const head = `<div class="row"><span class="eyebrow">${modeName(o.mode)}</span><span class="spacer"></span>
         <span class="tag ${o.paid ? 'ok' : 'warn'}">${o.paid ? t('ได้รับเงินแล้ว') : t('รอชำระเงิน')} · #${o.id}</span></div>`;
       if (!o.paid) {
-        const qr = p.promptpay
-          ? `<div class="pay-qr">${qrSvg(PromptPay.payload(p.promptpay, o.total), 240)}</div>
-             <p class="muted small center">${t('สแกนจ่ายด้วยแอปธนาคาร (พร้อมเพย์)')}${p.payee ? `<br><b>${esc(p.payee)}</b>` : ''}</p>`
-          : `<p class="muted center">${t('ชำระเงินที่พนักงาน')}</p>`;
+        const options = payOptions(p);
+        const option = this.option(o, options);
+        const tabs =
+          options.length > 1
+            ? `<div class="chips pay-tabs" role="group" aria-label="${t('วิธีชำระเงิน')}">${options
+                .map(([k, label]) => `<button class="chip" type="button" data-pay-option="${k}" aria-pressed="${k === option}">${label}</button>`)
+                .join('')}</div>`
+            : '';
+        // Staff confirm with how the money came in; the customer's pick goes first.
+        const cashFirst = option === 'cash';
+        const confirm = (cls) =>
+          [
+            `<button class="btn ${cashFirst ? '' : cls} block" type="button" data-act="paid" data-method="transfer">${t('ได้รับเงินโอนแล้ว')}</button>`,
+            `<button class="btn ${cashFirst ? cls : ''} block" type="button" data-act="paid" data-method="cash">${t('ได้รับเงินสดแล้ว')}</button>`,
+          ][cashFirst ? 'reverse' : 'slice']().join('');
         box.innerHTML = `
           <div class="panel stack pay-card">
             ${head}
             <div class="pay-amount num">${baht(o.total)}</div>
-            ${qr}
+            ${tabs}
+            ${this.howToPay(o, p, option)}
             ${lines}
-            <p class="hint center">${t('จ่ายแล้วแจ้งพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')}</p>
+            <p class="hint center">${
+              option === 'cash'
+                ? t('จ่ายเงินสดกับพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')
+                : t('จ่ายแล้วแจ้งพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')
+            }</p>
           </div>
           <div class="panel stack">
             ${
               S.admin
-                ? `<button class="btn primary block" type="button" data-act="paid">ยืนยันได้รับเงิน</button>`
+                ? confirm('primary')
                 : `<details><summary class="muted small">${t('สำหรับพนักงาน: ยืนยันรับเงินที่เครื่องนี้')}</summary>
                     <div class="stack" style="margin-top:8px">
                       <input type="password" id="pay-pin" inputmode="numeric" maxlength="8" placeholder="PIN" autocomplete="off">
-                      <button class="btn block" type="button" data-act="paid">${t('ยืนยันได้รับเงิน')}</button>
+                      ${confirm('primary')}
                     </div></details>`
             }
             <button class="btn ghost block" type="button" data-act="cancel">${t('ยกเลิกรายการ')}</button>
@@ -1954,8 +2039,19 @@
       $('#pay-why').textContent = reason;
     },
     onClick(ev) {
-      const act = ev.target.closest('[data-act]')?.dataset.act;
       const o = myOrder();
+      const tab = ev.target.closest('[data-pay-option]');
+      if (tab && o && !o.paid) {
+        const option = tab.dataset.payOption;
+        this.choice = { id: o.id, option };
+        // Tell staff what to expect (cash or a transfer) on their order list.
+        const method = payMethodOf(option);
+        if (method !== o.pay) send({ t: 'order_want', id: o.id, token: S.myOrder.token, method });
+        this.update();
+        return;
+      }
+      const btn = ev.target.closest('[data-act]');
+      const act = btn?.dataset.act;
       if (!act || !o) return;
       if (act === 'paid') {
         const pin = $('#pay-pin')?.value.trim() ?? '';
@@ -1963,7 +2059,7 @@
           toast(t('ใส่ PIN พนักงานเพื่อยืนยันว่ารับเงินแล้ว'), 'bad');
           return;
         }
-        send({ t: 'order_paid', id: o.id, ...(pin ? { pin } : {}) });
+        send({ t: 'order_paid', id: o.id, method: btn.dataset.method, ...(pin ? { pin } : {}) });
         if ($('#pay-pin')) $('#pay-pin').value = '';
       } else if (act === 'cancel') {
         if (window.confirm?.(t('ยกเลิกรายการนี้?')) === false) return;
@@ -2661,7 +2757,7 @@
     const tags = [
       g.trial ? `<span class="tag">${t('ทดลองเล่น')}</span>` : '',
       g.ended === 'stopped' ? `<span class="tag">${t('หยุดก่อนหมดเวลา')}</span>` : '',
-      opts.money && g.charged ? `<span class="tag good">${baht(g.price)}</span>` : '',
+      opts.money && g.charged ? `<span class="tag good">${baht(g.price)}${g.pay ? ` · ${payName(g.pay)}` : ''}</span>` : '',
     ].join('');
     const picked = opts.pick?.has(g.id);
     const open = opts.pick
@@ -2954,11 +3050,12 @@
       }
     },
     summarize(games) {
-      const sum = { revenue: 0, games: games.length, paid: 0, trials: 0, players: 0, stopped: 0, members: new Set() };
+      const sum = { revenue: 0, games: games.length, paid: 0, trials: 0, players: 0, stopped: 0, members: new Set(), cash: 0, transfer: 0 };
       const byDay = new Map();
       const byMode = new Map();
       const byGun = new Map();
       const byTime = new Map();
+      const byPay = new Map();
       const add = (map, key, f) => {
         const v = map.get(key) ?? { games: 0, plays: 0, revenue: 0 };
         f(v);
@@ -2968,6 +3065,8 @@
         const money = g.charged ? g.price ?? 0 : 0;
         sum.revenue += money;
         if (g.charged) sum.paid += 1;
+        if (g.charged && (g.pay === 'cash' || g.pay === 'transfer')) sum[g.pay] += money;
+        if (g.charged) add(byPay, g.pay || '', (v) => ((v.games += 1), (v.revenue += money)));
         if (g.trial) sum.trials += 1;
         if (g.ended === 'stopped') sum.stopped += 1;
         sum.players += g.players.length;
@@ -2979,18 +3078,18 @@
           add(byGun, p.gun || '', (v) => ((v.plays += 1), (v.revenue += g.charged ? p.price ?? 0 : 0)));
         }
       }
-      return { sum, byDay, byMode, byGun, byTime };
+      return { sum, byDay, byMode, byGun, byTime, byPay };
     },
     csv(games) {
       const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const rows = [['game', 'date', 'time', 'mode', 'difficulty', 'duration_s', 'trial', 'ended', 'player', 'member', 'gun', 'score', 'hits', 'misses', 'wrong', 'accuracy_pct', 'paid_baht']];
+      const rows = [['game', 'date', 'time', 'mode', 'difficulty', 'duration_s', 'trial', 'ended', 'player', 'member', 'gun', 'score', 'hits', 'misses', 'wrong', 'accuracy_pct', 'paid_baht', 'pay_method']];
       for (const g of games) {
         const d = g.ts ? new Date(g.ts) : null;
         g.players.forEach((p) =>
           rows.push([
             g.id, d ? dayInput(g.ts) : '', d ? d.toTimeString().slice(0, 5) : '', g.mode, g.difficulty, g.duration_s,
             g.trial ? 'yes' : '', g.ended, p.name, p.member ? 'yes' : '', p.gun ?? '', p.score, p.hits, p.misses, p.wrong,
-            p.accuracy_pct, g.charged ? p.price ?? 0 : 0,
+            p.accuracy_pct, g.charged ? p.price ?? 0 : 0, g.charged ? g.pay ?? '' : '',
           ]),
         );
       }
@@ -3068,7 +3167,7 @@
       const box = $('#rp-body', root);
       if (!box || !this.data) return;
       const games = this.inRange().sort((a, b) => b.id - a.id);
-      const { sum, byDay, byMode, byGun, byTime } = Report.summarize(games);
+      const { sum, byDay, byMode, byGun, byTime, byPay } = Report.summarize(games);
       const table = (title, head, rows) =>
         rows.length
           ? `<div class="panel stack"><h2>${title}</h2><div class="table-wrap"><table class="sales-table">
@@ -3081,6 +3180,8 @@
       box.innerHTML = `
         <div class="kpis">
           <div class="kpi money"><span>ยอดเงินรวม</span><b class="num">${baht(sum.revenue)}</b></div>
+          <div class="kpi"><span>💵 เงินสด</span><b class="num">${baht(sum.cash)}</b></div>
+          <div class="kpi"><span>โอน / QR</span><b class="num">${baht(sum.transfer)}</b></div>
           <div class="kpi"><span>จำนวนเกม</span><b class="num">${sum.games}</b></div>
           <div class="kpi"><span>ผู้เล่น (คน-ครั้ง)</span><b class="num">${sum.players}</b></div>
           <div class="kpi"><span>เฉลี่ยต่อเกมที่จ่ายเงิน</span><b class="num">${baht(avg)}</b></div>
@@ -3094,6 +3195,7 @@
         }
         ${table('รายวัน', ['วัน', 'เกม', 'ทดลอง', 'ยอดเงิน'],
           sorted(byDay, (a, b) => b[0].localeCompare(a[0])).map(([k, v]) => [k ? fmtDay(k) : 'ไม่ทราบวันที่', v.games, v.trials ?? 0, baht(v.revenue)]))}
+        ${table('ตามวิธีชำระเงิน', ['วิธีชำระ', 'เกม', 'ยอดเงิน'], sorted(byPay).map(([k, v]) => [payName(k), v.games, baht(v.revenue)]))}
         ${table('ตามโหมด', ['โหมด', 'เกม', 'ยอดเงิน'], sorted(byMode).map(([k, v]) => [modeName(k), v.games, baht(v.revenue)]))}
         ${table('ตามปืน', ['ปืน', 'ผู้เล่นใช้', 'ยอดเงิน'], sorted(byGun).map(([k, v]) => [k ? esc(k) : 'ไม่ได้เลือกปืน', v.plays, baht(v.revenue)]))}
         ${table('ตามเวลาเล่น', ['เวลาเล่น', 'เกม', 'ยอดเงิน'],
@@ -3791,6 +3893,12 @@
               </div>
               <label class="field">พร้อมเพย์รับเงิน (เบอร์มือถือ 10 หลัก, เลขบัตร/ภาษี 13 หลัก หรือ e-wallet 15 หลัก)<input type="text" id="pp-id" inputmode="numeric" maxlength="20" placeholder="เว้นว่าง = ไม่แสดง QR"></label>
               <label class="field">ชื่อผู้รับเงิน (แสดงใต้ QR ให้ลูกค้าตรวจ)<input type="text" id="pp-name" maxlength="30"></label>
+              <div class="field">รูปรับเงิน (QR ของร้าน, เลขบัญชี): ลูกค้าเห็นรูปนี้ที่หน้าชำระเงิน
+                <div id="pay-image-box" class="stack" style="margin-top:6px"></div>
+                <input type="file" id="pay-image-file" accept="image/*" hidden>
+              </div>
+              <label class="toggle"><input type="checkbox" id="price-cash"> รับเงินสด: ลูกค้าเลือก "เงินสด" ที่หน้าชำระเงินได้ (พนักงานกด "ได้รับเงินสดแล้ว")</label>
+              <p class="muted small">ลูกค้าเลือกจ่ายได้ทุกแบบที่ตั้งไว้ · พนักงานยืนยันว่ารับเป็นเงินโอนหรือเงินสด แล้วรายงานยอดขายจะแยกให้</p>
               <div id="gun-table" class="stack"></div>
               <button class="btn small" type="button" id="gun-add">+ เพิ่มปืน</button>
               <p class="muted small">ราคาเป็นบาทต่อผู้เล่น 1 คน · ดวล 2 คนคิดราคาปืนของแต่ละคนรวมกัน · ปืนไม่มีผลกับเวลาและคะแนน ใช้คิดราคาและบันทึกในประวัติ</p>
@@ -4037,6 +4145,18 @@
         this.priceDirty = true;
         this.renderGuns();
       });
+      $('#pay-image-box', root).addEventListener('click', (ev) => {
+        const act = ev.target.closest('[data-pay-image]')?.dataset.payImage;
+        if (act === 'pick') $('#pay-image-file', root).click();
+        if (act === 'delete' && window.confirm?.('ลบรูปรับเงิน? ลูกค้าจะไม่เห็นรูปนี้ที่หน้าชำระเงิน') !== false) {
+          send({ t: 'pay_image_delete' });
+        }
+      });
+      $('#pay-image-file', root).addEventListener('change', (ev) => {
+        const file = ev.target.files?.[0];
+        ev.target.value = '';
+        if (file) this.uploadPayImage(file);
+      });
       priceForm.addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({ t: 'save_pricing', pricing: this.readPriceForm() });
@@ -4118,7 +4238,7 @@
       $('#orders-admin', root).addEventListener('click', (ev) => {
         const paid = ev.target.closest('[data-order-paid]');
         const cancel = ev.target.closest('[data-order-cancel]');
-        if (paid) send({ t: 'order_paid', id: Number(paid.dataset.orderPaid) });
+        if (paid) send({ t: 'order_paid', id: Number(paid.dataset.orderPaid), method: paid.dataset.method });
         if (cancel) {
           const o = S.orders.find((x) => x.id === Number(cancel.dataset.orderCancel));
           const ask = o?.paid ? `ยกเลิกรายการ #${o.id} ที่จ่ายเงินแล้ว? (ต้องคืนเงินลูกค้าเอง)` : `ยกเลิกรายการ #${o?.id}?`;
@@ -4506,17 +4626,62 @@
             .map(
               (o) => `<div class="order-row stack">
           <div class="row"><b>#${o.id} · ${baht(o.total)}</b><span class="spacer"></span>
-            <span class="tag ${o.paid ? 'ok' : 'warn'}">${o.paid ? 'จ่ายแล้ว รอเล่น' : 'รอชำระเงิน'}</span></div>
+            <span class="tag ${o.paid ? 'ok' : 'warn'}">${
+              o.paid ? `จ่ายแล้ว${o.pay ? ` (${payName(o.pay)})` : ''} รอเล่น` : o.pay === 'cash' ? '💵 ลูกค้าจะจ่ายเงินสด' : 'รอชำระเงิน'
+            }</span></div>
           <span class="muted small">${modeName(o.mode)} · ${o.trial ? 'ทดลองเล่น ' : ''}${o.duration_s} วิ${o.targets ? ` · ${o.targets} เป้า` : ''} · ${o.players
             .map((p) => `${esc(p.name)}${p.gun ? ` (${esc(p.gun)})` : ''}`)
             .join(', ')} · ${o.age_s < 60 ? 'เมื่อสักครู่' : `${Math.floor(o.age_s / 60)} นาทีที่แล้ว`}</span>
           <div class="row">
-            ${o.paid ? '' : `<button class="btn primary small" type="button" data-order-paid="${o.id}">ยืนยันได้รับเงิน</button>`}
+            ${
+              o.paid
+                ? ''
+                : `<button class="btn ${o.pay === 'cash' ? '' : 'primary'} small" type="button" data-order-paid="${o.id}" data-method="transfer">ได้รับเงินโอนแล้ว</button>
+                   <button class="btn ${o.pay === 'cash' ? 'primary' : ''} small" type="button" data-order-paid="${o.id}" data-method="cash">ได้รับเงินสดแล้ว</button>`
+            }
             <button class="btn ghost small" type="button" data-order-cancel="${o.id}">${o.paid ? 'ยกเลิก (คืนเงิน)' : 'ยกเลิก'}</button>
           </div></div>`,
             )
             .join('')
         : '<p class="muted small">ไม่มีรายการรอชำระหรือรอเล่น</p>';
+    },
+    renderPayImage() {
+      const box = $('#pay-image-box');
+      const p = S.settings?.pricing;
+      if (!box || !p) return;
+      box.innerHTML = p.pay_image
+        ? `<img class="pay-img admin" src="${esc(payImageUrl(p))}" alt="รูปรับเงิน">
+           <div class="row"><button class="btn small" type="button" data-pay-image="pick">เปลี่ยนรูป</button>
+             <button class="btn ghost small" type="button" data-pay-image="delete">ลบรูป</button></div>`
+        : `<div class="row"><button class="btn small" type="button" data-pay-image="pick">อัปโหลดรูป</button>
+             <span class="muted small">ยังไม่มีรูป</span></div>`;
+    },
+    async uploadPayImage(file) {
+      let blob;
+      try {
+        blob = await shrinkToJpeg(file, 1000, 290 * 1024);
+      } catch {
+        return toast('อ่านรูปนี้ไม่ได้ ลองใช้รูป JPG หรือ PNG', 'bad');
+      }
+      if (DEMO) {
+        const url = await new Promise((ok) => {
+          const r = new FileReader();
+          r.onload = () => ok(r.result);
+          r.readAsDataURL(blob);
+        });
+        return send({ t: 'pay_image_demo', url });
+      }
+      try {
+        const res = await fetch(`/api/pay-image?pin=${encodeURIComponent(S.pin ?? '')}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/jpeg' },
+          body: blob,
+        });
+        // The hub then sends everyone the new settings (with the picture's new version).
+        toast(res.ok ? 'บันทึกรูปรับเงินแล้ว' : await DataIO.errorText(res), res.ok ? 'ok' : 'bad');
+      } catch {
+        toast('อัปโหลดไม่สำเร็จ ตรวจว่ายังต่อ WiFi ของ hub อยู่', 'bad');
+      }
     },
     parseDurations(text) {
       return [...new Set(String(text).split(/[^0-9]+/).map(Number).filter((n) => n > 0))].sort((a, b) => a - b);
@@ -4531,6 +4696,7 @@
         trial_price: Number($('#trial-price').value),
         promptpay: $('#pp-id').value.replace(/\D/g, ''),
         payee: $('#pp-name').value.trim(),
+        cash: $('#price-cash').checked,
         guns: $$('#gun-table .gun-row').map((row) => ({
           name: $('.g-name', row).value.trim(),
           kind: $('.g-kind', row).value,
@@ -4567,6 +4733,7 @@
         : '<p class="muted small">ยังไม่มีปืน กด "+ เพิ่มปืน"</p>';
     },
     fillPrice(p) {
+      this.renderPayImage(); // not part of the form: changes the moment it is uploaded
       if (!p || this.priceDirty || !$('#price-form')) return;
       this.priceDraft = JSON.parse(JSON.stringify(p));
       $('#price-on').checked = !!p.enabled;
@@ -4575,6 +4742,7 @@
       $('#trial-price').value = p.trial_price;
       $('#pp-id').value = p.promptpay ?? '';
       $('#pp-name').value = p.payee ?? '';
+      $('#price-cash').checked = p.cash !== false;
       this.renderGuns();
     },
     zonesEditing: new Set(),  // mannequins whose zone chips have unsaved changes
@@ -4844,7 +5012,8 @@
 
   if (DEMO) {
     const script = document.createElement('script');
-    script.src = 'demo.js';
+    // Always fresh: a cached older demo.js against a newer app.js rejects new commands.
+    script.src = `demo.js?v=${Date.now()}`;
     script.onload = () => {
       hub = window.TargetRangeDemo.create({ toast });
       boot();

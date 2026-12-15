@@ -76,11 +76,11 @@ legacy/              โค้ดรุ่นแรก
 | [lib/game/game_engine.cpp](lib/game/game_engine.cpp) | กติกาเกม ไม่ผูกกับฮาร์ดแวร์ หุ่นแต่ละตัวเป็น lane วนสถานะ GAP → ACTIVE → FEEDBACK มีโหมด solo, duel และ IPSC (ทุกโซนติดพร้อมกัน ต้องยิง 2 นัดต่อโซน) |
 | [hub_link.cpp](src/hub/hub_link.cpp) | ฝั่ง ESP-NOW ของ hub: ส่ง beacon, จำ MAC ของหุ่นจาก Hello, ส่งคำสั่งไปหาหุ่นแต่ละตัวทีละคำสั่งตามลำดับ |
 | [node_registry.cpp](src/hub/node_registry.cpp) | เก็บสถานะว่าหุ่นแต่ละตัวยัง online ไหม และไฟควรเป็นสีอะไร เพื่อซ่อมกรณีคำสั่งไฟหาย |
-| [web_server.cpp](src/hub/web_server.cpp) | HTTP, WebSocket และ captive DNS มี endpoint `/history.jsonl`, `/export.csv`, `/api/archive.*`, `/api/backup`, `/api/restore` |
+| [web_server.cpp](src/hub/web_server.cpp) | HTTP, WebSocket และ captive DNS มี endpoint `/history.jsonl`, `/export.csv`, `/api/archive.*`, `/api/backup`, `/api/restore`, `/pay-image`, `/api/pay-image` |
 | [messages.cpp](src/hub/messages.cpp) | สร้าง JSON ที่ hub ส่งไปมือถือ **ต้องแก้ให้ตรงกับ `web/app.js` เสมอ** |
 | [hub_settings.cpp](src/hub/hub_settings.cpp) | ค่าที่ operator ปรับได้ เก็บใน `/settings.json` |
 | [member_store.cpp](src/hub/member_store.cpp), [lib/game/members.cpp](lib/game/members.cpp) | สมาชิก: PIN 4 หลักเก็บเป็น SHA-256 มือถือถือ token (HMAC) แทน PIN เมื่อเปลี่ยน PIN token เก่าทั้งหมดจะใช้ไม่ได้ |
-| [lib/game/pricing.cpp](lib/game/pricing.cpp), [orders.h](src/hub/orders.h) | ราคาและออเดอร์: hub เป็นคนคิดราคา จ่ายผ่าน PromptPay QR, staff ยืนยัน แล้วลูกค้าจึงกด START ได้ |
+| [lib/game/pricing.cpp](lib/game/pricing.cpp), [orders.h](src/hub/orders.h) | ราคาและออเดอร์: hub เป็นคนคิดราคา ลูกค้าเลือกจ่ายผ่าน PromptPay QR, รูปรับเงินที่ admin อัปโหลด (`/pay-image`) หรือเงินสด แล้ว staff ยืนยันว่ารับเป็นเงินโอนหรือเงินสด (บันทึกเป็น `pay` ในผลเกม) ลูกค้าจึงกด START ได้ |
 | [history_store.cpp](src/hub/history_store.cpp) | ประวัติ 300 เกมล่าสุดใน `/history.jsonl` บน flash |
 | [sd_archive.cpp](src/hub/sd_archive.cpp) | เก็บทุกเกมลง microSD (`/target-range/games.jsonl`) แบบ best-effort ใน task แยกบน core 0 |
 | [cloud_link.cpp](src/hub/cloud_link.cpp) | ส่งข้อมูลขึ้น Firebase Realtime DB ใน task `cloud` บน core 0 และหยุดชั่วคราวตอนมีมือถือกำลังโหลดหน้าเว็บ (ดู [web_activity.h](src/hub/web_activity.h)) |

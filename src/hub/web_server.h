@@ -11,6 +11,8 @@
 //   GET  /api/archive.jsonl|csv  full SD archive
 //   GET  /api/backup?pin=        settings + history in one file (contains secrets)
 //   POST /api/restore?pin=       upload a backup; the app validates and applies it
+//   GET  /pay-image              the payment picture customers scan (shop QR, bank account)
+//   POST /api/pay-image?pin=     replace it (JPEG; the admin page shrinks the photo first)
 
 #include <Arduino.h>
 #include <DNSServer.h>
@@ -33,12 +35,16 @@ class WebServer {
   static constexpr size_t kMaxMessage = 1024;
   static constexpr const char* kRestorePath = "/restore.tmp";  // on the data partition
   static constexpr size_t kMaxRestoreBytes = 400 * 1024;
+  static constexpr const char* kPayImagePath = "/pay-image.jpg";  // on the data partition
+  static constexpr const char* kPayImageTemp = "/pay-image.tmp";
+  static constexpr size_t kMaxPayImageBytes = 300 * 1024;
 
   struct Callbacks {
     ClientEvent onConnect;
     ClientEvent onDisconnect;
     TextEvent onText;
     Notify onRestoreUploaded;  // kRestorePath is complete and ready for the app
+    Notify onPayImageUploaded;  // kPayImagePath was replaced
   };
 
   void begin(SdArchive& archive, Callbacks callbacks);
@@ -68,6 +74,8 @@ class WebServer {
   void sendBackup(AsyncWebServerRequest* req);
   void restoreChunk(AsyncWebServerRequest* req, uint8_t* data, size_t len, size_t index, size_t total);
   void restoreDone(AsyncWebServerRequest* req);
+  void payImageChunk(AsyncWebServerRequest* req, uint8_t* data, size_t len, size_t index, size_t total);
+  void payImageDone(AsyncWebServerRequest* req);
 
   AsyncWebServer server_{80};
   AsyncWebSocket ws_{"/ws"};
@@ -87,6 +95,11 @@ class WebServer {
   File restoreFile_;
   bool restoreOk_ = false;
   String restoreError_;
+  // Payment picture upload state; only touched from the async_tcp task.
+  AsyncWebServerRequest* payImageReq_ = nullptr;
+  File payImageFile_;
+  bool payImageOk_ = false;
+  String payImageError_;
   uint32_t lastCleanupMs_ = 0;
   struct PortalClient {
     uint32_t ip = 0;

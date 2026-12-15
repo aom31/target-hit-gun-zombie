@@ -106,4 +106,21 @@ bool parseGunKind(const char* s, GunKind& out) {
   return true;
 }
 
+const char* toString(PayMethod m) {
+  switch (m) {
+    case PayMethod::Transfer: return "transfer";
+    case PayMethod::Cash: return "cash";
+    case PayMethod::Unknown: break;
+  }
+  return "";
+}
+
+bool parsePayMethod(const char* s, PayMethod& out) {
+  if (s == nullptr) return false;
+  if (std::strcmp(s, "transfer") == 0) out = PayMethod::Transfer;
+  else if (std::strcmp(s, "cash") == 0) out = PayMethod::Cash;
+  else return false;
+  return true;
+}
+
 }  // namespace tr::game

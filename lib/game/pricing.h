@@ -39,6 +39,11 @@ struct PriceList {
   // Digits only: mobile (10), national/tax ID (13) or e-wallet (15). Empty = no QR.
   std::string promptpayId;
   std::string payeeName;  // shown under the QR so the customer sees who they pay
+  bool acceptCash = true;  // customers may choose to pay staff in cash
+  // A payment picture the admin uploaded (shop QR, bank account): a file on the hub,
+  // not part of the settings. 0 = none, else changes with every upload (cache buster).
+  // Kept by the hub at runtime; never read from a phone or a backup.
+  uint32_t payImageVer = 0;
 
   // nullptr when valid, else why not (Thai, shown on the admin page).
   const char* validate() const;
@@ -70,5 +75,8 @@ Quote quote(const PriceList& list, const QuoteRequest& req);
 
 const char* toString(GunKind k);
 bool parseGunKind(const char* s, GunKind& out);
+// "transfer" / "cash" ("" for Unknown).
+const char* toString(PayMethod m);
+bool parsePayMethod(const char* s, PayMethod& out);
 
 }  // namespace tr::game

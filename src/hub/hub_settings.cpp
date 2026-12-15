@@ -166,6 +166,8 @@ void pricingToJson(JsonObject out, const game::PriceList& p) {
   out["trial_price"] = p.trialPrice;
   out["promptpay"] = p.promptpayId.c_str();
   out["payee"] = p.payeeName.c_str();
+  out["cash"] = p.acceptCash;
+  out["pay_image"] = p.payImageVer;  // 0 = none; phones load /pay-image?v=N
   JsonArray guns = out["guns"].to<JsonArray>();
   for (const game::Gun& g : p.guns) {
     JsonObject o = guns.add<JsonObject>();
@@ -201,6 +203,8 @@ bool HubSettings::applyPricing(JsonObjectConst in, String& error) {
   next.trialPrice = in["trial_price"].as<uint32_t>();
   next.promptpayId = String(in["promptpay"] | "").c_str();
   next.payeeName = String(in["payee"] | "").c_str();
+  next.acceptCash = in["cash"] | true;
+  next.payImageVer = pricing.payImageVer;  // the file on the hub decides, not the phone
   for (JsonObjectConst g : in["guns"].as<JsonArrayConst>()) {
     game::Gun gun;
     gun.name = String(g["name"] | "").c_str();
