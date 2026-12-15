@@ -3,6 +3,8 @@
 #include <SD.h>
 #include <driver/gpio.h>
 
+#include <algorithm>
+
 #include "history_store.h"
 #include "storage.h"
 
@@ -50,6 +52,16 @@ void SdArchive::submit(const String& line) {
   if (xQueueSend(queue_, &copy, 0) != pdTRUE) free(copy);  // backfill picks it up later
 }
 
+void SdArchive::remove(const std::vector<uint32_t>& ids) {
+  // Rides the game queue as "-12,15,40" so it is applied in order with new games.
+  String line = "-";
+  for (size_t i = 0; i < ids.size(); ++i) {
+    if (i > 0) line += ',';
+    line += ids[i];
+  }
+  submit(line);
+}
+
 SdArchive::Status SdArchive::status() const {
   std::lock_guard<std::mutex> lock(mutex_);
   Status s = status_;
@@ -76,12 +88,17 @@ void SdArchive::run() {
     const bool got = xQueueReceive(queue_, &line, pdMS_TO_TICKS(1000)) == pdTRUE;
     const uint32_t nowMs = millis();
 
+    const bool deletion = got && line[0] == '-';
+
     if (!mounted_ && (got || nowMs - lastCheckMs >= kRetryMs)) {
       lastCheckMs = nowMs;
       if (mount()) {
         readLastId();
         backfill();  // covers `line` too: it is already in flash history
+        if (deletion) removeIds(line + 1);
       }
+    } else if (mounted_ && deletion) {
+      removeIds(line + 1);
     } else if (mounted_ && got) {
       const uint32_t id = idOf(line);
       if (id > lastId_) write(line, id);
@@ -111,6 +128,15 @@ bool SdArchive::mount() {
     SD.end();
     setError("สร้างโฟลเดอร์บนการ์ดไม่ได้ (การ์ดป้องกันการเขียน?)");
     return false;
+  }
+  // A deletion cut off by power: with the archive gone the temp copy is complete
+  // (removeIds() deletes kPath only after closing it), otherwise it is half written.
+  if (SD.exists(kTempPath)) {
+    if (SD.exists(kPath)) {
+      SD.remove(kTempPath);
+    } else {
+      SD.rename(kTempPath, kPath);
+    }
   }
   mounted_ = true;
   {
@@ -189,6 +215,61 @@ void SdArchive::backfill() {
   }
   f.close();
   if (added > 0) Serial.printf("# SD archive: copied %lu games from flash\n", static_cast<unsigned long>(added));
+  refreshSpace();
+}
+
+void SdArchive::removeIds(const char* list) {
+  std::vector<uint32_t> ids;
+  for (const char* p = list; *p;) {
+    const uint32_t id = strtoul(p, const_cast<char**>(&p), 10);
+    if (id > 0) ids.push_back(id);
+    if (*p == ',') ++p;
+    else if (*p) break;
+  }
+  if (ids.empty()) return;
+  std::sort(ids.begin(), ids.end());
+
+  // FAT has no atomic replace: write the kept games to a temp file, then delete the
+  // archive and rename (mount() finishes the job if power is cut in between).
+  File in = SD.open(kPath, FILE_READ);
+  if (!in) return;  // nothing archived yet
+  File out = SD.open(kTempPath, FILE_WRITE);
+  if (!out) {
+    in.close();
+    setError("ลบเกมบนการ์ดไม่สำเร็จ (สร้างไฟล์ชั่วคราวไม่ได้)");
+    return;
+  }
+  uint32_t removed = 0;
+  bool ok = true;
+  while (in.available()) {
+    const String line = in.readStringUntil('\n');
+    uint32_t id = 0;
+    if (HistoryStore::parseLine(line, id) && std::binary_search(ids.begin(), ids.end(), id)) {
+      ++removed;
+      continue;
+    }
+    if (line.length() == 0) continue;
+    if (out.print(line) != line.length() || out.print('\n') != 1) {
+      ok = false;
+      break;
+    }
+  }
+  in.close();
+  out.close();
+  if (!ok) {
+    SD.remove(kTempPath);
+    setError("ลบเกมบนการ์ดไม่สำเร็จ (การ์ดเต็ม?)");
+    return;
+  }
+  if (removed == 0) {
+    SD.remove(kTempPath);
+    return;
+  }
+  if (!SD.remove(kPath) || !SD.rename(kTempPath, kPath)) {
+    unmount("ลบเกมบนการ์ดไม่สำเร็จ (การ์ดถูกถอด?)");
+    return;
+  }
+  Serial.printf("# SD archive: deleted %lu games\n", static_cast<unsigned long>(removed));
   refreshSpace();
 }
 

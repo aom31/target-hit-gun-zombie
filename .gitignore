@@ -19,3 +19,6 @@ data/www/
 /target-range-*.csv
 /target-range-*.jsonl
 # Keep partitions_hub*.csv tracked: the builds need them._site/
+
+# tools/web-vendor: npm packages for `make vendor`
+node_modules/

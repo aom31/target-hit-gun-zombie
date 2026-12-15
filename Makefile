@@ -6,7 +6,7 @@ DEMO_PORT ?= 8000
 # Flashing the wrong one fails safely: esptool refuses a chip that does not match.
 HUB_ENV ?= hub_s3
 
-.PHONY: test build flash-hub flash-web flash-node flash-bench erase-hub backup sounds monitor demo clean need-port
+.PHONY: test build flash-hub flash-web flash-node flash-bench erase-hub backup sounds vendor monitor demo clean need-port
 
 need-port:
 	@test -n "$(PORT)" || (echo "No USB serial port found: plug the board in, or pass PORT=/dev/cu.xxx (ls /dev/cu.*)" && exit 1)
@@ -31,8 +31,8 @@ erase-hub: need-port  ## DANGER: wipes the whole hub flash, including history an
 	@read -p "Erase ALL hub data (history, settings)? type yes: " a && [ "$$a" = yes ]
 	$(PIO) run -e $(HUB_ENV) -t erase --upload-port $(PORT)
 
-backup:               ## download a backup from the hub over Wi-Fi: make backup PIN=1234
-	@test -n "$(PIN)" || (echo "usage: make backup PIN=<admin pin>" && exit 1)
+backup:               ## download a backup from the hub over Wi-Fi: make backup PIN=<director pin>
+	@test -n "$(PIN)" || (echo "usage: make backup PIN=<director pin>" && exit 1)
 	curl -fsS -o target-range-backup-$$(date +%Y%m%d-%H%M).jsonl "$(HUB_URL)/api/backup?pin=$(PIN)"
 	@ls -l target-range-backup-*.jsonl | tail -1
 
@@ -48,6 +48,9 @@ monitor: need-port
 demo:                 ## phone UI against the in-browser simulated hub (hit sounds play on #screen)
 	@echo "open http://localhost:$(DEMO_PORT)/web/?demo"
 	python3 -m http.server $(DEMO_PORT)
+
+vendor:               ## rebuild web/vendor (Tailwind CSS, Lucide icons, SweetAlert2) after new tw: classes or icons; commit the result
+	cd tools/web-vendor && npm ci --no-audit --no-fund && node build.mjs
 
 sounds:               ## regenerate the placeholder sounds (countdown + web/sounds/hits; overwrites hits 001-003)
 	python3 tools/make_default_countdown.py

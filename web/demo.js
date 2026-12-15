@@ -30,14 +30,17 @@
           { active_ms: 1300, targets_per_min: 24 },
         ],
       },
-      // Demo shows the paid flow: staff PIN 1234 confirms payment.
+      // Demo shows the paid flow: any staff-level PIN (1111 / 1212 / 1922) confirms payment.
       pricing: {
         enabled: true,
         durations_s: [30, 60, 90, 120],
         trial_s: 30,
         trial_price: 50,
+        ipsc_price: 100,
         promptpay: '0812345678', // sample number for the demo QR
         payee: 'สนามยิงเป้า (ตัวอย่าง)',
+        cash: true,
+        pay_image: 0, // upload one on the admin page; the demo keeps it as pay_image_url
         guns: [
           { name: 'AR GBB', kind: 'long', note: 'ต้องเปลี่ยนแม็ก', prices: [100, 150, 200, 250] },
           { name: 'AR AEG', kind: 'electric', note: 'ปืนไฟฟ้า ไม่ต้องเปลี่ยนแม็ก', prices: [80, 120, 160, 200] },
@@ -53,7 +56,14 @@
     const timing = { countdown: 5000, feedbackHit: 300, feedbackMiss: 150 };
     const online = [true, true];
     const tuning = [false, false];
-    let pin = '1234';
+    // Staff levels, as the hub (src/hub/app.cpp requiredRole): 1 staff, 2 manager, 3 director.
+    const pins = { staff: '1111', manager: '1212', director: '1922' };
+    const roleFor = (p) => (p == null || p === '' ? 0 : p === pins.director ? 3 : p === pins.manager ? 2 : p === pins.staff ? 1 : 0);
+    const STAFF_CMDS = ['get_settings', 'member_search', 'identify', 'calibrate', 'reboot_node', 'tune', 'crosstalk_start', 'crosstalk_cancel'];
+    const MANAGER_CMDS = ['member_reset_pin', 'member_delete_admin', 'save_zones', 'save_node', 'apply_suggested', 'led_test', 'sim_nodes'];
+    const requiredRole = (t) => (STAFF_CMDS.includes(t) ? 1 : MANAGER_CMDS.includes(t) ? 2 : 3);
+    const ROLE_NAMES = ['', 'พนักงาน', 'ผู้จัดการ', 'เจ้าของ'];
+    let role = 0;
     let admin = false;
     let listener = () => {};
     let bot = false;
@@ -94,24 +104,20 @@
     // Returns the frozen game request, or null after replying with the reason.
     function priceRequest(cmd) {
       const mode = cmd.mode === 2 ? 2 : cmd.mode === 3 ? 3 : 1;
-      if (mode === 3) {
-        // IPSC test speed: free practice, optional name, no time, level or gun.
-        const name = String((cmd.players ?? [])[0] ?? '').trim().replace(/\s+/g, ' ').slice(0, 16);
-        return {
-          memberIds: [0], mode, count: 1, difficulty: 1, pace: null, duration: 0, names: [name || 'IPSC'],
-          sale: { charged: false, trial: false, price: 0, each: [0], guns: [''] },
-        };
-      }
+      // IPSC test speed: no time or level, a fixed price per player whatever the gun.
+      const ipsc = mode === 3;
       const count = mode === 2 ? 2 : 1;
       const pr = settings.pricing;
-      const trial = pr.enabled && !!cmd.trial;
+      const trial = !ipsc && pr.enabled && !!cmd.trial;
       const guns = cmd.guns ?? [];
       const column = pr.durations_s.indexOf(cmd.duration_s);
-      if (!trial && column < 0) return error('bad_duration', 'เวลาเล่นนี้ไม่มีในรายการราคา'), null;
+      if (!ipsc && !trial && column < 0) return error('bad_duration', 'เวลาเล่นนี้ไม่มีในรายการราคา'), null;
       if (pr.guns.length && Array.from({ length: count }, (_, i) => guns[i]).some((gi) => !(gi >= 0 && gi < pr.guns.length))) {
         return error('no_gun', 'เลือกปืนก่อนเริ่มเกม'), null;
       }
-      const each = Array.from({ length: count }, (_, i) => (trial ? pr.trial_price : pr.guns[guns[i]]?.prices[column] ?? 0));
+      const each = Array.from({ length: count }, (_, i) =>
+        ipsc ? pr.ipsc_price ?? 0 : trial ? pr.trial_price : pr.guns[guns[i]]?.prices[column] ?? 0,
+      );
       // Players: guest names, or { member, token } (port of the hub's priceRequest).
       const names = [];
       const memberIds = [];
@@ -138,8 +144,8 @@
         mode,
         count,
         difficulty: Math.min(2, Math.max(0, cmd.difficulty ?? 1)),
-        pace: { ...settings.game.difficulty[Math.min(2, Math.max(0, cmd.difficulty ?? 1))] },
-        duration: trial ? pr.trial_s : cmd.duration_s ?? 60,
+        pace: ipsc ? null : { ...settings.game.difficulty[Math.min(2, Math.max(0, cmd.difficulty ?? 1))] },
+        duration: ipsc ? 0 : trial ? pr.trial_s : cmd.duration_s ?? 60,
         names,
         sale: {
           charged: pr.enabled, trial,
@@ -163,14 +169,33 @@
         req = o.req;
         orders.splice(orders.indexOf(o), 1);
         emitOrders();
+      } else if (cmd.test) {
+        // Admin hardware test: IPSC, never priced, saved or ranked (as the hub).
+        if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
+        req = {
+          memberIds: [0], mode: 3, count: 1, difficulty: 1, pace: null, duration: 0, names: ['TEST'],
+          sale: { charged: false, trial: false, price: 0, each: [0], guns: [''], test: true },
+        };
       } else {
         req = priceRequest(cmd);
         if (!req) return;
         if (duelZones(req.mode) === 0) return duelZonesError();
-        if (settings.pricing.enabled && req.mode !== 3 && !admin && cmd.pin !== pin) {
+        if (cmd.free) {
+          // Owner's free play: any mode, nothing charged.
+          if (role !== 3) return error('forbidden', 'เล่นฟรีได้เฉพาะเจ้าของ (PIN ระดับเจ้าของ)');
+          req.sale = { ...req.sale, charged: false, trial: false, free: true, price: 0, each: req.sale.each.map(() => 0) };
+        } else if (settings.pricing.enabled && !admin && !roleFor(cmd.pin)) {
           return error('payment_required', 'ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม');
         }
       }
+      launch(req);
+    }
+
+    // Starts a game from a priced request (also a free restart, as the hub's launchGame).
+    function launch(req) {
+      g.req = req;
+      g.interrupted = false;
+      g.run = (g.run ?? 0) + 1;
       g.sale = req.sale;
       g.memberIds = req.memberIds;
       g.mode = req.mode;
@@ -193,6 +218,28 @@
       g.countdownEndsAt = now() + timing.countdown;
       g.endsAt = 0;
       rev++;
+    }
+
+    // Paused game: saved as stopped (with its payment), then the same game again for
+    // free, pointing back to the paid game (port of the hub's App::restartGame).
+    function restart(cmd) {
+      if (g.state !== 'paused') return error('not_paused', 'เริ่มเล่นใหม่ได้เมื่อเกมหยุดชั่วคราวเท่านั้น');
+      if (!g.interrupted && !admin && !roleFor(cmd.pin)) {
+        return error('restart_staff', 'พักเกมเอง ต้องให้พนักงานใส่ PIN เพื่อเริ่มเล่นใหม่ฟรี');
+      }
+      const up = online.filter(Boolean).length;
+      if (up === 0 || (g.mode === 2 && up < LANES)) {
+        return error('node_offline', g.mode === 2 ? 'โหมดดวลต้องรอหุ่นกลับมาออนไลน์ครบ 2 ตัวก่อน' : 'รอหุ่นกลับมาออนไลน์อย่างน้อย 1 ตัวก่อน');
+      }
+      const req = g.req;
+      const paidId = (history.at(-1)?.id ?? 0) + 1;
+      g.restarting = true;
+      finish('stopped');
+      g.restarting = false;
+      const sale = req.sale.test
+        ? req.sale
+        : { ...req.sale, charged: false, free: false, pay: undefined, price: 0, each: req.sale.each.map(() => 0), ref: req.sale.ref || paidId };
+      launch({ ...req, sale });
     }
 
     // ---------------------------------------------------------------- members (port of the hub's)
@@ -243,6 +290,7 @@
         }
         default: {
           if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
+          if (role < requiredRole(cmd.t)) return error('forbidden', `ต้องเป็น${ROLE_NAMES[requiredRole(cmd.t)]}ขึ้นไปจึงทำได้`);
           const m = members.find((x) => x.id === cmd.id);
           if (cmd.t === 'member_reset_pin' && m) {
             m.pin = cmd.pin;
@@ -267,8 +315,8 @@
       emit({
         t: 'orders',
         orders: orders.map((o) => ({
-          id: o.id, paid: o.paid, age_s: Math.round((Date.now() - o.created) / 1000), mode: o.req.mode,
-          duration_s: o.req.duration, difficulty: o.req.difficulty, targets: targetCount(o.req.duration, o.req.pace),
+          id: o.id, paid: o.paid, ...((o.paid ? o.req.sale.pay : o.want) ? { pay: o.paid ? o.req.sale.pay : o.want } : {}), age_s: Math.round((Date.now() - o.created) / 1000), mode: o.req.mode,
+          duration_s: o.req.duration, difficulty: o.req.difficulty, targets: o.req.pace ? targetCount(o.req.duration, o.req.pace) : 0,
           trial: o.req.sale.trial, total: o.req.sale.price,
           players: o.req.names.map((name, i) => ({ name, gun: o.req.sale.guns[i], price: o.req.sale.each[i] })),
         })),
@@ -278,7 +326,6 @@
       const o = orders.find((x) => x.id === cmd.id);
       if (cmd.t === 'order') {
         if (!settings.pricing.enabled) return error('pricing_off', 'ระบบราคาปิดอยู่ กด START ได้เลย');
-        if (cmd.mode === 3) return error('ipsc_free', 'โหมด IPSC ไม่คิดเงิน กด START ได้เลย');
         const req = priceRequest(cmd);
         if (!req) return;
         const order = { id: nextOrder++, token: Math.floor(Math.random() * 2 ** 31) + 1, paid: false, created: Date.now(), req };
@@ -287,10 +334,16 @@
         return emitOrders();
       }
       if (!o) return error('order_gone', 'ไม่พบรายการนี้ (ถูกยกเลิกหรือหมดเวลา)');
-      const staff = admin || (cmd.pin != null && cmd.pin === pin);
+      const staff = admin || roleFor(cmd.pin) > 0;
+      if (cmd.t === 'order_want') {
+        if (o.paid || !(staff || cmd.token === o.token) || !['cash', 'transfer'].includes(cmd.method)) return;
+        o.want = cmd.method;
+        return emitOrders();
+      }
       if (cmd.t === 'order_paid') {
         if (!staff) return error('payment_pin', 'PIN พนักงานไม่ถูกต้อง');
         o.paid = true;
+        o.req.sale.pay = ['cash', 'transfer'].includes(cmd.method) ? cmd.method : '';
         ok('order_paid', 'ยืนยันรับเงินแล้ว ผู้เล่นกด START ได้เลย');
         return emitOrders();
       }
@@ -335,14 +388,20 @@
     }
 
     function lightSlot(t) {
-      if (g.mode === 2) g.lanes.forEach((l) => enterActive(l, t));
-      else enterActive(g.lanes[rand(0, g.lanes.length - 1)], t);
+      if (g.mode === 2) {
+        // Duel (as the hub): the same zone on both mannequins, lit for the same time.
+        const zone = nextZone(g.lanes[0]);
+        g.lanes.forEach((l) => enterActive(l, t, zone));
+      } else {
+        const lane = g.lanes[rand(0, g.lanes.length - 1)];
+        enterActive(lane, t, nextZone(lane));
+      }
       g.slotsLit++;
       scheduleSlot();
     }
 
-    function enterActive(lane, t) {
-      lane.target = nextZone(lane);
+    function enterActive(lane, t, zone) {
+      lane.target = zone;
       lane.phase = 'active';
       lane.taps = 0;
       lane.litAt = t;
@@ -441,22 +500,15 @@
         else if (a.hits !== b.hits) winner = a.hits > b.hits ? 0 : 1;
       }
       g.state = 'finished';
+      let ipsc = {};
       if (g.mode === 3) {
-        // Practice: never in the history (as the hub).
-        const p = g.players[0];
-        p.misses = g.targets - g.slotsLit;
-        const elapsed = g.shots.reduce((m, s) => Math.max(m, s[3]), 0);
-        g.elapsed = elapsed;
-        g.last = {
-          id: 0, ts: Date.now(), mode: 'ipsc', difficulty: 'normal', duration_s: 0, ended: reason, winner: -1,
-          targets: g.targets, targets_shown: g.slotsLit, players: [{ ...playerJson(p), price: 0 }],
-          charged: false, trial: false, price: 0, elapsed_ms: elapsed, shots: g.shots.map((s) => [...s]),
-        };
-        rev++;
-        emit({ t: 'result', game: g.last });
-        return;
+        // IPSC: targets left standing, the run's time and every shot (as the hub).
+        g.players[0].misses = g.targets - g.slotsLit;
+        g.elapsed = g.shots.reduce((m, s) => Math.max(m, s[3]), 0);
+        ipsc = { elapsed_ms: g.elapsed, shots: g.shots.map((s) => [...s]) };
       }
-      const id = (history.at(-1)?.id ?? 0) + 1;
+      const test = !!g.sale?.test;
+      const id = test ? 0 : (history.at(-1)?.id ?? 0) + 1;
       g.last = {
         id, ts: Date.now(), mode: g.mode === 2 ? 'duel' : g.mode === 3 ? 'ipsc' : 'solo', difficulty: DIFF_KEYS[g.difficulty],
         duration_s: g.duration, ended: reason, winner, targets: g.targets, targets_shown: g.slotsLit,
@@ -466,9 +518,14 @@
           ...(g.memberIds?.[i] ? { member: g.memberIds[i] } : {}),
           price: g.sale?.each[i] ?? 0,
         })),
-        charged: !!g.sale?.charged, trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
+        charged: !!g.sale?.charged, ...(g.sale?.charged && g.sale?.pay ? { pay: g.sale.pay } : {}), ...(g.sale?.free ? { free: true } : {}),
+        trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
+        ...ipsc,
+        ...(test ? { test: true } : {}),
+        ...(g.sale?.ref ? { ref: g.sale.ref } : {}),
+        ...(g.restarting ? { restarted: true } : {}),
       };
-      history.push(g.last);
+      if (!test) history.push(g.last);
       rev++;
       emit({ t: 'result', game: g.last });
     }
@@ -538,7 +595,8 @@
       return {
         t: 'state', rev, now: t, busy: xt.active ? 'tuning' : null,
         game: {
-          state: g.state, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
+          state: g.state, run: g.run ?? 0, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
+          ...(g.state === 'paused' ? { interrupted: !!g.interrupted } : {}),
           countdown_ends_at: g.countdownEndsAt, ends_at: g.endsAt, remaining_ms: remaining,
           targets: g.targets ?? 0, targets_shown: g.slotsLit ?? 0,
           ...(g.mode === 3
@@ -671,18 +729,24 @@
       switch (cmd.t) {
         case 'time': return;
         case 'auth':
-          admin = cmd.pin === pin;
-          emit({ t: 'auth', ok: admin });
+          role = roleFor(cmd.pin);
+          admin = role > 0;
+          emit({ t: 'auth', ok: admin, role });
           if (admin) {
             emit({ t: 'settings', settings });
             emit(nodesDetail());
             emit(storageMsg());
           }
           return;
+        case 'logout':
+          role = 0;
+          admin = false;
+          return emit({ t: 'auth', ok: false, role: 0 });
         case 'start': return start(cmd);
         case 'order':
         case 'order_paid':
         case 'order_cancel':
+        case 'order_want':
           return orderCommand(cmd);
         case 'member_register':
         case 'member_login':
@@ -698,6 +762,7 @@
           return;
         case 'pause': return pause();
         case 'resume': return resume();
+        case 'restart': return restart(cmd);
         case 'reset':
           if (g.state === 'finished') { g.state = 'idle'; rev++; }
           return;
@@ -708,6 +773,7 @@
           return onHit(cmd.node - 1, cmd.zone, now());
       }
       if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
+      if (role < requiredRole(cmd.t)) return error('forbidden', `ต้องเป็น${ROLE_NAMES[requiredRole(cmd.t)]}ขึ้นไปจึงทำได้`);
       switch (cmd.t) {
         case 'get_settings': return emit({ t: 'settings', settings });
         case 'ota_check':
@@ -764,10 +830,19 @@
           const np = cmd.pricing;
           if (!np.durations_s.length || np.guns.some((x) => !x.name)) return error('invalid', 'ชื่อปืนต้องไม่ว่าง และต้องมีเวลาเล่นอย่างน้อย 1 แบบ');
           if (np.enabled && !np.guns.length) return error('invalid', 'เปิดระบบรับเงินต้องมีปืนอย่างน้อย 1 รายการ');
-          settings.pricing = np;
+          // The picture is not part of the form (as on the hub).
+          settings.pricing = { ...np, pay_image: settings.pricing.pay_image, pay_image_url: settings.pricing.pay_image_url };
           emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
           emit({ t: 'settings', settings });
           return ok('save_pricing', 'บันทึกราคาและรายการปืนแล้ว');
+        }
+        case 'pay_image_demo': // the demo's stand-in for POST /api/pay-image
+        case 'pay_image_delete': {
+          const url = cmd.t === 'pay_image_demo' ? String(cmd.url ?? '') : '';
+          settings.pricing = { ...settings.pricing, pay_image: url ? Date.now() : 0, pay_image_url: url };
+          emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
+          emit({ t: 'settings', settings });
+          return url ? ok('pay_image', 'บันทึกรูปรับเงินแล้ว') : ok('pay_image_delete', 'ลบรูปรับเงินแล้ว');
         }
         case 'save_hardware':
           settings.hardware = { ...settings.hardware, ...cmd.hardware };
@@ -788,9 +863,27 @@
           settings.wifi = { ...cmd.wifi };
           emit({ t: 'settings', settings });
           return ok('save_wifi', 'บันทึกแล้ว รีสตาร์ท hub เพื่อใช้ค่า WiFi ใหม่');
-        case 'set_pin':
-          pin = cmd.pin;
-          return ok('set_pin', 'เปลี่ยน PIN แล้ว');
+        case 'set_pins': {
+          const next = { ...pins };
+          for (const k of ['staff', 'manager', 'director']) {
+            const v = String(cmd.pins?.[k] ?? '');
+            if (!v) continue;
+            if (!/^\d{4,8}$/.test(v)) return error('invalid', 'PIN ต้องเป็นตัวเลข 4–8 หลัก');
+            next[k] = v;
+          }
+          if (new Set(Object.values(next)).size < 3) return error('invalid', 'PIN ของพนักงาน ผู้จัดการ และเจ้าของต้องไม่ซ้ำกัน');
+          Object.assign(pins, next);
+          return ok('set_pins', 'เปลี่ยน PIN แล้ว');
+        }
+        case 'delete_games': {
+          // As the hub: up to 20 at a time, gone from every list (board, SD and cloud).
+          const ids = [...new Set((cmd.ids ?? []).map(Number).filter((id) => id > 0))].sort((a, b) => a - b);
+          if (!ids.length) return error('bad_request', 'ยังไม่ได้เลือกเกม');
+          if (ids.length > 20) return error('bad_request', 'ลบได้ครั้งละไม่เกิน 20 เกม');
+          for (let i = history.length - 1; i >= 0; i--) if (ids.includes(history[i].id)) history.splice(i, 1);
+          ok('delete_games', `ลบ ${ids.length} เกมแล้ว`);
+          return emit({ t: 'games_deleted', ids });
+        }
         case 'reboot_hub': return ok('reboot_hub', '(จำลอง) รีสตาร์ท hub');
         case 'sim_nodes': return ok('sim_nodes', '(จำลอง) หุ่นในโหมดทดลองออนไลน์อยู่แล้ว');
         case 'save_cloud': return ok('save_cloud', '(จำลอง) บันทึกค่าอินเทอร์เน็ตแล้ว');
@@ -809,7 +902,7 @@
         <button class="btn small" type="button" id="demo-bot"></button>
         <button class="btn small" type="button" id="demo-drop"></button>`;
       const label = () => {
-        document.getElementById('demo-hint').innerHTML = t('<b>โหมดทดลอง</b> · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN ผู้ดูแล 1234');
+        document.getElementById('demo-hint').innerHTML = t('<b>โหมดทดลอง</b> · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922');
         document.getElementById('demo-bot').textContent = bot ? t('บอทยิง: เปิด') : t('บอทยิง: ปิด');
         document.getElementById('demo-drop').textContent = online[1] ? t('ทำให้หุ่น 2 หลุด') : t('ให้หุ่น 2 กลับมา');
       };
@@ -823,6 +916,7 @@
       document.getElementById('demo-drop').addEventListener('click', () => {
         online[1] = !online[1];
         label();
+        if (!online[1] && ['running', 'countdown', 'paused'].includes(g.state)) g.interrupted = true;
         if (!online[1] && ['running', 'countdown'].includes(g.state)) {
           pause();
           error('node_offline', 'หุ่น 2 ขาดการเชื่อมต่อ เกมหยุดชั่วคราว');
@@ -900,7 +994,7 @@
       games.push({
         id, ts: Date.now() - (19 - id) * 0.4 * day, mode: duel ? 'duel' : 'solo', difficulty: ['easy', 'normal', 'hard'][difficulty],
         duration_s: duration, ended: id === 7 ? 'stopped' : 'finished', winner, players,
-        charged: true, trial: false, price: price * players.length,
+        charged: true, pay: id % 3 === 0 ? 'cash' : 'transfer', trial: false, price: price * players.length,
       });
     }
     return games;

@@ -38,7 +38,7 @@ class App : public game::GameListener {
   void onGameFinished(const game::GameResult& result) override;
 
  private:
-  enum class WebEventKind : uint8_t { Connect, Disconnect, Text, RestoreUploaded };
+  enum class WebEventKind : uint8_t { Connect, Disconnect, Text, RestoreUploaded, PayImageUploaded };
   struct WebEvent {
     WebEventKind kind;
     uint32_t clientId;
@@ -60,7 +60,10 @@ class App : public game::GameListener {
   // Replies with the reason and returns false if the request is not valid.
   bool priceRequest(uint32_t client, JsonObjectConst cmd, game::StartRequest& req);
   bool launchGame(uint32_t client, game::StartRequest req, uint32_t nowMs);
-  bool isStaff(uint32_t client, JsonObjectConst cmd) const;  // signed in, or sent the admin PIN
+  // Paused game -> saved as stopped (with its payment), then the same game again for free.
+  void restartGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs);
+  bool isStaff(uint32_t client, JsonObjectConst cmd) const;  // signed in, or sent any staff-level PIN
+  Role roleOf(uint32_t client) const;                         // None if not signed in
   void onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd, uint32_t nowMs);
   void onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd, uint32_t nowMs);
   void onMemberAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd);
@@ -69,8 +72,10 @@ class App : public game::GameListener {
   Order* findOrder(uint32_t id);
   void broadcastOrders(uint32_t nowMs);
   void expireOrders(uint32_t nowMs);
+  // The payment picture changed (uploaded or deleted): tell every phone.
+  void payImageChanged(uint32_t version);
   bool laneNodesOnline() const;  // every mannequin in the current game is online
-  bool isAdmin(uint32_t client) const;
+  bool isAdmin(uint32_t client) const;  // signed in at any level
   void reply(uint32_t client, const String& msg);
   void toAdmins(const String& msg);
   bool persist(uint32_t client);
@@ -128,7 +133,11 @@ class App : public game::GameListener {
   QueueHandle_t webQueue_ = nullptr;
   HubLink::RawFrame rxFrame_;  // receive buffers live here, not on the task stack
   WebEvent rxWeb_;
-  std::vector<uint32_t> admins_;
+  struct AdminSession {
+    uint32_t client;
+    Role role;
+  };
+  std::vector<AdminSession> admins_;  // phones signed in on the admin page
   std::vector<Order> orders_;
   MemberStore members_;
   uint32_t nextOrderId_ = 1;
@@ -145,6 +154,9 @@ class App : public game::GameListener {
   int64_t epochOffsetMs_ = 0;
   bool hasClock_ = false;
   uint32_t rebootAtMs_ = 0;
+  game::StartRequest currentReq_;  // what the game in progress was started with (for a restart)
+  bool interrupted_ = false;       // the game in progress was paused by a mannequin dropping
+  bool restarting_ = false;        // the game being saved now is stopped for a restart
   std::vector<String> cloudReplies_;  // what the running cloud command replied
   uint32_t lastAdminStatusMs_ = 0;
   bool adminStatusDue_ = true;

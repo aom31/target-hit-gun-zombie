@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <vector>
 
 namespace tr::hub {
 
@@ -22,6 +23,8 @@ class SdArchive {
  public:
   static constexpr const char* kDir = "/target-range";
   static constexpr const char* kPath = "/target-range/games.jsonl";
+  // The archive minus deleted games, renamed over kPath once complete.
+  static constexpr const char* kTempPath = "/target-range/games.tmp";
 
   struct Status {
     bool mounted = false;
@@ -40,6 +43,10 @@ class SdArchive {
   // Queues a finished game (single-line JSON with an "id"). Never blocks.
   void submit(const String& line);
 
+  // Queues deleting these games (sorted ids) from the card. Never blocks. Applied in
+  // the background (it rewrites the whole file); lost if the card is out right now.
+  void remove(const std::vector<uint32_t>& ids);
+
   uint32_t lastId() const { return lastId_.load(); }
   Status status() const;
   fs::FS& fs();
@@ -52,6 +59,7 @@ class SdArchive {
   void unmount(const char* why);
   void readLastId();
   void backfill();
+  void removeIds(const char* list);
   bool write(const char* line, uint32_t id);
   void refreshSpace();
   void setError(const String& e);

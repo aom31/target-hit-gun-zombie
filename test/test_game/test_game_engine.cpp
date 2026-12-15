@@ -129,8 +129,10 @@ StartRequest ipscRequest() {
   r.zoneMask[0] = 0b00011;
   r.zoneMask[1] = 0b00100;
   r.useLane[1] = true;
-  r.sale.charged = true;  // ignored: IPSC is never sold
+  r.sale.charged = true;
   r.sale.total = 100;
+  r.sale.price[0] = 100;
+  r.sale.gun[0] = "AR GBB";
   return r;
 }
 
@@ -345,10 +347,12 @@ void test_duel_gives_both_players_the_same_number_of_targets() {
     TEST_ASSERT_TRUE(seq[0].size() == seq[1].size());
   }
   TEST_ASSERT_TRUE(seq[0].size() >= 20);
-  // Each player draws their own zones.
-  size_t same = 0;
-  for (size_t i = 0; i < seq[0].size(); ++i) same += seq[0][i] == seq[1][i];
-  TEST_ASSERT_TRUE(same < seq[0].size());
+  // Both players get the same zone every round, whether they hit or miss.
+  for (size_t i = 0; i < seq[0].size(); ++i) TEST_ASSERT_EQUAL_INT8(seq[0][i], seq[1][i]);
+  // ...and the zones still move around.
+  size_t moved = 0;
+  for (size_t i = 1; i < seq[0].size(); ++i) moved += seq[0][i] != seq[0][i - 1];
+  TEST_ASSERT_TRUE(moved > 0);
   const auto s = engine->snapshot(t + 100000);
   // Player 2's last target may still be lit: it isn't a miss yet.
   const uint16_t stillLit = s.lanes[1].phase == LanePhase::Active ? 1 : 0;
@@ -710,8 +714,10 @@ void test_ipsc_ends_on_the_last_target_with_every_shot_timed() {
   TEST_ASSERT_EQUAL_UINT8(2, r.shots[2].zone);
   TEST_ASSERT_EQUAL_UINT16(3, r.players[0].hits);
   TEST_ASSERT_EQUAL_UINT16(0, r.players[0].misses);
-  TEST_ASSERT_FALSE(r.sale.charged);  // practice is never sold
-  TEST_ASSERT_EQUAL_UINT32(0, r.sale.total);
+  // Sold like the other modes: what was paid is in the result.
+  TEST_ASSERT_TRUE(r.sale.charged);
+  TEST_ASSERT_EQUAL_UINT32(100, r.sale.total);
+  TEST_ASSERT_EQUAL_STRING("AR GBB", r.sale.gun[0].c_str());
 }
 
 void test_ipsc_pause_freezes_the_clock_and_relights_what_is_left() {
@@ -742,6 +748,27 @@ void test_ipsc_stopped_early_counts_targets_left() {
   TEST_ASSERT_EQUAL_UINT16(1, r.players[0].hits);
   TEST_ASSERT_EQUAL_UINT16(2, r.players[0].misses);
   TEST_ASSERT_EQUAL_UINT8(2, r.shotCount);
+}
+
+void test_restart_is_a_new_run_that_points_to_the_paid_game() {
+  StartRequest r = soloRequest();
+  r.sale.charged = true;
+  r.sale.total = 150;
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 0)));
+  const uint32_t firstRun = engine->snapshot(0).run;
+  engine->pause(100);
+  engine->stop(200);  // the interrupted game: saved as stopped, with its payment
+  TEST_ASSERT_TRUE(listener->results.back().sale.charged);
+  TEST_ASSERT_EQUAL(static_cast<int>(EndReason::Stopped), static_cast<int>(listener->results.back().reason));
+
+  r.sale.charged = false;
+  r.sale.total = 0;
+  r.sale.refGame = 41;
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 300)));
+  TEST_ASSERT_NOT_EQUAL(firstRun, engine->snapshot(300).run);
+  engine->stop(400);
+  TEST_ASSERT_FALSE(listener->results.back().sale.charged);
+  TEST_ASSERT_EQUAL_UINT32(41, listener->results.back().sale.refGame);
 }
 
 void test_sale_is_carried_into_the_result() {
@@ -795,6 +822,7 @@ int main(int, char**) {
   RUN_TEST(test_ipsc_ends_on_the_last_target_with_every_shot_timed);
   RUN_TEST(test_ipsc_pause_freezes_the_clock_and_relights_what_is_left);
   RUN_TEST(test_ipsc_stopped_early_counts_targets_left);
+  RUN_TEST(test_restart_is_a_new_run_that_points_to_the_paid_game);
   RUN_TEST(test_sale_is_carried_into_the_result);
   return UNITY_END();
 }

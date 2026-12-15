@@ -45,10 +45,23 @@ struct CloudSettings {
   bool routerFound = true;  // runtime only (boot scan result), never saved
 };
 
+// Who signed in on the admin page, by the PIN they used. Each level can do
+// everything the level below can (see App::requiredRole for the full list):
+//   Staff     run the shop: payments, members (look up), mannequin status, sensor view, crosstalk test
+//   Manager   + delete members / reset their PIN, shooting zones, thresholds, light test and simulated hits
+//   Director  everything: prices, rules, hardware, data, updates, internet, Wi-Fi, PINs, free play
+enum class Role : uint8_t { None = 0, Staff = 1, Manager = 2, Director = 3 };
+
+struct StaffPins {
+  String staff = "1111";
+  String manager = "1212";
+  String director = "1922";
+};
+
 struct HubSettings {
   WifiSettings wifi;
   CloudSettings cloud;
-  String adminPin = "1234";
+  StaffPins pins;  // only the director changes them
   String memberSecret;  // signs member tokens (member_store.h); random on first boot, never sent to phones
   game::GameSettings game;
   game::PriceList pricing = game::defaultPriceList();  // guns, play times, prices
@@ -72,7 +85,10 @@ struct HubSettings {
   // Which zones (piezos) this mannequin plays: at least one, any combination.
   bool applyNodeZones(uint8_t lane, JsonObjectConst in, String& error);
   bool applyWifi(JsonObjectConst in, String& error);
-  bool applyPin(const String& pin, String& error);
+  // Any of {staff, manager, director}; an empty or missing one keeps its PIN.
+  // Every PIN is 4–8 digits and the three must differ (a PIN tells the level).
+  bool applyPins(JsonObjectConst in, String& error);
+  Role roleForPin(const String& pin) const;
   // Empty password/secret keeps the stored one, so the admin form never has to show it.
   bool applyCloud(JsonObjectConst in, String& error);
 };

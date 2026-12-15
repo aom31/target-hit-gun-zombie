@@ -83,7 +83,7 @@ String publicConfig(const HubSettings& s) {
   return serialize(doc);
 }
 
-String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy) {
+String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy, bool interrupted) {
   JsonDocument doc;
   doc["t"] = "state";
   doc["rev"] = g.revision;
@@ -96,6 +96,8 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
 
   JsonObject game = doc["game"].to<JsonObject>();
   game["state"] = toString(g.state);
+  game["run"] = g.run;
+  if (g.state == GameState::Paused) game["interrupted"] = interrupted;
   game["mode"] = static_cast<uint8_t>(g.mode);
   game["difficulty"] = static_cast<uint8_t>(g.difficulty);
   game["duration_s"] = g.durationS;
@@ -169,7 +171,11 @@ void result(JsonObject o, const GameResult& r, uint32_t id, uint64_t epochMs) {
   }
   // What was paid: summed per day/month on the history page.
   o["charged"] = r.sale.charged;
+  if (r.sale.charged && r.sale.pay != game::PayMethod::Unknown) o["pay"] = game::toString(r.sale.pay);
   o["trial"] = r.sale.trial;
+  if (r.sale.free) o["free"] = true;
+  if (r.sale.test) o["test"] = true;
+  if (r.sale.refGame != 0) o["ref"] = r.sale.refGame;  // restarted for free: the game that was paid for
   o["price"] = r.sale.total;
   if (r.mode == GameMode::Ipsc) {
     // Every round that landed: [mannequin lane, zone, round 1|2, ms since the start signal].
@@ -193,6 +199,9 @@ String orders(const std::vector<Order>& list, uint32_t nowMs) {
     JsonObject j = arr.add<JsonObject>();
     j["id"] = o.id;
     j["paid"] = o.paid;
+    // Customer's choice before payment; what staff took after.
+    const game::PayMethod how = o.paid ? o.req.sale.pay : o.want;
+    if (how != game::PayMethod::Unknown) j["pay"] = game::toString(how);
     j["age_s"] = (nowMs - o.createdMs) / 1000;
     j["mode"] = static_cast<uint8_t>(o.req.mode);
     j["duration_s"] = o.req.durationS;
@@ -254,9 +263,20 @@ String orderCreated(const Order& o) {
 
 String historyCleared() { return "{\"t\":\"history_cleared\"}"; }
 
+String gamesDeleted(const std::vector<uint32_t>& ids) {
+  JsonDocument doc;
+  doc["t"] = "games_deleted";
+  JsonArray a = doc["ids"].to<JsonArray>();
+  for (uint32_t id : ids) a.add(id);
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
 void splitSale(JsonObject game, JsonObject sale) {
   sale["charged"] = game["charged"] | false;
   sale["price"] = game["price"] | 0UL;
+  if (!game["pay"].isNull()) sale["pay"] = game["pay"];
   JsonArray prices = sale["prices"].to<JsonArray>();
   for (JsonObject p : game["players"].as<JsonArray>()) {
     prices.add(p["price"] | 0UL);
@@ -264,6 +284,7 @@ void splitSale(JsonObject game, JsonObject sale) {
   }
   game.remove("charged");
   game.remove("price");
+  game.remove("pay");
 }
 
 String resultMessage(const GameResult& r, uint32_t id, uint64_t epochMs) {
@@ -397,10 +418,11 @@ String storageStatus(const tr::hub::storage::Usage& flash, uint16_t games, uint1
   return serialize(doc);
 }
 
-String authResult(bool ok) {
+String authResult(uint8_t role) {
   JsonDocument doc;
   doc["t"] = "auth";
-  doc["ok"] = ok;
+  doc["ok"] = role > 0;
+  doc["role"] = role;
   return serialize(doc);
 }
 
