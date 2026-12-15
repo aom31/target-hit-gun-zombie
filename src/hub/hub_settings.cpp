@@ -53,7 +53,10 @@ void HubSettings::toJson(JsonObject out, bool includeSecrets) const {
   w["channel"] = wifi.channel;
   if (includeSecrets) {
     w["password"] = wifi.password;
-    out["admin_pin"] = adminPin;
+    JsonObject p = out["pins"].to<JsonObject>();
+    p["staff"] = pins.staff;
+    p["manager"] = pins.manager;
+    p["director"] = pins.director;
     out["member_secret"] = memberSecret;
   }
 
@@ -164,8 +167,11 @@ void pricingToJson(JsonObject out, const game::PriceList& p) {
   for (uint16_t s : p.durationsS) d.add(s);
   out["trial_s"] = p.trialDurationS;
   out["trial_price"] = p.trialPrice;
+  out["ipsc_price"] = p.ipscPrice;
   out["promptpay"] = p.promptpayId.c_str();
   out["payee"] = p.payeeName.c_str();
+  out["cash"] = p.acceptCash;
+  out["pay_image"] = p.payImageVer;  // 0 = none; phones load /pay-image?v=N
   JsonArray guns = out["guns"].to<JsonArray>();
   for (const game::Gun& g : p.guns) {
     JsonObject o = guns.add<JsonObject>();
@@ -199,8 +205,19 @@ bool HubSettings::applyPricing(JsonObjectConst in, String& error) {
   }
   next.trialDurationS = in["trial_s"].as<uint16_t>();
   next.trialPrice = in["trial_price"].as<uint32_t>();
+  // Settings and backups from before IPSC was sold have no IPSC price: keep the current one.
+  if (in["ipsc_price"].isNull()) {
+    next.ipscPrice = pricing.ipscPrice;
+  } else if (!inRange(in["ipsc_price"], 0, game::kMaxPrice)) {
+    error = "ราคาโหมด IPSC ไม่ถูกต้อง";
+    return false;
+  } else {
+    next.ipscPrice = in["ipsc_price"].as<uint32_t>();
+  }
   next.promptpayId = String(in["promptpay"] | "").c_str();
   next.payeeName = String(in["payee"] | "").c_str();
+  next.acceptCash = in["cash"] | true;
+  next.payImageVer = pricing.payImageVer;  // the file on the hub decides, not the phone
   for (JsonObjectConst g : in["guns"].as<JsonArrayConst>()) {
     game::Gun gun;
     gun.name = String(g["name"] | "").c_str();
@@ -362,7 +379,8 @@ bool HubSettings::applyCloud(JsonObjectConst in, String& error) {
   return true;
 }
 
-bool HubSettings::applyPin(const String& pin, String& error) {
+namespace {
+bool validPin(const String& pin, String& error) {
   if (pin.length() < 4 || pin.length() > 8) {
     error = "PIN ต้องยาว 4–8 ตัว";
     return false;
@@ -373,8 +391,36 @@ bool HubSettings::applyPin(const String& pin, String& error) {
       return false;
     }
   }
-  adminPin = pin;
   return true;
+}
+}  // namespace
+
+bool HubSettings::applyPins(JsonObjectConst in, String& error) {
+  StaffPins next = pins;
+  const struct {
+    const char* key;
+    String* pin;
+  } fields[] = {{"staff", &next.staff}, {"manager", &next.manager}, {"director", &next.director}};
+  for (const auto& f : fields) {
+    const String v = in[f.key] | "";
+    if (v.length() == 0) continue;
+    if (!validPin(v, error)) return false;
+    *f.pin = v;
+  }
+  if (next.staff == next.manager || next.staff == next.director || next.manager == next.director) {
+    error = "PIN ของพนักงาน ผู้จัดการ และเจ้าของต้องไม่ซ้ำกัน";
+    return false;
+  }
+  pins = next;
+  return true;
+}
+
+Role HubSettings::roleForPin(const String& pin) const {
+  if (pin.length() == 0) return Role::None;
+  if (pin == pins.director) return Role::Director;
+  if (pin == pins.manager) return Role::Manager;
+  if (pin == pins.staff) return Role::Staff;
+  return Role::None;
 }
 
 bool HubSettings::applyAll(JsonObjectConst root, bool strict, String& error) {
@@ -391,7 +437,18 @@ bool HubSettings::applyAll(JsonObjectConst root, bool strict, String& error) {
     return false;
   };
   if (!step(next.applyWifi(root["wifi"], e), "WiFi")) return false;
-  if (!step(next.applyPin(root["admin_pin"].as<String>(), e), "PIN")) return false;
+  if (!root["pins"].isNull()) {
+    if (!step(next.applyPins(root["pins"], e), "PIN")) return false;
+  } else if (!root["admin_pin"].isNull()) {
+    // Settings and backups from before staff levels had one admin PIN. A PIN the owner
+    // chose stays theirs (now the director's); the old default gives way to the new one.
+    const String old = root["admin_pin"].as<String>();
+    if (old != "1234") {
+      JsonDocument d;
+      d["director"] = old;
+      if (!step(next.applyPins(d.as<JsonObjectConst>(), e), "PIN")) return false;
+    }
+  }
   if (!root["member_secret"].isNull()) next.memberSecret = root["member_secret"].as<String>();
   if (!step(next.applyGame(root["game"], e), "กติกาเกม")) return false;
   if (!step(next.applyHardware(root["hardware"], e), "ฮาร์ดแวร์")) return false;

@@ -27,6 +27,7 @@ constexpr uint32_t kRestoreRebootMs = 2000;
 constexpr const char* kBackupMagic = "target-range-backup";
 constexpr size_t kMaxNameChars = 16;
 constexpr uint16_t kLedTestMs = 2000;
+constexpr size_t kMaxDeleteGames = 20;  // per delete_games: keeps the cloud upload queue in bounds
 
 constexpr LedSteady kOff{};
 constexpr LedSteady kCrosstalkTarget{LedColor::Cyan, LedFx::Solid, 0};
@@ -89,6 +90,12 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   archive_.begin(pins::kSdSck, pins::kSdMiso, pins::kSdMosi, pins::kSdCs);
   history_.reserveIdsThrough(archive_.lastId());
   storage::data().remove(WebServer::kRestorePath);  // leftover from an interrupted restore
+  storage::data().remove(WebServer::kPayImageTemp);
+  // The payment picture is a file, not a setting: its size stands in for a version at boot.
+  if (File f = storage::data().open(WebServer::kPayImagePath, "r")) {
+    settings_.pricing.payImageVer = static_cast<uint32_t>(f.size()) | 1u;
+    f.close();
+  }
 
   // Members: the token secret is made once and kept in settings (and backups).
   if (settings_.memberSecret.length() < 32) {
@@ -117,6 +124,7 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   cb.onDisconnect = [this](uint32_t id) { postWeb(WebEventKind::Disconnect, id, nullptr, 0); };
   cb.onText = [this](uint32_t id, const char* text, size_t len) { postWeb(WebEventKind::Text, id, text, len); };
   cb.onRestoreUploaded = [this]() { postWeb(WebEventKind::RestoreUploaded, 0, nullptr, 0); };
+  cb.onPayImageUploaded = [this]() { postWeb(WebEventKind::PayImageUploaded, 0, nullptr, 0); };
   web_.begin(archive_, std::move(cb));
   publishAdminData();
   cloud_.begin(settings_.cloud);
@@ -156,18 +164,23 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
   switch (e.kind) {
     case WebEventKind::Connect:
       reply(e.clientId, msg::hello(settings_, false));
-      reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason()));
+      reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_));
       if (engine_.state() == GameState::Finished) {
-        const bool practice = engine_.lastResult().mode == GameMode::Ipsc;  // never saved, so no id
-        reply(e.clientId, msg::resultMessage(engine_.lastResult(), practice ? 0 : history_.nextId() - 1, 0));
+        const bool test = engine_.lastResult().sale.test;  // never saved, so no id
+        reply(e.clientId, msg::resultMessage(engine_.lastResult(), test ? 0 : history_.nextId() - 1, 0));
       }
       reply(e.clientId, msg::orders(orders_, nowMs));
       break;
     case WebEventKind::Disconnect:
-      admins_.erase(std::remove(admins_.begin(), admins_.end(), e.clientId), admins_.end());
+      admins_.erase(std::remove_if(admins_.begin(), admins_.end(),
+                                   [&](const AdminSession& a) { return a.client == e.clientId; }),
+                    admins_.end());
       break;
     case WebEventKind::RestoreUploaded:
       restoreBackup();
+      break;
+    case WebEventKind::PayImageUploaded:
+      payImageChanged(esp_random() | 1u);
       break;
     case WebEventKind::Text: {
       JsonDocument doc;
@@ -229,9 +242,14 @@ void App::onNodesDropped(uint8_t dropped, uint32_t nowMs) {
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     if ((dropped & (1u << node)) == 0) continue;
     link_.forget(node);
-    if (engine_.isActive() && engine_.state() != GameState::Paused && engine_.laneInUse(nodeIdToLane(node))) {
-      engine_.pause(nowMs);
-      web_.broadcast(msg::error("node_offline", String("หุ่น ") + node + " ขาดการเชื่อมต่อ เกมหยุดชั่วคราว"));
+    if (engine_.isActive() && engine_.laneInUse(nodeIdToLane(node))) {
+      // An interruption the players didn't cause: anyone may restart the game for free.
+      interrupted_ = true;
+      ++nodesRev_;
+      if (engine_.state() != GameState::Paused) {
+        engine_.pause(nowMs);
+        web_.broadcast(msg::error("node_offline", String("หุ่น ") + node + " ขาดการเชื่อมต่อ เกมหยุดชั่วคราว"));
+      }
     }
     if (crosstalk_.active() && crosstalk_.nodeId() == node) stopCrosstalk();
   }
@@ -241,7 +259,7 @@ void App::broadcastState(uint32_t nowMs, bool changed) {
   lastBroadcastMs_ = nowMs;
   lastBroadcastRev_ = engine_.revision();
   broadcastNodesRev_ = nodesRev_;
-  const String json = msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason());
+  const String json = msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_);
   web_.broadcast(json);
   web_.publishState(json);
   // Phones on the hub Wi-Fi get a keepalive every second; the cloud copy only on
@@ -279,9 +297,47 @@ uint64_t App::epochNow(uint32_t nowMs) const {
   return hasClock_ ? static_cast<uint64_t>(epochOffsetMs_ + static_cast<int64_t>(nowMs)) : 0;
 }
 
-bool App::isAdmin(uint32_t client) const {
-  return client == kCloudClient || std::find(admins_.begin(), admins_.end(), client) != admins_.end();
+Role App::roleOf(uint32_t client) const {
+  // The public site's admins are the owners (Firebase admin role); cloudAllowed() still limits them.
+  if (client == kCloudClient) return Role::Director;
+  for (const AdminSession& a : admins_) {
+    if (a.client == client) return a.role;
+  }
+  return Role::None;
 }
+
+bool App::isAdmin(uint32_t client) const { return roleOf(client) != Role::None; }
+
+namespace {
+
+// The lowest level that may run an admin command. Anything not listed is the director's.
+Role requiredRole(const char* type) {
+  static const char* const kStaff[] = {
+      "get_settings", "member_search", "identify", "calibrate", "reboot_node", "tune", "crosstalk_start", "crosstalk_cancel",
+  };
+  static const char* const kManager[] = {
+      "member_reset_pin", "member_delete_admin", "save_zones", "save_node", "apply_suggested", "led_test", "sim_nodes",
+  };
+  for (const char* t : kStaff) {
+    if (strcmp(type, t) == 0) return Role::Staff;
+  }
+  for (const char* t : kManager) {
+    if (strcmp(type, t) == 0) return Role::Manager;
+  }
+  return Role::Director;
+}
+
+const char* roleName(Role r) {
+  switch (r) {
+    case Role::Staff: return "พนักงาน";
+    case Role::Manager: return "ผู้จัดการ";
+    case Role::Director: return "เจ้าของ";
+    case Role::None: break;
+  }
+  return "";
+}
+
+}  // namespace
 
 void App::reply(uint32_t client, const String& m) {
   if (client == kCloudClient) {
@@ -298,7 +354,7 @@ namespace {
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
-      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "factory_reset",
+      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -390,7 +446,7 @@ void App::publishAdminStatus(uint32_t nowMs) {
 }
 
 void App::toAdmins(const String& m) {
-  for (uint32_t id : admins_) web_.sendTo(id, m);
+  for (const AdminSession& a : admins_) web_.sendTo(a.client, m);
 }
 
 bool App::persist(uint32_t client) {
@@ -405,7 +461,7 @@ void App::publishAdminData() {
   settings_.toJson(doc.to<JsonObject>(), true);
   String json;
   serializeJson(doc, json);
-  web_.publishAdmin(settings_.adminPin, json);
+  web_.publishAdmin(settings_.pins.director, json);  // backup, restore, payment picture: director only
 }
 
 void App::sendStorageStatus() {
@@ -429,7 +485,7 @@ void App::restoreBackup() {
     uint16_t games = 0;
     if (deserializeJson(doc, header) != DeserializationError::Ok || doc["t"] != kBackupMagic ||
         doc["v"].as<int>() != 1) {
-      error = "ไม่ใช่ไฟล์สำรองของ Target Range";
+      error = "ไม่ใช่ไฟล์สำรองของ Zombie Blaster";
     } else if (!restored.applyAll(doc["settings"].as<JsonObjectConst>(), true, error)) {
       error = "ค่าตั้งในไฟล์ไม่ถูกต้อง: " + error;
     } else if (!doc["member_store"].isNull() &&
@@ -464,9 +520,12 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
       hasClock_ = true;
     }
   } else if (strcmp(type, "auth") == 0) {
-    const bool ok = settings_.adminPin == (cmd["pin"] | "");
-    if (ok && !isAdmin(client)) admins_.push_back(client);
-    reply(client, msg::authResult(ok));
+    const Role role = settings_.roleForPin(cmd["pin"] | "");
+    const bool ok = role != Role::None;
+    admins_.erase(std::remove_if(admins_.begin(), admins_.end(), [client](const AdminSession& a) { return a.client == client; }),
+                  admins_.end());
+    if (ok) admins_.push_back({client, role});
+    reply(client, msg::authResult(static_cast<uint8_t>(role)));
     if (ok) {
       reply(client, msg::settings(settings_));
       reply(client, msg::nodesDetail(registry_, settings_));
@@ -474,15 +533,22 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
       reply(client, msg::cloudStatus(cloud_.status()));
       reply(client, msg::ota(ota_.status()));
     }
+  } else if (strcmp(type, "logout") == 0) {
+    admins_.erase(std::remove_if(admins_.begin(), admins_.end(), [client](const AdminSession& a) { return a.client == client; }),
+                  admins_.end());
+    reply(client, msg::authResult(0));
   } else if (strncmp(type, "member_", 7) == 0 && strcmp(type, "member_search") != 0 &&
              strcmp(type, "member_reset_pin") != 0 && strcmp(type, "member_delete_admin") != 0) {
     onMemberCommand(client, type, cmd, nowMs);
-  } else if (strcmp(type, "order") == 0 || strcmp(type, "order_paid") == 0 || strcmp(type, "order_cancel") == 0) {
+  } else if (strcmp(type, "order") == 0 || strcmp(type, "order_paid") == 0 || strcmp(type, "order_cancel") == 0 ||
+             strcmp(type, "order_want") == 0) {
     onOrderCommand(client, type, cmd, nowMs);
   } else if (strcmp(type, "start") == 0) {
     startGame(client, cmd, nowMs);
   } else if (strcmp(type, "pause") == 0) {
     engine_.pause(nowMs);
+  } else if (strcmp(type, "restart") == 0) {
+    restartGame(client, cmd, nowMs);
   } else if (strcmp(type, "stop") == 0) {
     engine_.stop(nowMs);
   } else if (strcmp(type, "resume") == 0) {
@@ -494,12 +560,12 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
   } else if (strcmp(type, "reset") == 0) {
     engine_.reset();
   } else if (strcmp(type, "sim_hit") == 0) {
-    // Tap-to-shoot: admins always; everyone when the mannequin is simulated (test mode).
+    // Tap-to-shoot: managers and up always; everyone when the mannequin is simulated (test mode).
     uint8_t node = 0;
     const long zone = cmd["zone"] | -1L;
     if (!validNode(cmd, node) || zone < 0 || zone >= kZoneCount) return;
-    if (!isAdmin(client) && !registry_.node(node).simulated) {
-      return reply(client, msg::error("auth_required", "ต้องใส่ PIN ผู้ดูแลก่อน"));
+    if (roleOf(client) < Role::Manager && !registry_.node(node).simulated) {
+      return reply(client, msg::error("auth_required", "ยิงจำลองได้เฉพาะผู้จัดการขึ้นไป"));
     }
     if (engine_.state() != GameState::Running) return reply(client, msg::error("not_running", "ยังไม่ได้เริ่มเกม"));
     engine_.onHit(nodeIdToLane(node), static_cast<uint8_t>(zone), nowMs, nowMs);
@@ -536,42 +602,58 @@ void App::startGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
   }
 
   StartRequest req;
+  if (cmd["test"] | false) {
+    // Hardware test from the admin page: an IPSC run that is never priced, saved or ranked.
+    if (!isAdmin(client)) return reply(client, msg::error("auth_required", "ต้องใส่ PIN ผู้ดูแลก่อน"));
+    req.mode = GameMode::Ipsc;
+    req.names[0] = "TEST";
+    req.sale.test = true;
+    launchGame(client, req, nowMs);
+    return;
+  }
   if (!priceRequest(client, cmd, req)) return;
-  // With pricing on, customers pay through an order; only staff start a game directly.
-  // IPSC practice is free, so anyone may start it.
-  if (settings_.pricing.enabled && req.mode != GameMode::Ipsc && !isStaff(client, cmd)) {
+  if (cmd["free"] | false) {
+    // Owner's free play: any mode, nothing charged, marked in the history.
+    if (roleOf(client) != Role::Director) {
+      return reply(client, msg::error("forbidden", "เล่นฟรีได้เฉพาะเจ้าของ (PIN ระดับเจ้าของ)"));
+    }
+    req.sale.charged = false;
+    req.sale.trial = false;
+    req.sale.free = true;
+    req.sale.total = 0;
+    req.sale.price.fill(0);
+  } else if (settings_.pricing.enabled && !isStaff(client, cmd)) {
+    // With pricing on, customers pay through an order; only staff start a game directly.
     return reply(client, msg::error("payment_required", "ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม"));
   }
   launchGame(client, req, nowMs);
 }
 
 bool App::isStaff(uint32_t client, JsonObjectConst cmd) const {
-  return isAdmin(client) || (!cmd["pin"].isNull() && settings_.adminPin == (cmd["pin"] | ""));
+  return isAdmin(client) || (!cmd["pin"].isNull() && settings_.roleForPin(cmd["pin"] | "") != Role::None);
 }
 
 bool App::priceRequest(uint32_t client, JsonObjectConst cmd, StartRequest& req) {
   const int mode = cmd["mode"] | 1;
   req.mode = mode == 2 ? GameMode::Duel : mode == 3 ? GameMode::Ipsc : GameMode::Solo;
-  if (req.mode == GameMode::Ipsc) {
-    // IPSC test speed: free practice, no time, level, gun or price, and never saved,
-    // so a name is optional and members don't matter.
-    JsonVariantConst v = cmd["players"].as<JsonArrayConst>()[0];
-    const String name = cleanName(v.is<const char*>() ? v.as<const char*>() : nullptr, 0);
-    req.names[0] = name.length() > 0 ? name.c_str() : "IPSC";
-    return true;
+  // IPSC test speed has no play time or level: it runs until every target is cleared,
+  // and costs a fixed price per player (no trial).
+  const bool ipsc = req.mode == GameMode::Ipsc;
+  if (!ipsc) {
+    req.difficulty = static_cast<Difficulty>(cmd["difficulty"] | 1);
+    req.durationS = cmd["duration_s"] | 60;
+    // Fix the pace now: an order plays the number of targets it was sold with.
+    const uint8_t level = static_cast<uint8_t>(req.difficulty);
+    if (level < game::kDifficultyCount) req.timing = settings_.game.difficulty[level];
   }
-  req.difficulty = static_cast<Difficulty>(cmd["difficulty"] | 1);
-  req.durationS = cmd["duration_s"] | 60;
-  // Fix the pace now: an order plays the number of targets it was sold with.
-  const uint8_t level = static_cast<uint8_t>(req.difficulty);
-  if (level < game::kDifficultyCount) req.timing = settings_.game.difficulty[level];
 
   // Price the game here, never on the phone.
   const game::PriceList& prices = settings_.pricing;
-  const bool trial = prices.enabled && (cmd["trial"] | false);
+  const bool trial = !ipsc && prices.enabled && (cmd["trial"] | false);
   game::QuoteRequest q;
   q.durationS = req.durationS;
   q.trial = trial;
+  q.ipsc = ipsc;
   q.players = req.mode == GameMode::Duel ? 2 : 1;
   JsonArrayConst guns = cmd["guns"].as<JsonArrayConst>();
   for (uint8_t p = 0; p < kMaxPlayers; ++p) q.gun[p] = p < guns.size() ? guns[p].as<int>() : -1;
@@ -662,7 +744,63 @@ bool App::launchGame(uint32_t client, StartRequest req, uint32_t nowMs) {
     reply(client, msg::error(toString(err), startErrorText(err)));
     return false;
   }
+  currentReq_ = req;
+  interrupted_ = false;
   return true;
+}
+
+void App::restartGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
+  if (engine_.state() != GameState::Paused) {
+    return reply(client, msg::error("not_paused", "เริ่มเล่นใหม่ได้เมื่อเกมหยุดชั่วคราวเท่านั้น"));
+  }
+  // A mannequin dropping is not the players' doing; a pause they made themselves needs
+  // staff, or a bad run could be paused and replayed for free.
+  if (!interrupted_ && !isStaff(client, cmd)) {
+    return reply(client, msg::error("restart_staff", "พักเกมเอง ต้องให้พนักงานใส่ PIN เพื่อเริ่มเล่นใหม่ฟรี"));
+  }
+  // Check before stopping anything: the new game must be able to start.
+  uint8_t online = 0;
+  for (uint8_t node = 1; node <= kLaneCount; ++node) online += registry_.node(node).online ? 1 : 0;
+  if (online == 0 || (currentReq_.mode == GameMode::Duel && online < kLaneCount)) {
+    return reply(client, msg::error("node_offline", currentReq_.mode == GameMode::Duel
+                                                        ? "โหมดดวลต้องรอหุ่นกลับมาออนไลน์ครบ 2 ตัวก่อน"
+                                                        : "รอหุ่นกลับมาออนไลน์อย่างน้อย 1 ตัวก่อน"));
+  }
+
+  StartRequest req = currentReq_;
+  // The interrupted game is saved as stopped with its payment, under this id.
+  const uint32_t paidId = history_.nextId();
+  restarting_ = true;
+  engine_.stop(nowMs);
+  restarting_ = false;
+  if (!req.sale.test) {
+    // Same players and rules, nothing charged again; points back to the game that was
+    // paid for (the first one, if this is a restart of a restart).
+    if (req.sale.refGame == 0) req.sale.refGame = paidId;
+    req.sale.charged = false;
+    req.sale.free = false;
+    req.sale.pay = game::PayMethod::Unknown;
+    req.sale.total = 0;
+    req.sale.price.fill(0);
+  }
+  if (!launchGame(client, req, nowMs)) {
+    if (req.sale.test) return;
+    // Keep what was paid for: a paid order staff (or this phone) can start later.
+    Order o;
+    o.id = nextOrderId_++;
+    o.token = esp_random() | 1u;
+    o.createdMs = nowMs;
+    o.paid = true;
+    o.req = req;
+    if (orders_.size() >= kMaxOrders) {
+      auto oldest = std::find_if(orders_.begin(), orders_.end(), [](const Order& x) { return !x.paid; });
+      if (oldest != orders_.end()) orders_.erase(oldest);
+    }
+    orders_.push_back(o);
+    broadcastOrders(nowMs);
+    reply(client, msg::error("restart_failed", String("เริ่มใหม่ไม่สำเร็จ เก็บไว้เป็นรายการ #") + o.id +
+                                                   " (จ่ายแล้ว) ให้พนักงานกดเริ่มจากหน้าผู้ดูแล"));
+  }
 }
 
 // ---------------------------------------------------------------- paid orders
@@ -687,7 +825,6 @@ void App::expireOrders(uint32_t nowMs) {
 void App::onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd, uint32_t nowMs) {
   if (strcmp(type, "order") == 0) {
     if (!settings_.pricing.enabled) return reply(client, msg::error("pricing_off", "ระบบราคาปิดอยู่ กด START ได้เลย"));
-    if ((cmd["mode"] | 1) == 3) return reply(client, msg::error("ipsc_free", "โหมด IPSC ไม่คิดเงิน กด START ได้เลย"));
     Order o;
     if (!priceRequest(client, cmd, o.req)) return;
     if (orders_.size() >= kMaxOrders) {
@@ -706,8 +843,21 @@ void App::onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     Order* o = findOrder(cmd["id"] | 0UL);
     if (o == nullptr) return reply(client, msg::error("order_gone", "ไม่พบรายการนี้ (ถูกยกเลิกหรือหมดเวลา)"));
     if (!isStaff(client, cmd)) return reply(client, msg::error("payment_pin", "PIN พนักงานไม่ถูกต้อง"));
+    // How the money came in, for the takings by cash / transfer. Older pages send none.
+    game::PayMethod how = game::PayMethod::Unknown;
+    game::parsePayMethod(cmd["method"] | "", how);
     o->paid = true;
+    o->req.sale.pay = how;
     reply(client, msg::ok(type, "ยืนยันรับเงินแล้ว ผู้เล่นกด START ได้เลย"));
+    broadcastOrders(nowMs);
+  } else if (strcmp(type, "order_want") == 0) {
+    // The customer picked how they will pay (so staff know to expect cash).
+    Order* o = findOrder(cmd["id"] | 0UL);
+    if (o == nullptr || o->paid) return;
+    if ((cmd["token"] | 0UL) != o->token && !isStaff(client, cmd)) return;
+    game::PayMethod how = game::PayMethod::Unknown;
+    if (!game::parsePayMethod(cmd["method"] | "", how) || how == o->want) return;
+    o->want = how;
     broadcastOrders(nowMs);
   } else if (strcmp(type, "order_cancel") == 0) {
     Order* o = findOrder(cmd["id"] | 0UL);
@@ -723,6 +873,13 @@ void App::onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     reply(client, msg::ok(type, "ยกเลิกรายการแล้ว"));
     broadcastOrders(nowMs);
   }
+}
+
+void App::payImageChanged(uint32_t version) {
+  settings_.pricing.payImageVer = version;
+  toAdmins(msg::settings(settings_));
+  web_.broadcast(msg::publicConfig(settings_));
+  cloud_.publishHello(msg::hello(settings_, false));
 }
 
 // ---------------------------------------------------------------- members
@@ -825,6 +982,11 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
   const bool idle = !engine_.isActive();
   String error;
 
+  const Role need = requiredRole(type);
+  if (roleOf(client) < need) {
+    return reply(client, msg::error("forbidden", String("ต้องเป็น") + roleName(need) + "ขึ้นไปจึงทำได้"));
+  }
+
   if (strcmp(type, "member_search") == 0 || strcmp(type, "member_reset_pin") == 0 ||
       strcmp(type, "member_delete_admin") == 0) {
     onMemberAdminCommand(client, type, cmd);
@@ -889,6 +1051,10 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       web_.broadcast(msg::publicConfig(settings_));
       cloud_.publishHello(msg::hello(settings_, false));
     }
+  } else if (strcmp(type, "pay_image_delete") == 0) {
+    storage::data().remove(WebServer::kPayImagePath);
+    payImageChanged(0);
+    reply(client, msg::ok(type, "ลบรูปรับเงินแล้ว"));
   } else if (strcmp(type, "save_pricing") == 0) {
     if (!idle) return reply(client, msg::error("busy", "แก้ราคาได้เฉพาะตอนไม่มีเกม"));
     if (!settings_.applyPricing(cmd["pricing"], error)) return reply(client, msg::error("invalid", error));
@@ -929,9 +1095,31 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       reply(client, msg::ok(type, "บันทึกแล้ว รีสตาร์ท hub เพื่อเชื่อมต่อ WiFi ร้านและ Firebase"));
       reply(client, msg::settings(settings_));
     }
-  } else if (strcmp(type, "set_pin") == 0) {
-    if (!settings_.applyPin(cmd["pin"] | "", error)) return reply(client, msg::error("invalid", error));
-    if (persist(client)) reply(client, msg::ok(type, "เปลี่ยน PIN แล้ว"));
+  } else if (strcmp(type, "set_pins") == 0 || strcmp(type, "set_pin") == 0) {
+    // set_pin: older admin pages, one PIN = the director's.
+    JsonDocument d;
+    if (strcmp(type, "set_pin") == 0) d["director"] = cmd["pin"] | "";
+    JsonObjectConst in = strcmp(type, "set_pin") == 0 ? d.as<JsonObjectConst>() : cmd["pins"].as<JsonObjectConst>();
+    const StaffPins before = settings_.pins;
+    if (!settings_.applyPins(in, error)) return reply(client, msg::error("invalid", error));
+    if (persist(client)) {
+      // Other phones signed in with a PIN that just changed must sign in again.
+      auto changed = [&](Role r) {
+        const StaffPins& now = settings_.pins;
+        return r == Role::Staff ? before.staff != now.staff
+               : r == Role::Manager ? before.manager != now.manager
+                                    : before.director != now.director;
+      };
+      for (auto it = admins_.begin(); it != admins_.end();) {
+        if (it->client != client && changed(it->role)) {
+          web_.sendTo(it->client, msg::authResult(0));
+          it = admins_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      reply(client, msg::ok(type, "เปลี่ยน PIN แล้ว"));
+    }
   } else if (strcmp(type, "reboot_hub") == 0) {
     reply(client, msg::ok(type, "กำลังรีสตาร์ท hub"));
     rebootAtMs_ = nowMs + 500;
@@ -943,8 +1131,40 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     reply(client, msg::ok(type, "ล้างประวัติเกมในบอร์ดแล้ว (SD card ไม่ถูกลบ)"));
     web_.broadcast(msg::historyCleared());
     sendStorageStatus();
+  } else if (strcmp(type, "delete_games") == 0) {
+    // Chosen games, everywhere they are kept: the board, the SD card and the cloud.
+    std::vector<uint32_t> ids;
+    for (JsonVariantConst v : cmd["ids"].as<JsonArrayConst>()) {
+      const uint32_t id = v | 0UL;
+      if (id > 0) ids.push_back(id);
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    if (ids.empty()) return reply(client, msg::error("bad_request", "ยังไม่ได้เลือกเกม"));
+    if (ids.size() > kMaxDeleteGames) {
+      return reply(client, msg::error("bad_request", String("ลบได้ครั้งละไม่เกิน ") + kMaxDeleteGames + " เกม"));
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> played;  // (game id, member id)
+    if (storageOk_ && history_.remove(ids, played) < 0) {
+      return reply(client, msg::error("storage", "ลบเกมในบอร์ดไม่สำเร็จ"));
+    }
+    const bool card = archive_.status().mounted;
+    archive_.remove(ids);
+    cloud_.deleteGames(ids);
+    for (const auto& gm : played) {
+      const game::Member* m = members_.book().find(gm.second);
+      if (m == nullptr) continue;
+      char gameKey[12];
+      snprintf(gameKey, sizeof(gameKey), "g%06lu", static_cast<unsigned long>(gm.first));
+      cloud_.publishPath(String("members/") + m->key.c_str() + "/games/" + gameKey, "null");
+    }
+    Serial.printf("# admin: deleted %u game(s)\n", static_cast<unsigned>(ids.size()));
+    reply(client, msg::ok(type, String("ลบ ") + ids.size() + " เกมแล้ว" +
+                                    (card ? "" : " (ไม่พบ SD card: เกมที่อยู่บนการ์ดยังไม่ถูกลบ)")));
+    web_.broadcast(msg::gamesDeleted(ids));
+    sendStorageStatus();
   } else if (strcmp(type, "factory_reset") == 0) {
-    // Settings (Wi-Fi, PIN, prices, tuning, cloud login), members and the board's games.
+    // Settings (Wi-Fi, PIN, prices, payment picture, tuning, cloud login), members and the board's games.
     // The SD archive and the id floor stay, so game ids never repeat.
     // From the public site nobody may be at the range: keep the hub's Wi-Fi and its
     // internet login so it comes back online (and reachable) after the restart.
@@ -952,6 +1172,7 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     fs::FS& fs = storage::data();
     history_.clear();
     fs.remove(MemberStore::kPath);
+    fs.remove(WebServer::kPayImagePath);
     const bool remote = client == kCloudClient;
     if (remote) {
       HubSettings fresh;
@@ -962,8 +1183,8 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       fs.remove("/settings.json");  // hub_settings.cpp kPath
     }
     Serial.printf("# admin: factory reset%s, restarting\n", remote ? " (kept Wi-Fi and internet)" : "");
-    reply(client, msg::ok(type, remote ? "รีเซ็ตแล้ว (คง WiFi และการต่อเน็ตไว้) PIN กลับเป็น 1234 hub จะรีสตาร์ท"
-                                       : "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN 1234"));
+    reply(client, msg::ok(type, remote ? "รีเซ็ตแล้ว (คง WiFi และการต่อเน็ตไว้) PIN กลับเป็นค่าเริ่มต้น (เจ้าของ 1922) hub จะรีสตาร์ท"
+                                       : "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN เจ้าของ 1922"));
     rebootAtMs_ = nowMs + (remote ? 6000 : 1500);
   } else if (strcmp(type, "cloud_wipe") == 0) {
     // From the range's admin page: the phone there has no internet, so the hub clears it.
@@ -1127,25 +1348,32 @@ void App::onGameEvent(const GameEvent& event) {
 
 void App::onGameFinished(const GameResult& result) {
   const uint64_t ts = epochNow(millis());
-  if (result.mode == GameMode::Ipsc) {
-    // Practice: the summary goes to the screens and live viewers only, never to the
-    // history, the SD archive, the takings or a member's games.
-    const String message = msg::resultMessage(result, 0, ts);
-    web_.broadcast(message);
-    cloud_.publishLiveResult(message);
+  if (result.sale.test) {
+    // Hardware test: the summary goes to the screens only, never to the history, the
+    // SD archive, the takings or the cloud.
+    web_.broadcast(msg::resultMessage(result, 0, ts));
     return;
   }
   const uint32_t id = history_.nextId();
   JsonDocument doc;
   msg::result(doc.to<JsonObject>(), result, id, ts);
+  // Stopped by an interruption and played again (the new game has "ref" = this id).
+  if (restarting_) doc["restarted"] = true;
   String line;
   serializeJson(doc, line);
   if (storageOk_ && !history_.append(line)) {
     web_.broadcast(msg::error("storage", "บันทึกประวัติไม่สำเร็จ"));
   }
   archive_.submit(line);
-  const String message = msg::resultMessage(result, id, ts);
-  web_.broadcast(message);
+  {
+    // The screens get exactly what was saved (including "restarted").
+    JsonDocument m;
+    m["t"] = "result";
+    m["game"] = doc.as<JsonObject>();
+    String message;
+    serializeJson(m, message);
+    web_.broadcast(message);
+  }
   char gameKey[12];
   snprintf(gameKey, sizeof(gameKey), "g%06lu", static_cast<unsigned long>(id));
   if (cloud_.enabled()) {

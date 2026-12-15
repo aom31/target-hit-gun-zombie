@@ -12,10 +12,10 @@
   // ------------------------------------------------------------------ constants
 
   // Zone 3 is both legs: two plates that light together, either one scores.
-  const ZONES = ['หัว', 'อก', 'ขา', 'แขนซ้าย', 'แขนขวา'];
+  const ZONES = ['หัว', 'อก', 'ขา', 'ไหล่', 'แขน'];
   const GUN_KINDS = { long: 'ปืนยาว', short: 'ปืนสั้น', electric: 'ปืนไฟฟ้า' };
-  // Game mode "IPSC test speed" (sport practice): every zone lights at once, two hits
-  // put one out, the run ends when all are out. Free, never in the history.
+  // Game mode "IPSC test speed": every zone lights at once, two hits put one out, the
+  // run ends when all are out. Sold, saved and ranked like the others, by fastest time.
   const IPSC = 3;
   // Targets a game shows (per player in a duel): the level's pace times the play
   // time, whatever the shooting speed. Same formula as targetCount() in lib/game/game_types.h.
@@ -94,7 +94,7 @@
   const fmtDate = (ts) =>
     ts ? new Date(ts).toLocaleString(window.I18N.locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const modeName = (m) =>
-    m === 2 || m === 'duel' ? t('เล่น 2 คน') : m === IPSC || m === 'ipsc' ? t('โหมด IPSC (ซ้อมกีฬา)') : t('เล่นคนเดียว');
+    m === 2 || m === 'duel' ? t('เล่น 2 คน') : m === IPSC || m === 'ipsc' ? 'IPSC test speed' : t('เล่นคนเดียว');
   // IPSC times: seconds with hundredths, minutes added past one minute.
   const fmtStopwatch = (ms) => {
     const v = Math.max(0, ms || 0) / 1000;
@@ -111,6 +111,29 @@
   const pricingOn = () => Boolean(pricing()?.enabled);
   const gunList = () => pricing()?.guns ?? [];
   const durationsOffered = () => (pricing()?.durations_s?.length ? pricing().durations_s : DURATIONS);
+  // Staff levels: the hub tells the level from the PIN and enforces it; the pages only
+  // hide what a level cannot do (src/hub/app.cpp requiredRole).
+  const ROLE = { staff: 1, manager: 2, director: 3 };
+  const ROLE_NAMES = ['', 'พนักงาน', 'ผู้จัดการ', 'เจ้าของ'];
+  const ROLE_ICONS = ['', 'user-round', 'user-cog', 'crown']; // Lucide
+  // Badge colours per level (Tailwind, see tools/web-vendor/tailwind.css).
+  const ROLE_TONES = ['', 'tw:text-ice tw:border-ice/50', 'tw:text-toxic tw:border-toxic/50', 'tw:text-gold tw:border-gold/55'];
+  const ROLE_SUMMARY = [
+    '',
+    'รับชำระเงิน ค้นหาสมาชิก ดูสถานะหุ่น ทดสอบ crosstalk',
+    '+ ลบสมาชิก ตั้งจุดยิง แก้ threshold ทดสอบไฟและยิงจำลอง',
+    'ทุกอย่าง: ราคา กติกา ระบบ PIN ลบประวัติ และเล่นฟรีได้ทุกโหมด',
+  ];
+  const roleBadge = (r) =>
+    `<span class="tw:inline-flex tw:w-fit tw:items-center tw:gap-1.5 tw:rounded-full tw:border tw:px-3 tw:py-1 tw:text-lg tw:font-extrabold ${ROLE_TONES[r]}">${icon(
+      ROLE_ICONS[r],
+    )} ${ROLE_NAMES[r]}</span>`;
+  const ROLE_HINTS = [
+    '',
+    'รับชำระเงิน ค้นหาสมาชิก ดูสถานะหุ่น กระพริบไฟ/calibrate/รีสตาร์ทหุ่น ทดสอบ crosstalk',
+    'จัดการหน้าร้านและหุ่น: ลบสมาชิก ตั้งจุดยิง แก้ threshold ทดสอบไฟและยิงจำลอง',
+    'เข้าถึงทุกหัวข้อ: ราคา กติกา ระบบ PIN ลบประวัติ ล้างข้อมูล และเล่นฟรี',
+  ];
   const baht = (n) => `${Number(n || 0).toLocaleString('th-TH')} ${t('บาท')}`;
   // Where a paying customer is: 1 choose, 2 pay, 3 play.
   const steps = (at) =>
@@ -599,6 +622,7 @@
           if (!sale) continue;
           g.charged = !!sale.charged;
           g.price = sale.price ?? 0;
+          if (sale.pay) g.pay = sale.pay;
           g.players.forEach((p, i) => (p.price = sale.prices?.[i] ?? 0));
         }
       } catch (err) {
@@ -650,6 +674,7 @@
       this.idToken = idToken;
       this.expires = Date.now() + (Number(expiresIn) || 3600) * 1000 - 60000;
       S.admin = true;
+      S.role = ROLE.director; // the public site's admins are the owners
       S.history = null; // reload with the sales (admins only)
     },
     // A valid ID token for admin-only reads (they last an hour).
@@ -709,6 +734,7 @@
       saved.set('cloudAdmin', { email: saved.get('cloudAdmin', null)?.email ?? '' });
       this.idToken = '';
       S.admin = false;
+      S.role = 0;
       S.history = null;
       render();
     },
@@ -723,6 +749,11 @@
 
   // ------------------------------------------------------------------ state
 
+  // Games an admin deleted this session. The hub deletes them from the board at once,
+  // from the SD card and the cloud a little later: keep them out of every list meanwhile.
+  const Deleted = new Set();
+  const notDeleted = (g) => !Deleted.has(g.id);
+
   const S = {
     connected: false,
     hello: null,
@@ -731,7 +762,8 @@
     busy: null,
     offset: 0,
     result: null,
-    admin: false,
+    admin: false, // signed in on the admin page (any level)
+    role: 0,      // 1 staff, 2 manager, 3 director (see ROLE)
     pin: null,
     settings: null,
     nodesDetail: [],
@@ -781,9 +813,10 @@
   const gameNodesOnline = () => [0, 1].every((l) => !laneUsed(l) || onlineIds().includes(l + 1));
   const anySim = () => S.nodes.some((n) => n.sim);
   // Tap-to-shoot on a lane: demo, admin with the toggle, or anyone while that mannequin is simulated.
-  const canTap = (lane) => DEMO || (S.admin && S.simTap) || !!S.nodes.find((n) => n.id === lane + 1)?.sim;
+  const canTap = (lane) => DEMO || (can(ROLE.manager) && S.simTap) || !!S.nodes.find((n) => n.id === lane + 1)?.sim;
   const gameActive = () => ['countdown', 'running', 'paused'].includes(S.game?.state);
   const send = (obj) => hub?.send(obj);
+  const can = (level) => S.admin && S.role >= level;
   const myOrder = () => (S.myOrder ? S.orders.find((o) => o.id === S.myOrder.id) ?? null : null);
   const memberById = (id) => S.members.find((m) => m.id === id) ?? null;
   function saveMembers() {
@@ -836,38 +869,66 @@
   // ------------------------------------------------------------------ rankings and stats
 
   // Games only compete with games played under the same rules.
+  // IPSC runs rank by time (lower is better), only against runs with the same number of
+  // targets: "ipsc|<targets>". The other modes rank by score: "mode|level|seconds".
   const Stats = {
     modeKey: (m) => (m === 2 || m === 'duel' ? 'duel' : m === IPSC || m === 'ipsc' ? 'ipsc' : 'solo'),
     diffKey: (d) => (typeof d === 'number' ? DIFFICULTY_KEYS[d] : d),
-    category(mode, difficulty, duration) {
+    category(mode, difficulty, duration, targets) {
+      if (this.modeKey(mode) === 'ipsc') return `ipsc|${targets}`;
       return `${this.modeKey(mode)}|${this.diffKey(difficulty)}|${duration}`;
     },
     categoryOf(g) {
-      return this.category(g.mode, g.difficulty, g.duration_s);
+      return this.category(g.mode, g.difficulty, g.duration_s, g.targets);
     },
+    timed: (category) => String(category).startsWith('ipsc|'),
     categoryLabel(key) {
       const [mode, diff, dur] = key.split('|');
+      if (mode === 'ipsc') return `IPSC test speed · ${t('{n} เป้า', { n: diff })}`;
       return `${modeName(mode)} · ${difficultyName(diff)} · ${t('{s} วิ', { s: dur })}`;
     },
-    // One row per player per finished game.
+    // One row per player per finished game. IPSC rows carry the run's time (time_ms).
     entries(history = S.history ?? []) {
       const rows = [];
       for (const g of history) {
         if (g.ended !== 'finished') continue;
+        const time = g.mode === 'ipsc' ? { time_ms: g.elapsed_ms } : {};
         g.players.forEach((p, i) =>
-          rows.push({ ...p, id: g.id, ts: g.ts, player: i, category: this.categoryOf(g), won: g.winner === i }),
+          rows.push({ ...p, ...time, id: g.id, ts: g.ts, player: i, category: this.categoryOf(g), won: g.winner === i }),
         );
       }
       return rows;
     },
+    // A player of a game as a board row (adds the IPSC time).
+    rowOf(g, p) {
+      return g.mode === 'ipsc' || g.mode === IPSC ? { ...p, time_ms: g.elapsed_ms } : p;
+    },
+    // Negative when a is better than b.
+    compare(a, b) {
+      if (a.time_ms != null || b.time_ms != null) return (a.time_ms ?? Infinity) - (b.time_ms ?? Infinity) || a.id - b.id;
+      return b.score - a.score || b.accuracy_pct - a.accuracy_pct || a.rt_avg_ms - b.rt_avg_ms || a.id - b.id;
+    },
+    // Strictly better result (a score or an IPSC time); equal is not better.
+    beats(a, b) {
+      if (a.time_ms != null || b.time_ms != null) return (a.time_ms ?? Infinity) < (b.time_ms ?? Infinity);
+      return a.score > b.score;
+    },
+    // How the result reads: "1234" points or "12.34" seconds.
+    value: (r) => (r.time_ms != null ? fmtStopwatch(r.time_ms) : String(r.score)),
+    valueText: (r) => (r.time_ms != null ? fmtSplit(r.time_ms) : t('{score} แต้ม', { score: r.score })),
+    // How far a is from b, readable: "+12 แต้ม" / "0.53 วิ".
+    gap(a, b) {
+      if (a.time_ms != null || b.time_ms != null) return fmtSplit(Math.abs((a.time_ms ?? 0) - (b.time_ms ?? 0)));
+      return t('{score} แต้ม', { score: Math.abs(a.score - b.score) });
+    },
     board(category, history) {
       return this.entries(history)
         .filter((r) => r.category === category)
-        .sort((a, b) => b.score - a.score || b.accuracy_pct - a.accuracy_pct || a.rt_avg_ms - b.rt_avg_ms || a.id - b.id);
+        .sort((a, b) => this.compare(a, b));
     },
-    // Where a score would land on a board (1-based); ties rank together.
-    rankFor(board, score, exceptId) {
-      return 1 + board.filter((r) => r.score > score && r.id !== exceptId).length;
+    // Where a result would land on a board (1-based); ties rank together.
+    rankFor(board, row, exceptId) {
+      return 1 + board.filter((r) => this.beats(r, row) && r.id !== exceptId).length;
     },
     grade(p) {
       const targets = p.hits + p.misses;
@@ -889,10 +950,13 @@
         p.shots += r.hits + r.wrong;
         p.wins += r.won ? 1 : 0;
         p.last = Math.max(p.last, r.ts || r.id);
-        if (!p.best || r.score > p.best.score) p.best = r;
+        // Best by points; an IPSC-only player shows their best time.
+        if (!p.best || (p.best.time_ms != null && r.time_ms == null) || ((p.best.time_ms == null) === (r.time_ms == null) && this.beats(r, p.best))) {
+          p.best = r;
+        }
         by.set(r.name, p);
       }
-      return [...by.values()].sort((a, b) => b.best.score - a.best.score);
+      return [...by.values()].sort((a, b) => (a.best.time_ms != null) - (b.best.time_ms != null) || this.compare(a.best, b.best));
     },
     categories() {
       const counts = new Map();
@@ -903,7 +967,7 @@
       if (S.history && !force) return S.history;
       S.historyLoading ??= hub
         .history()
-        .then((h) => (S.history = h))
+        .then((h) => (S.history = h.filter(notDeleted)))
         .catch(() => (S.history ??= []))
         .finally(() => (S.historyLoading = null));
       return S.historyLoading;
@@ -929,6 +993,7 @@
           if (m.lane_zones) S.hello.lane_zones = m.lane_zones;
         }
         if (route() === 'setup') render();
+        if (route() === 'pay') Views.pay.update(); // payment options or picture changed
         break;
       case 'state':
         onState(m);
@@ -970,14 +1035,21 @@
         if (route() === 'poster') render();
         if (route() === 'admin') Admin.fillForms();
         break;
-      case 'auth':
+      case 'auth': {
+        const was = S.admin;
         S.admin = m.ok;
+        // Hubs from before staff levels send no role: their one PIN could do everything.
+        S.role = m.ok ? m.role ?? ROLE.director : 0;
         if (!m.ok) {
           S.pin = null;
-          toast(t('PIN ไม่ถูกต้อง'), 'bad');
+          // A logout, or another phone changed this PIN.
+          toast(was ? t('ออกจากระบบแล้ว') : t('PIN ไม่ถูกต้อง'), was ? '' : 'bad');
+        } else if (!was) {
+          toast(`เข้าสู่ระบบเป็น${ROLE_NAMES[S.role]}`, 'ok');
         }
-        if (route() === 'admin' || route() === 'poster') render();
+        if (['admin', 'poster', 'setup', 'history', 'game', 'report'].includes(route())) render();
         break;
+      }
       case 'error':
         if (m.code?.startsWith('member_') || m.code === 'consent') S.memberSlot = null;
         // A stale sign-in: re-check them all so the hub drops the stale ones (member_invalid).
@@ -991,6 +1063,13 @@
         break;
       case 'ok':
         if (m.msg) toast(tHub(m.msg), 'ok');
+        break;
+      case 'games_deleted':
+        for (const id of m.ids ?? []) Deleted.add(id);
+        S.history = S.history?.filter(notDeleted) ?? null;
+        if (Sales.data) Sales.data.rows = Sales.data.rows.filter(notDeleted);
+        if (route() === 'game' && Deleted.has(Number(hashParts()[1]))) go('history');
+        else if (['home', 'history', 'report', 'ranking', 'challenge', 'players', 'screen', 'me'].includes(route())) render();
         break;
       case 'history_cleared':
         S.history = null;
@@ -1021,12 +1100,17 @@
   }
 
   async function onResult(game) {
+    if (game.restarted) {
+      // Saved as stopped and started again: the play screen carries on with the new run.
+      await Stats.load(true);
+      return;
+    }
     const watching = route() === 'play' || route() === 'result';
     S.result = game;
     keepAwake(false);
     if (watching && game.ended === 'finished') Sound.end();
-    if (game.mode === 'ipsc') {
-      // Practice is never saved: nothing to reload.
+    if (game.test) {
+      // The admin's hardware test is never saved: nothing to reload.
       if (watching) go('result');
       return;
     }
@@ -1040,6 +1124,7 @@
     // Clock sync: the hub's millis() against our performance.now().
     S.offset = m.now - performance.now();
     const prev = S.game?.state;
+    S.lastRun = S.game?.run;
     S.game = m.game;
     S.nodes = m.nodes;
     S.busy = m.busy;
@@ -1048,7 +1133,8 @@
     const now = m.game.state;
     if (now !== prev) {
       if (now === 'countdown' || now === 'running' || now === 'paused') {
-        if (prev == null || prev === 'idle' || prev === 'finished') {
+        // A restart goes straight from paused to a new countdown: the run id tells.
+        if (prev == null || prev === 'idle' || prev === 'finished' || S.lastRun !== m.game.run) {
           S.feed = [];
           S.ipscShots = [];
           S.combos = (m.game.players ?? []).map(() => ({ streak: 0, best: 0 }));
@@ -1058,7 +1144,7 @@
         // A customer still paying stays on the payment screen while someone else plays.
         const paying = route() === 'pay' && myOrder() && !S.startedHere;
         if (route() !== 'play' && !paying) go('play');
-        if (S.startedHere && m.game.mode !== IPSC) clearMyOrder();
+        if (S.startedHere) clearMyOrder();
       }
       if (now === 'idle' && route() === 'play') go('home');
       const ipsc = m.game.mode === IPSC;
@@ -1183,7 +1269,10 @@
 
   function onStatus(connected) {
     S.connected = connected;
-    if (!connected && !CLOUD) S.admin = false; // cloud admin is a Firebase login, not the hub link
+    if (!connected && !CLOUD) {
+      S.admin = false; // cloud admin is a Firebase login, not the hub link
+      S.role = 0;
+    }
     updateChrome();
     if (connected && route() === 'admin') render();
   }
@@ -1223,27 +1312,106 @@
   // ------------------------------------------------------------------ shared widgets
 
   // Line icons (24x24, stroke = currentColor), shapes adapted from Lucide (ISC licence).
-  const ICON_PATHS = {
-    target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/>',
-    swords: '<path d="M14.5 17.5 3 6V3h3l11.5 11.5M13 19l6-6M16 16l4 4M19 21l2-2M9.5 6.5 21 18v3h-3l-3.5-3.5M11 5 5 11M8 8 4 4M5 3 3 5"/>',
-    trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
-    flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.4-.5-2-1-3-1.1-2.1-.2-4.1 2-6 .5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.2.4-2.3 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
-    history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3.5 2"/>',
-    chevron: '<path d="m9 6 6 6-6 6"/>',
-    up: '<path d="m6 15 6-6 6 6"/>',
-    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
-    crown: '<path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5z"/>',
-    skull: '<path d="M12 3a8 8 0 0 0-8 8c0 2.6 1.3 4.6 3 6v3h10v-3c1.7-1.4 3-3.4 3-6a8 8 0 0 0-8-8z"/><circle cx="9" cy="12" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><path d="M10 20v-2M14 20v-2"/>',
-    x: '<path d="M18 6 6 18M6 6l12 12"/>',
-    sound: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
-    mute: '<path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="m16 9 6 6M22 9l-6 6"/>',
-    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-    download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
-    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
-    replay: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="m10 9 5 3-5 3z" fill="currentColor"/>',
+  // Icons are Lucide (https://lucide.dev/icons), from web/vendor/lucide-icons.js: only the
+  // icons used here are bundled. icon() takes a Lucide name, or one of the short names
+  // below. tools/web-vendor/build.mjs bundles every icon name written literally in an icon call, plus all of
+  // this list, so an icon picked through a variable must be listed here. New icon: `make vendor`.
+  const ICON_ALIAS = {
+    // chosen at runtime (staff levels, admin tabs)
+    'user-round': 'user-round',
+    'user-cog': 'user-cog',
+    store: 'store',
+    crosshair: 'crosshair',
+    tags: 'tags',
+    settings: 'settings',
+    // short names
+    target: 'target',
+    swords: 'swords',
+    trophy: 'trophy',
+    flame: 'flame',
+    history: 'history',
+    chevron: 'chevron-right',
+    up: 'chevron-up',
+    bolt: 'zap',
+    crown: 'crown',
+    skull: 'skull',
+    x: 'x',
+    trash: 'trash-2',
+    sound: 'volume-2',
+    mute: 'volume-x',
+    clock: 'clock',
+    download: 'download',
+    share: 'share-2',
+    replay: 'rotate-ccw',
   };
-  const icon = (name, cls = '') =>
-    `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
+  const svgAttrs = (attrs) => Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(' ');
+  const icon = (name, cls = '') => {
+    const node = window.LUCIDE_ICONS?.[ICON_ALIAS[name] ?? name] ?? [];
+    return `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${node
+      .map(([tag, attrs]) => `<${tag} ${svgAttrs(attrs)}/>`)
+      .join('')}</svg>`;
+  };
+
+  // Dialogs: SweetAlert2 (web/vendor/sweetalert2.min.js) in the app's look. If it did not
+  // load, the browser's own confirm/prompt stand in, so a question is never skipped.
+  const Dialog = {
+    swal(opts) {
+      const danger = opts.danger;
+      return window.Swal.fire({
+        theme: 'dark',
+        buttonsStyling: false,
+        reverseButtons: true,
+        focusCancel: Boolean(danger),
+        showCancelButton: true,
+        cancelButtonText: t('ยกเลิก'),
+        ...opts,
+        customClass: {
+          popup: 'swal-app',
+          title: 'swal-app-title',
+          htmlContainer: 'swal-app-text',
+          confirmButton: `btn ${danger ? 'danger' : 'primary'}`,
+          cancelButton: 'btn ghost',
+          input: 'swal-app-input',
+          validationMessage: 'swal-app-error',
+        },
+      });
+    },
+    // true when the person confirms.
+    async confirm(title, { text = '', html = '', ok = t('ตกลง'), danger = false, kind = danger ? 'warning' : 'question' } = {}) {
+      if (!window.Swal) return window.confirm?.([title, text].filter(Boolean).join('\n')) !== false;
+      const r = await this.swal({ title, ...(html ? { html } : { text }), icon: kind, confirmButtonText: ok, danger });
+      return r.isConfirmed;
+    },
+    // The text entered, or null when cancelled. check(value) returns an error message or ''.
+    async prompt(title, { text = '', input = 'text', value = '', ok = t('ตกลง'), danger = false, attrs = {}, check } = {}) {
+      if (!window.Swal) {
+        const v = window.prompt?.([title, text].filter(Boolean).join('\n'), value);
+        return v == null || (check && check(v.trim())) ? null : v.trim();
+      }
+      const r = await this.swal({
+        title,
+        text,
+        input,
+        inputValue: value,
+        inputAttributes: { autocomplete: 'off', ...attrs },
+        confirmButtonText: ok,
+        danger,
+        inputValidator: (v) => (check ? check(String(v ?? '').trim()) || null : null),
+      });
+      return r.isConfirmed ? String(r.value ?? '').trim() : null;
+    },
+    // Destructive: the person types a word to confirm, not just a tap.
+    async typed(title, word, text = '') {
+      const v = await this.prompt(title, {
+        text: `${text ? `${text} · ` : ''}ย้อนกลับไม่ได้ · พิมพ์คำว่า "${word}" เพื่อยืนยัน`,
+        ok: 'ยืนยัน',
+        danger: true,
+        attrs: { placeholder: word },
+        check: (x) => (x === word ? '' : `พิมพ์ "${word}" ให้ตรง`),
+      });
+      return v === word;
+    },
+  };
 
   // Front view, as the shooter sees it (matches the hardware wiring sheet).
   // Plates per zone: rects (zone 3 has one per leg), label spots, and the reticle centre.
@@ -1282,6 +1450,35 @@
     </svg>`;
   }
 
+  // A photo from the phone as a JPEG small enough for the hub (payment picture):
+  // longest side at most maxSide, lowering the quality until it fits maxBytes.
+  async function shrinkToJpeg(file, maxSide, maxBytes) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((ok, bad) => {
+        const i = new Image();
+        i.onload = () => ok(i);
+        i.onerror = bad;
+        i.src = url;
+      });
+      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; // transparent PNGs: QR codes need a light background
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      for (const q of [0.92, 0.85, 0.75, 0.65, 0.5]) {
+        const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
+        if (blob && blob.size <= maxBytes) return blob;
+      }
+      throw new Error('too big');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   // Plain SVG QR code, generated offline by vendor/qrcode.js.
   function qrSvg(text, size = 200) {
     if (typeof window.qrcode !== 'function') return '';
@@ -1312,6 +1509,8 @@
           p.name, p.score, p.hits, p.misses, p.wrong, p.accuracy_pct, p.rt_avg_ms, p.rt_best_ms,
           p.zone_hits, p.zone_points, p.gun || '', st[i].rank, st[i].total, st[i].record ? 1 : 0,
         ]),
+        // IPSC: the run's time, the targets and every shot.
+        ...(g.mode === 'ipsc' ? { x: g.elapsed_ms, n: g.targets, k: g.shots ?? [] } : {}),
       };
       let bin = '';
       new TextEncoder().encode(JSON.stringify(c)).forEach((b) => (bin += String.fromCharCode(b)));
@@ -1329,6 +1528,7 @@
             zone_hits: a[8], zone_points: a[9], ...(a[10] ? { gun: a[10] } : {}),
           })),
           standings: c.p.map((a) => ({ rank: a[11], total: a[12], record: Boolean(a[13]) })),
+          ...(c.m === 'ipsc' ? { elapsed_ms: c.x, targets: c.n, shots: c.k ?? [] } : {}),
         };
       } catch {
         return null;
@@ -1352,19 +1552,20 @@
 
   function currentCategory() {
     const st = S.setup;
+    if (st.mode === IPSC) return Stats.category(IPSC, 0, 0, ipscTargetCount());
     const duration = st.trial && pricingOn() ? pricing().trial_s : st.duration;
     return Stats.category(st.mode, st.difficulty, duration);
   }
 
   // Board, rank and records for one player of one game.
   function standing(game, playerIndex) {
-    const p = game.players[playerIndex];
+    const p = Stats.rowOf(game, game.players[playerIndex]);
     const category = Stats.categoryOf(game);
     // A card opened from a QR link carries the rank it had at the range.
     const carried = game.standings?.[playerIndex];
     if (carried) return { p, category, rank: carried.rank, total: carried.total, record: carried.record, pb: null, grade: Stats.grade(p) };
     const board = Stats.board(category);
-    const rank = Stats.rankFor(board, p.score, game.id);
+    const rank = Stats.rankFor(board, p, game.id);
     const others = board.filter((r) => r.id !== game.id || r.player !== playerIndex);
     const pb = Stats.personalBest(p.name, category, game.id);
     return { p, category, rank, total: others.length + 1, record: rank === 1 && others.length > 0, pb, grade: Stats.grade(p) };
@@ -1372,10 +1573,15 @@
 
   function setChallenge(row) {
     const [mode, diff, duration] = row.category.split('|');
-    S.challenge = { score: row.score, name: row.name, category: row.category };
-    S.setup.mode = mode === 'duel' ? 2 : mode === 'ipsc' ? IPSC : 1;
-    S.setup.difficulty = DIFFICULTY_KEYS.indexOf(diff);
-    S.setup.duration = Number(duration);
+    S.challenge = { score: row.score, time_ms: row.time_ms, name: row.name, category: row.category };
+    if (mode === 'ipsc') {
+      // An IPSC run lights whatever zones are on: nothing else to choose.
+      S.setup.mode = IPSC;
+    } else {
+      S.setup.mode = mode === 'duel' ? 2 : 1;
+      S.setup.difficulty = DIFFICULTY_KEYS.indexOf(diff);
+      S.setup.duration = Number(duration);
+    }
     go('setup');
   }
 
@@ -1390,8 +1596,8 @@
             <circle cx="100" cy="100" r="92" class="r1"/><circle cx="100" cy="100" r="64" class="r2"/><circle cx="100" cy="100" r="34" class="r3"/>
             <path d="M100 0v40M100 160v40M0 100h40M160 100h40" class="r2"/><circle cx="100" cy="100" r="6" class="dot"/>
           </svg>
-          <span class="eyebrow">${icon('skull')} ZOMBIE TARGET CHALLENGE</span>
-          <h1 class="title">TARGET<br><em>RANGE</em></h1>
+          <span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span>
+          <h1 class="title">ZOMBIE<br><em>BLASTER</em></h1>
           <p class="tagline">${t('ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ')}</p>
         </section>
         ${active ? `<a class="btn primary huge block pulse" href="#play">${t('กลับไปที่เกม')}</a>` : ''}
@@ -1404,12 +1610,12 @@
           </button>
           <button class="mode duel" data-mode="2" type="button">
             <span class="mode-badge">${icon('swords')}</span>
-            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${t('คนละหุ่น เป้าลำดับเดียวกัน ใครแต้มสูงกว่าชนะ')}</span></span>
+            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${t('คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ')}</span></span>
             ${icon('chevron', 'go')}
           </button>
           <button class="mode ipsc" data-mode="${IPSC}" type="button">
             <span class="mode-badge">${icon('clock')}</span>
-            <span class="mode-text"><small>${t('โหมด IPSC · โหมดซ้อมกีฬา')}</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ไม่คิดเงิน')}</span></span>
+            <span class="mode-text"><small>${t('โหมด IPSC · โหมดกีฬา')}</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ')}</span></span>
             ${icon('chevron', 'go')}
           </button>
         </div>
@@ -1440,7 +1646,7 @@
         <div class="panel record-panel">
           <div class="row"><span class="eyebrow">TOP 3</span><span class="spacer"></span><span class="muted small">${Stats.categoryLabel(category)}</span></div>
           <ol class="mini-board">${top
-            .map((r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}</span><b class="num">${r.score}</b></a></li>`)
+            .map((r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}</span><b class="num">${Stats.value(r)}</b></a></li>`)
             .join('')}</ol>
           <div class="row">
             <button class="btn primary" type="button" id="beat-top">${icon('flame')} ${t('ท้าชิงอันดับ 1')}</button>
@@ -1485,11 +1691,15 @@
     if (ipscTargets) ipscTargets.textContent = ipscTargetsText();
   }
 
-  // IPSC setup: the targets a run will light, on the mannequins online now.
+  // IPSC setup: the targets a run will light, on the mannequins online now (the same
+  // count the hub will use, so it picks the board the run will rank on).
+  function ipscTargetCount() {
+    return onlineIds().reduce((n, id) => n + bits(laneZones(id - 1)), 0);
+  }
   function ipscTargetsText() {
     const lanes = onlineIds().map((id) => id - 1);
     if (!lanes.length) return '';
-    const targets = lanes.reduce((n, l) => n + bits(laneZones(l)), 0);
+    const targets = ipscTargetCount();
     return t('{n} เป้า · {shots} นัด · หุ่น {ids}', { n: targets, shots: targets * 2, ids: lanes.map((l) => l + 1).join(', ') });
   }
 
@@ -1498,13 +1708,21 @@
   Views.setup = {
     html() {
       const st = S.setup;
-      if (st.mode === IPSC) return this.ipscHtml();
+      const ipsc = st.mode === IPSC;
       const diff = S.hello?.game?.difficulty ?? [];
       const guns = gunList();
-      const paid = pricingOn();
+      const owner = pricingOn() && can(ROLE.director);
+      const free = owner && Boolean(st.free);
+      const paid = pricingOn() && !free;
       const offered = durationsOffered();
       if (!offered.includes(st.duration)) st.duration = offered.includes(60) ? 60 : offered[0];
-      if (!paid) st.trial = false;
+      if (!paid || ipsc) st.trial = false;
+      const ownerPanel = owner
+        ? `<div class="tw:grid tw:gap-1 tw:rounded-app tw:border tw:border-gold/45 tw:bg-panel tw:p-4">
+            <label class="toggle tw:text-gold"><input type="checkbox" id="free-play" ${free ? 'checked' : ''}> ${icon('crown')} ${t('เล่นฟรี ไม่คิดเงิน (เจ้าของ)')}</label>
+            <p class="muted small tw:m-0">${free ? t('เริ่มเกมได้ทันที ไม่ผ่านหน้าชำระเงิน บันทึกในประวัติว่าเล่นฟรี') : t('ปิดอยู่: คิดเงินตามปกติ')}</p>
+          </div>`
+        : '';
       st.guns = st.guns.map((g) => (g >= 0 && g < guns.length ? g : -1));
       const players = st.mode === 2 ? 2 : 1;
       // Choosing a gun never changes time or score; it sets the price and goes in the history.
@@ -1544,16 +1762,21 @@
              <p class="muted small">${t('ไม่เข้าสู่ระบบก็เล่นได้ แต่เกมจะไม่รวมในประวัติสมาชิก')}</p>`;
         return `<div class="player-slot stack"><span class="field-title">${title}</span>${body}${gunChips(i)}</div>`;
       };
-      const title = st.mode === 2 ? t('ดวล 2 คน') : t('เล่นคนเดียว');
-      return `
-        <h1 class="page-title">${title}</h1>
-        ${paid ? steps(1) : ''}
-        <div class="stack">
-          <div id="challenge-box"></div>
-          <div class="panel stack" id="players-panel">
-            ${Array.from({ length: players }, (_, i) => nameField(i)).join('<hr class="sep">')}
-          </div>
-          <div class="panel stack">
+      const title = ipsc ? 'IPSC test speed' : st.mode === 2 ? t('ดวล 2 คน') : t('เล่นคนเดียว');
+      // IPSC has no play time or level: it runs until every target is out.
+      const rulesPanel = ipsc
+        ? `<div class="panel stack ipsc-rules">
+            <h2>${t('กติกา')}</h2>
+            <ol class="rules">
+              <li>${t('กด START แล้วรอสัญญาณ ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลา')}</li>
+              <li>${t('ยิงโดน 2 นัดในเป้าเดียวกัน ไฟเป้านั้นจึงดับ')}</li>
+              <li>${t('จบเมื่อเป้าสุดท้ายดับ แล้วสรุปเวลารวม และเวลาห่างของแต่ละนัด แต่ละเป้า')}</li>
+              <li>${t('ยิ่งเร็วยิ่งขึ้นอันดับ (เทียบกับรอบที่มีจำนวนเป้าเท่ากัน)')}</li>
+            </ol>
+            <p class="hint"><b id="ipsc-targets"></b></p>
+            <p class="record-line" id="record-line"></p>
+          </div>`
+        : `<div class="panel stack">
             <h2>${t('เวลาเกม')}</h2>
             <div class="chips" id="durations">
               ${offered.map((d) => `<button class="chip" type="button" data-v="${d}" aria-pressed="${!st.trial && d === st.duration}">${t('{s} วิ', { s: d })}</button>`).join('')}
@@ -1569,7 +1792,17 @@
               ).join('')}
             </div>
             <p class="record-line" id="record-line"></p>
+          </div>`;
+      return `
+        <h1 class="page-title">${title}</h1>
+        ${paid ? steps(1) : ''}
+        <div class="stack">
+          <div id="challenge-box"></div>
+          ${ownerPanel}
+          <div class="panel stack" id="players-panel">
+            ${Array.from({ length: players }, (_, i) => nameField(i)).join('<hr class="sep">')}
           </div>
+          ${rulesPanel}
           ${
             paid
               ? `<div class="panel stack price-panel">
@@ -1579,31 +1812,7 @@
           </div>`
               : ''
           }
-          <button class="btn primary huge block" id="start-btn" type="button">${paid ? t('ไปหน้าชำระเงิน') : 'START'}</button>
-          <p class="hint" id="start-why" style="text-align:center"></p>
-          <a class="btn ghost block" href="#home">${t('กลับ')}</a>
-        </div>`;
-    },
-    // IPSC test speed: free practice, so no gun, time, level, price or member sign-in.
-    ipscHtml() {
-      return `
-        <h1 class="page-title">IPSC test speed</h1>
-        <p class="muted">${t('โหมด IPSC · โหมดซ้อมกีฬา · ไม่คิดเงิน ไม่บันทึกประวัติ')}</p>
-        <div class="stack">
-          <div class="panel stack ipsc-rules">
-            <h2>${t('กติกา')}</h2>
-            <ol class="rules">
-              <li>${t('กด START แล้วรอสัญญาณ ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลา')}</li>
-              <li>${t('ยิงโดน 2 นัดในเป้าเดียวกัน ไฟเป้านั้นจึงดับ')}</li>
-              <li>${t('จบเมื่อเป้าสุดท้ายดับ แล้วสรุปเวลารวม และเวลาห่างของแต่ละนัด แต่ละเป้า')}</li>
-            </ol>
-            <p class="hint"><b id="ipsc-targets"></b></p>
-          </div>
-          <div class="panel stack">
-            <span class="field-title">${t('ชื่อผู้ฝึก (ไม่บังคับ)')}</span>
-            <input type="text" id="name-0" class="name-input" maxlength="16" autocomplete="off" value="${esc(S.setup.names[0] ?? '')}">
-          </div>
-          <button class="btn primary huge block" id="start-btn" type="button">START</button>
+          <button class="btn primary huge block" id="start-btn" type="button">${paid ? t('ไปหน้าชำระเงิน') : free ? `START · ${t('ฟรี')}` : 'START'}</button>
           <p class="hint" id="start-why" style="text-align:center"></p>
           <a class="btn ghost block" href="#home">${t('กลับ')}</a>
         </div>`;
@@ -1611,6 +1820,7 @@
     // What each level gives for the chosen play time, so the customer sees it before paying.
     showTargets(root) {
       const st = S.setup;
+      if (st.mode === IPSC) return;
       const seconds = st.trial ? pricing().trial_s : st.duration;
       const diff = S.hello?.game?.difficulty ?? [];
       diff.forEach((d, i) => {
@@ -1619,24 +1829,19 @@
       });
     },
     mount(root) {
-      if (S.setup.mode === IPSC) {
-        $('#start-btn', root).addEventListener('click', startGame);
-        updateStartAvailability();
-        return;
-      }
       const refresh = () => {
         this.showTargets(root);
         this.refreshRecord(root);
       };
       const pick = (groupId, key) =>
-        $(`#${groupId}`, root).addEventListener('click', (ev) => {
+        $(`#${groupId}`, root)?.addEventListener('click', (ev) => {
           const chip = ev.target.closest('.chip');
           if (!chip) return;
           S.setup[key] = Number(chip.dataset.v);
           $$(`#${groupId} .chip`, root).forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
           refresh();
         });
-      $('#durations', root).addEventListener('click', (ev) => {
+      $('#durations', root)?.addEventListener('click', (ev) => {
         const chip = ev.target.closest('.chip');
         if (!chip) return;
         if (chip.id === 'trial-chip') {
@@ -1659,6 +1864,10 @@
         }),
       );
       $('#start-btn', root).addEventListener('click', startGame);
+      $('#free-play', root)?.addEventListener('change', (ev) => {
+        S.setup.free = ev.target.checked;
+        render();
+      });
       const panel = $('#players-panel', root);
       panel.addEventListener('input', (ev) => {
         if (ev.target.classList.contains('name-input')) S.setup.names[Number(ev.target.dataset.slot)] = ev.target.value;
@@ -1730,13 +1939,14 @@
       const category = currentCategory();
       const top = Stats.board(category)[0];
       $('#record-line', root).innerHTML = top
-        ? t('🏆 สถิติโหมดนี้: <b>{score}</b> แต้ม โดย {name}', { score: top.score, name: nameOf(top) })
+        ? t('🏆 สถิติโหมดนี้: <b>{score}</b> โดย {name}', { score: Stats.valueText(top), name: nameOf(top) })
         : t('ยังไม่มีใครเล่นโหมดนี้ เล่นก่อนได้อันดับ 1 ทันที');
       const c = S.challenge;
+      const goal = c && c.time_ms != null ? t('ทำเวลาให้เร็วกว่า {time}', { time: fmtSplit(c.time_ms) }) : c ? t('ทำให้ได้มากกว่า {score} แต้ม', { score: c.score }) : '';
       $('#challenge-box', root).innerHTML =
         c && c.category === category
           ? `<div class="panel challenge-panel"><span class="eyebrow">${icon('flame')} CHALLENGE</span>
-               <b>${t('ทำให้ได้มากกว่า {score} แต้ม', { score: c.score })}</b><span class="muted">${t('สถิติของ {name}', { name: nameOf(c) })}</span>
+               <b>${goal}</b><span class="muted">${t('สถิติของ {name}', { name: nameOf(c) })}</span>
                <button class="btn ghost small" type="button" id="drop-challenge">${t('ยกเลิกการท้าทาย')}</button></div>`
           : '';
     },
@@ -1750,20 +1960,22 @@
     const column = p.durations_s.indexOf(st.duration);
     const lines = [];
     let total = 0;
+    const ipsc = st.mode === IPSC;
     for (let i = 0; i < players; i++) {
       const gun = p.guns[st.guns[i]];
-      const price = st.trial ? p.trial_price : gun && column >= 0 ? gun.prices[column] ?? 0 : 0;
+      // IPSC: one price per player whatever the gun (the gun still goes in the history).
+      const price = ipsc ? p.ipsc_price ?? 0 : st.trial ? p.trial_price : gun && column >= 0 ? gun.prices[column] ?? 0 : 0;
       total += price;
       lines.push({ gun, price });
     }
-    return { seconds: st.trial ? p.trial_s : st.duration, lines, total, players };
+    return { seconds: st.trial ? p.trial_s : st.duration, lines, total, players, ipsc };
   }
 
   Views.setup.refreshPrice = function (root) {
     const box = $('#price-lines', root);
     if (!box || !pricingOn()) return;
     const q = quoteSetup();
-    const what = S.setup.trial ? t('ทดลองเล่น {s} วิ', { s: q.seconds }) : t('{s} วิ', { s: q.seconds });
+    const what = q.ipsc ? t('IPSC 1 รอบ') : S.setup.trial ? t('ทดลองเล่น {s} วิ', { s: q.seconds }) : t('{s} วิ', { s: q.seconds });
     box.innerHTML = `<ul class="price-lines">${q.lines
       .map(
         (l, i) => `<li><span>${q.players > 1 ? `${t('ผู้เล่น {n}', { n: i + 1 })} · ` : ''}${
@@ -1788,17 +2000,6 @@
 
   function startGame() {
     const st = S.setup;
-    if (st.mode === IPSC) {
-      // Free practice: no order, no price, the name is optional.
-      const input = $('#name-0');
-      if (input) st.names[0] = input.value.trim();
-      saved.set('names', st.names);
-      Sound.unlock();
-      S.startedHere = true;
-      keepAwake(true);
-      send({ t: 'start', mode: IPSC, players: [(st.names[0] ?? '').trim()] });
-      return;
-    }
     for (let i = 0; i < 2; i++) {
       const input = $(`#name-${i}`);
       if (input) st.names[i] = input.value.trim();
@@ -1822,7 +2023,8 @@
     }
     saved.set('guns', st.guns);
     saved.set('names', st.names);
-    const trial = pricingOn() && st.trial;
+    const free = pricingOn() && can(ROLE.director) && Boolean(st.free);
+    const trial = pricingOn() && st.trial && !free && st.mode !== IPSC;
     const request = {
       mode: st.mode,
       difficulty: st.difficulty,
@@ -1830,8 +2032,9 @@
       players: who,
       guns,
       trial,
+      ...(free ? { free: true } : {}),
     };
-    if (pricingOn()) {
+    if (pricingOn() && !free) {
       // Paid play: the hub prices it and holds it as an order until staff confirm the money.
       send({ t: 'order', ...request });
       return;
@@ -1847,9 +2050,24 @@
 
   // ------------------------------------------------------------------ views: pay
 
-  // Customer side of a paid game: amount + PromptPay QR, wait for staff to confirm
-  // the money, then START. The hub keeps the order, so a reload comes back here.
+  // How customers can pay, from the price settings: PromptPay QR for the exact amount,
+  // the shop's own payment picture (uploaded by the admin), cash to staff.
+  const payImageUrl = (p) => (DEMO ? p.pay_image_url ?? '' : `/pay-image?v=${p.pay_image}`);
+  function payOptions(p) {
+    return [
+      p.promptpay ? ['promptpay', t('พร้อมเพย์')] : null,
+      p.pay_image ? ['image', p.promptpay ? t('QR ของร้าน') : t('โอน / สแกน QR')] : null,
+      p.cash !== false ? ['cash', t('เงินสด')] : null,
+    ].filter(Boolean);
+  }
+  // What staff saw the money come in as: everything but cash is a transfer.
+  const payMethodOf = (option) => (option === 'cash' ? 'cash' : 'transfer');
+  const payName = (m) => (m === 'cash' ? 'เงินสด' : m === 'transfer' ? 'โอน' : 'ไม่ระบุ');
+
+  // Customer side of a paid game: amount + how to pay (QR / picture / cash), wait for
+  // staff to confirm the money, then START. The hub keeps the order, so a reload comes back here.
   Views.pay = {
+    choice: null, // { id, option } the customer's pick for their current order
     html() {
       return `<h1 class="page-title">${t('ชำระเงิน')}</h1><div id="pay-steps">${steps(2)}</div><div id="pay-body" class="stack">${loading()}</div>
         <a class="btn ghost block" href="#home">${t('กลับหน้าแรก')}</a>`;
@@ -1857,6 +2075,29 @@
     mount(root) {
       $('#pay-body', root).addEventListener('click', (ev) => this.onClick(ev));
       this.update();
+    },
+    option(o, options) {
+      const keys = options.map(([k]) => k);
+      if (this.choice?.id === o.id && keys.includes(this.choice.option)) return this.choice.option;
+      // After a reload: what this customer already told staff, else the first way on offer.
+      if (o.pay === 'cash' && keys.includes('cash')) return 'cash';
+      return keys[0] ?? null;
+    },
+    howToPay(o, p, option) {
+      const payee = p.payee ? `<br><b>${esc(p.payee)}</b>` : '';
+      switch (option) {
+        case 'promptpay':
+          return `<div class="pay-qr">${qrSvg(PromptPay.payload(p.promptpay, o.total), 240)}</div>
+             <p class="muted small center">${t('สแกนจ่ายด้วยแอปธนาคาร (พร้อมเพย์)')}${payee}</p>`;
+        case 'image':
+          return `<div class="pay-qr"><img class="pay-img" src="${esc(payImageUrl(p))}" alt="${t('รูปสำหรับชำระเงิน')}"></div>
+             <p class="muted small center">${t('สแกนหรือโอนตามรูป ยอด {amount}', { amount: baht(o.total) })}${payee}</p>`;
+        case 'cash':
+          return `<div class="pay-cash" aria-hidden="true">💵</div>
+             <p class="center"><b>${t('จ่ายเงินสด {amount} ที่พนักงาน', { amount: baht(o.total) })}</b></p>`;
+        default:
+          return `<p class="muted center">${t('ชำระเงินที่พนักงาน')}</p>`;
+      }
     },
     update() {
       const box = $('#pay-body');
@@ -1871,9 +2112,12 @@
         return;
       }
       const p = pricing() ?? {};
-      const what = `${o.trial ? t('ทดลองเล่น {s} วิ', { s: o.duration_s }) : t('{s} วิ', { s: o.duration_s })}${
-        o.targets ? ` · ${t('{n} เป้า', { n: o.targets })}` : ''
-      }`;
+      const what =
+        o.mode === IPSC
+          ? t('IPSC 1 รอบ')
+          : `${o.trial ? t('ทดลองเล่น {s} วิ', { s: o.duration_s }) : t('{s} วิ', { s: o.duration_s })}${
+              o.targets ? ` · ${t('{n} เป้า', { n: o.targets })}` : ''
+            }`;
       const lines = `<ul class="price-lines">${o.players
         .map(
           (pl) => `<li><span>${o.players.length > 1 ? `${esc(pl.name)} · ` : ''}${pl.gun ? `${esc(pl.gun)} · ` : ''}${what}</span>
@@ -1883,26 +2127,42 @@
       const head = `<div class="row"><span class="eyebrow">${modeName(o.mode)}</span><span class="spacer"></span>
         <span class="tag ${o.paid ? 'ok' : 'warn'}">${o.paid ? t('ได้รับเงินแล้ว') : t('รอชำระเงิน')} · #${o.id}</span></div>`;
       if (!o.paid) {
-        const qr = p.promptpay
-          ? `<div class="pay-qr">${qrSvg(PromptPay.payload(p.promptpay, o.total), 240)}</div>
-             <p class="muted small center">${t('สแกนจ่ายด้วยแอปธนาคาร (พร้อมเพย์)')}${p.payee ? `<br><b>${esc(p.payee)}</b>` : ''}</p>`
-          : `<p class="muted center">${t('ชำระเงินที่พนักงาน')}</p>`;
+        const options = payOptions(p);
+        const option = this.option(o, options);
+        const tabs =
+          options.length > 1
+            ? `<div class="chips pay-tabs" role="group" aria-label="${t('วิธีชำระเงิน')}">${options
+                .map(([k, label]) => `<button class="chip" type="button" data-pay-option="${k}" aria-pressed="${k === option}">${label}</button>`)
+                .join('')}</div>`
+            : '';
+        // Staff confirm with how the money came in; the customer's pick goes first.
+        const cashFirst = option === 'cash';
+        const confirm = (cls) =>
+          [
+            `<button class="btn ${cashFirst ? '' : cls} block" type="button" data-act="paid" data-method="transfer">${t('ได้รับเงินโอนแล้ว')}</button>`,
+            `<button class="btn ${cashFirst ? cls : ''} block" type="button" data-act="paid" data-method="cash">${t('ได้รับเงินสดแล้ว')}</button>`,
+          ][cashFirst ? 'reverse' : 'slice']().join('');
         box.innerHTML = `
           <div class="panel stack pay-card">
             ${head}
             <div class="pay-amount num">${baht(o.total)}</div>
-            ${qr}
+            ${tabs}
+            ${this.howToPay(o, p, option)}
             ${lines}
-            <p class="hint center">${t('จ่ายแล้วแจ้งพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')}</p>
+            <p class="hint center">${
+              option === 'cash'
+                ? t('จ่ายเงินสดกับพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')
+                : t('จ่ายแล้วแจ้งพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')
+            }</p>
           </div>
           <div class="panel stack">
             ${
               S.admin
-                ? `<button class="btn primary block" type="button" data-act="paid">ยืนยันได้รับเงิน</button>`
+                ? confirm('primary')
                 : `<details><summary class="muted small">${t('สำหรับพนักงาน: ยืนยันรับเงินที่เครื่องนี้')}</summary>
                     <div class="stack" style="margin-top:8px">
                       <input type="password" id="pay-pin" inputmode="numeric" maxlength="8" placeholder="PIN" autocomplete="off">
-                      <button class="btn block" type="button" data-act="paid">${t('ยืนยันได้รับเงิน')}</button>
+                      ${confirm('primary')}
                     </div></details>`
             }
             <button class="btn ghost block" type="button" data-act="cancel">${t('ยกเลิกรายการ')}</button>
@@ -1941,8 +2201,19 @@
       $('#pay-why').textContent = reason;
     },
     onClick(ev) {
-      const act = ev.target.closest('[data-act]')?.dataset.act;
       const o = myOrder();
+      const tab = ev.target.closest('[data-pay-option]');
+      if (tab && o && !o.paid) {
+        const option = tab.dataset.payOption;
+        this.choice = { id: o.id, option };
+        // Tell staff what to expect (cash or a transfer) on their order list.
+        const method = payMethodOf(option);
+        if (method !== o.pay) send({ t: 'order_want', id: o.id, token: S.myOrder.token, method });
+        this.update();
+        return;
+      }
+      const btn = ev.target.closest('[data-act]');
+      const act = btn?.dataset.act;
       if (!act || !o) return;
       if (act === 'paid') {
         const pin = $('#pay-pin')?.value.trim() ?? '';
@@ -1950,11 +2221,13 @@
           toast(t('ใส่ PIN พนักงานเพื่อยืนยันว่ารับเงินแล้ว'), 'bad');
           return;
         }
-        send({ t: 'order_paid', id: o.id, ...(pin ? { pin } : {}) });
+        send({ t: 'order_paid', id: o.id, method: btn.dataset.method, ...(pin ? { pin } : {}) });
         if ($('#pay-pin')) $('#pay-pin').value = '';
       } else if (act === 'cancel') {
-        if (window.confirm?.(t('ยกเลิกรายการนี้?')) === false) return;
-        send({ t: 'order_cancel', id: o.id, token: S.myOrder.token });
+        const token = S.myOrder.token;
+        Dialog.confirm(t('ยกเลิกรายการนี้?'), { ok: t('ยกเลิกรายการ'), danger: true }).then(
+          (yes) => yes && send({ t: 'order_cancel', id: o.id, token }),
+        );
       } else if (act === 'start') {
         Sound.unlock();
         Countdown.prime();
@@ -1982,6 +2255,11 @@
           <b>${t('เกมหยุดชั่วคราว')}</b>
           <span class="muted small" id="paused-why"></span>
           <button class="btn primary block" id="resume-btn" type="button" ${CLOUD ? 'hidden' : ''}>${t('เล่นต่อ')}</button>
+          <div class="stack-sm" id="restart-box" ${CLOUD ? 'hidden' : ''}>
+            <input type="password" id="restart-pin" inputmode="numeric" maxlength="8" placeholder="${t('PIN พนักงาน')}" autocomplete="off" hidden>
+            <button class="btn block" id="restart-btn" type="button">${icon('replay')} ${t('เริ่มเล่นใหม่ (ไม่คิดเงิน)')}</button>
+            <span class="muted small" id="restart-why"></span>
+          </div>
         </div>
         <div id="challenge-bar"></div>
         <div class="scoreboard" id="scoreboard"></div>
@@ -1994,6 +2272,7 @@
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
+      $('#restart-btn', root).addEventListener('click', () => this.restart());
       this.showSound();
       $('#sound-btn', root).addEventListener('click', () => {
         S.soundOn = !S.soundOn;
@@ -2024,6 +2303,28 @@
         this.raf = requestAnimationFrame(loop);
       };
       this.raf = requestAnimationFrame(loop);
+    },
+    // Paused game: save it as stopped and play it again from the start, not charged again.
+    async restart() {
+      const free = S.game?.interrupted || S.admin;
+      const input = $('#restart-pin');
+      const pin = input?.value.trim() ?? '';
+      if (!free && !pin) {
+        input.hidden = false;
+        input.focus();
+        toast(t('พักเกมเอง ต้องให้พนักงานใส่ PIN เพื่อเริ่มเล่นใหม่ฟรี'), 'bad');
+        return;
+      }
+      const ok = await Dialog.confirm(t('เริ่มเกมนี้ใหม่ตั้งแต่ต้อง? เกมเดิมจะบันทึกว่าหยุด เกมใหม่ไม่คิดเงินเพิ่ม'), {
+        ok: t('เริ่มเล่นใหม่'),
+      });
+      if (!ok) return;
+      Sound.unlock();
+      Countdown.prime();
+      S.startedHere = true;
+      keepAwake(true);
+      send({ t: 'restart', ...(pin ? { pin } : {}) });
+      if (input) input.value = '';
     },
     showSound() {
       const btn = $('#sound-btn');
@@ -2057,15 +2358,16 @@
     // Live position of a score on this category's board, and what it takes to climb.
     climb(score) {
       const g = S.game;
-      const board = Stats.board(Stats.category(g.mode, g.difficulty, g.duration_s));
+      const board = Stats.board(Stats.categoryOf(g));
       if (!board.length) return { rank: 1, text: t('เกมแรกของโหมดนี้') };
-      const rank = Stats.rankFor(board, score);
+      const rank = Stats.rankFor(board, { score });
       if (rank === 1) return { rank, text: score > board[0].score ? t('ทำลายสถิติ!') : t('เสมออันดับ 1') };
       const above = board[rank - 2];
       return { rank, text: t('อีก {n} แต้ม แซง {name}', { n: above.score - score + 1, name: nameOf(above) }) };
     },
     // IPSC: a stopwatch instead of a score, and the last splits.
     ipscBoard(g) {
+      const top = Stats.board(Stats.categoryOf(g))[0];
       const shots = [...S.ipscShots].sort((a, b) => a.at - b.at);
       const last = shots.length >= 2 ? shots.at(-1).at - shots.at(-2).at : null;
       return `
@@ -2076,6 +2378,7 @@
           <div class="stats"><span>${t('เคลียร์ {a}/{b} เป้า', { a: g.targets_shown ?? 0, b: g.targets ?? 0 })}</span><span>${t('{n} นัด', {
             n: shots.length,
           })}</span>${last != null ? `<span>${t('ห่างนัดล่าสุด {s}', { s: fmtSplit(last) })}</span>` : ''}</div>
+          ${top ? `<div class="climb">${icon('crown')}${t('สถิติ {time} โดย {name}', { time: fmtSplit(top.time_ms), name: nameOf(top) })}</div>` : ''}
         </div>`;
     },
     update() {
@@ -2100,7 +2403,11 @@
 
       const c = S.challenge;
       const bar = $('#challenge-bar');
-      if (!ipsc && c && c.category === Stats.category(g.mode, g.difficulty, g.duration_s)) {
+      if (ipsc && c && c.time_ms != null && c.category === Stats.categoryOf(g)) {
+        // IPSC: the time to beat; the result screen says whether it was.
+        bar.innerHTML = `<div class="panel challenge-run">
+          <div class="row"><b>${t('ท้าชิง {name}', { name: nameOf(c) })}</b><span class="spacer"></span><span class="num">${t('ต้องเร็วกว่า {time}', { time: fmtSplit(c.time_ms) })}</span></div></div>`;
+      } else if (!ipsc && c && c.category === Stats.category(g.mode, g.difficulty, g.duration_s)) {
         const best = Math.max(0, ...(g.players ?? []).map((p) => p.score));
         const pct = clamp((best / (c.score + 1)) * 100, 0, 100);
         const beaten = best > c.score;
@@ -2129,6 +2436,19 @@
       if (paused) {
         $('#paused-why').textContent = gameNodesOnline() ? t('กดเล่นต่อเมื่อพร้อม') : t('รอหุ่นกลับมาออนไลน์…');
         $('#resume-btn').disabled = !gameNodesOnline();
+        // Restart: needs at least one mannequin (both for a duel), and a staff PIN when
+        // the players paused it themselves.
+        const online = onlineIds().length;
+        const canRun = g.mode === 2 ? online >= LANES : online > 0;
+        $('#restart-btn').disabled = !canRun;
+        $('#restart-pin').hidden = Boolean(g.interrupted || S.admin) || $('#restart-pin').hidden;
+        $('#restart-why').textContent = !canRun
+          ? g.mode === 2
+            ? t('โหมดดวลต้องรอหุ่นกลับมาออนไลน์ครบ 2 ตัว')
+            : t('รอหุ่นกลับมาออนไลน์อย่างน้อย 1 ตัว')
+          : g.interrupted
+            ? t('หุ่นสัญญาณหลุด เริ่มเกมนี้ใหม่ได้ฟรี เกมเดิมจะบันทึกว่าหยุด')
+            : t('พักเกมเอง: ต้องให้พนักงานใส่ PIN เพื่อเริ่มใหม่ฟรี');
       }
       $('#feed').innerHTML = S.feed
         .map((f) => `<li class="${f.kind}">${icon(f.kind === 'hit' ? 'bolt' : f.kind === 'wrong' ? 'x' : 'clock')}<b>${esc(f.text)}</b><span class="num">${f.rt != null ? fmtSeconds(f.rt) : esc(f.extra ?? '')}</span></li>`)
@@ -2237,11 +2557,24 @@
 
   // ------------------------------------------------------------------ game detail (result, history entry)
 
+  // A restarted game points back to the game that was paid for, and the other way round.
+  function refNote(g) {
+    if (g.ref) return ` · <a href="#game/${g.ref}">${t('เล่นใหม่ไม่คิดเงิน · อ้างอิงเกม #{id}', { id: g.ref })}</a>`;
+    if (g.restarted) {
+      const next = replayOf(g);
+      return next
+        ? ` · <a href="#game/${next}">${t('หยุดเพราะขัดข้อง · เล่นใหม่ที่เกม #{id}', { id: next })}</a>`
+        : ` · ${t('หยุดเพราะขัดข้อง · เริ่มเล่นใหม่แล้ว')}`;
+    }
+    return '';
+  }
+
   function gameDetailHtml(g, live) {
+    if (g.mode === 'ipsc') return ipscResultHtml(g, live);
     const duel = g.mode === 'duel';
     const meta = `${Stats.categoryLabel(Stats.categoryOf(g))}${g.ts ? ` · ${fmtDate(g.ts)}` : ''}${g.trial ? ` · ${t('ทดลองเล่น')}` : ''}${
-      S.admin && g.charged ? ` · ${t('ชำระ {p}', { p: baht(g.price) })}` : ''
-    }`;
+      can(ROLE.director) && g.charged ? ` · ${t('ชำระ {p}', { p: baht(g.price) })}` : ''
+    }${refNote(g)}`;
     const winner =
       duel && g.ended === 'finished'
         ? `<div class="winner-banner">${icon('crown', 'crown')}<span class="eyebrow">WINNER</span><b>${g.winner >= 0 ? nameOf(g.players[g.winner]) : t('เสมอ!')}</b></div>`
@@ -2275,7 +2608,7 @@
           <div class="panel result-card ${duel ? `lane-${i}` : ''} ${g.winner === i ? 'is-winner' : ''}">
             <div class="row">
               <div><div class="name">${p.member ? '⭐ ' : ''}${nameOf(p)}</div>${badge}
-                ${p.gun || (S.admin && g.charged) ? `<div class="muted small">${[p.gun ? t('ปืน {g}', { g: esc(p.gun) }) : '', S.admin && g.charged ? baht(p.price) : '']
+                ${p.gun || (can(ROLE.director) && g.charged) ? `<div class="muted small">${[p.gun ? t('ปืน {g}', { g: esc(p.gun) }) : '', can(ROLE.director) && g.charged ? baht(p.price) : '']
                   .filter(Boolean)
                   .join(' · ')}</div>` : ''}</div>
               <span class="spacer"></span>${medallion(s.grade)}
@@ -2312,13 +2645,20 @@
       : `<div class="row two-btn"><a class="btn" href="#history">${t('ประวัติทั้งหมด')}</a><a class="btn" href="#ranking">${t('อันดับ')}</a></div>`;
 
     return `
-      <h1 class="page-title">${live ? t('สรุปผล') : t('เกม #{id}', { id: g.id })}</h1>
+      <h1 class="page-title">${live ? `${t('สรุปผล')}${g.id ? ` · ${t('เกม #{id}', { id: g.id })}` : ''}` : t('เกม #{id}', { id: g.id })}</h1>
       <p class="muted">${meta}</p>
       ${celebrate ? confetti() : ''}
       <div class="stack">
         ${winner}${challenge}
         <div class="result-grid">${cards}</div>
-        <div class="panel qr-panel">
+        ${cardQrPanel(g)}
+        ${actions}
+      </div>`;
+  }
+
+  // The QR for the shareable result card.
+  function cardQrPanel(g) {
+    return `<div class="panel qr-panel">
           ${qrSvg(CardLink.url(g), S.kiosk ? 420 : 168)}
           <div class="stack-sm">
             <b>${t('สแกนรับการ์ดผลการเล่น')}</b>
@@ -2329,9 +2669,7 @@
             }</span>
             <a class="btn small open-here" href="#card/${g.id}">${t('เปิดการ์ดในเครื่องนี้')}</a>
           </div>
-        </div>
-        ${actions}
-      </div>`;
+        </div>`;
   }
 
   // IPSC: the rounds in time order, each with its split, paired into targets.
@@ -2378,19 +2716,52 @@
     const a = ipscAnalysis(g);
     const p = g.players?.[0] ?? { hits: 0, misses: 0 };
     const total = p.hits + p.misses;
-    const name = p.name && p.name !== 'IPSC' ? nameOf(p) : '';
+    const name = p.name && p.name !== 'IPSC' ? `${p.member ? '⭐ ' : ''}${nameOf(p)}` : '';
     const done = g.ended === 'finished';
+    // Ranked by time against runs with the same number of targets; a stopped run is not.
+    const s = standing(g, 0);
+    const row = Stats.rowOf(g, p);
+    let badge = '';
+    let celebrate = false;
+    if (g.test) badge = `<span class="tag">${t('เกมทดสอบ · ไม่บันทึก ไม่ลงอันดับ')}</span>`;
+    else if (!done) badge = `<span class="tag">${t('ไม่นับอันดับ (หยุดก่อนครบ)')}</span>`;
+    else if (s.record) {
+      badge = `<span class="tag hot">${icon('flame')} ${t('สถิติใหม่ อันดับ 1!')}</span>`;
+      celebrate = live;
+    } else if (s.pb && Stats.beats(row, s.pb)) badge = `<span class="tag good">${t('ทำลายสถิติตัวเอง เร็วขึ้น {n}', { n: Stats.gap(row, s.pb) })}</span>`;
+    else if (s.pb) badge = `<span class="tag">${t('สถิติตัวเอง {n}', { n: fmtSplit(s.pb.time_ms) })}</span>`;
+    let challenge = '';
+    const c = live ? S.challenge : null;
+    if (c && c.time_ms != null && c.category === Stats.categoryOf(g) && done && !g.test) {
+      challenge = Stats.beats(row, c)
+        ? `<div class="panel challenge-panel won"><span class="eyebrow">${icon('trophy')} CHALLENGE CLEAR</span><b>${t('ชนะสถิติของ {name} แล้ว! (เร็วกว่า {n})', { name: nameOf(c), n: Stats.gap(row, c) })}</b></div>`
+        : `<div class="panel challenge-panel"><span class="eyebrow">${icon('flame')} CHALLENGE</span><b>${t('ช้ากว่า {name} อยู่ {n}', { n: Stats.gap(row, c), name: nameOf(c) })}</b></div>`;
+    }
+    const paid = can(ROLE.director) && g.charged ? baht(p.price) : '';
+    const meta = [
+      Stats.categoryLabel(Stats.categoryOf(g)),
+      name,
+      p.gun ? t('ปืน {g}', { g: esc(p.gun) }) : '',
+      g.ts ? fmtDate(g.ts) : '',
+      g.free ? t('เล่นฟรี') : '',
+      paid ? t('ชำระ {p}', { p: paid }) : '',
+    ].filter(Boolean);
+    const refLine = refNote(g);
     const maxSplit = Math.max(1, ...a.shots.slice(1).map((s) => s.split));
     const where = (s) => `${t('หุ่น {n}', { n: s.lane + 1 })} · ${zoneName(s.zone)}`;
     const v = (ms) => (ms == null ? '–' : fmtSplit(ms));
     return `
-      <h1 class="page-title">${t('สรุปผล')} · IPSC test speed</h1>
-      <p class="muted">${t('โหมด IPSC (ซ้อมกีฬา) · ไม่คิดเงิน ไม่บันทึกประวัติ')}${name ? ` · ${name}` : ''}${g.ts ? ` · ${fmtDate(g.ts)}` : ''}</p>
+      <h1 class="page-title">${live ? `${t('สรุปผล')}${g.id ? ` · ${t('เกม #{id}', { id: g.id })}` : ''}` : t('เกม #{id}', { id: g.id })} · IPSC test speed</h1>
+      <p class="muted">${meta.join(' · ')}${refLine}</p>
+      ${celebrate ? confetti() : ''}
       <div class="stack">
+        ${challenge}
         <div class="panel ipsc-total">
-          <span class="eyebrow">${icon('clock')} ${t('เวลารวม (จากสัญญาณถึงนัดสุดท้าย)')}</span>
+          <div class="row"><span class="eyebrow">${icon('clock')} ${t('เวลารวม (จากสัญญาณถึงนัดสุดท้าย)')}</span><span class="spacer"></span>${
+            done && !g.test ? `<div class="rank-big">${rankChip(s.rank)}<span class="muted small">${t('จาก {n}', { n: s.total })}</span></div>` : ''
+          }</div>
           <div class="ipsc-time num">${fmtStopwatch(g.elapsed_ms)}<small>${t('วิ')}</small></div>
-          <div class="row">
+          <div class="row">${badge}
             <span class="tag ${done ? 'good' : ''}">${done ? t('เคลียร์ครบ {n} เป้า', { n: total }) : t('หยุดก่อนครบ · เคลียร์ {a}/{b} เป้า', { a: p.hits, b: total })}</span>
             <span class="muted small">${t('{n} นัด', { n: a.shots.length })}</span>
           </div>
@@ -2429,11 +2800,18 @@
               .join('')}</tbody>
           </table></div>
         </div>
+        ${g.id ? cardQrPanel(g) : ''}
         ${
-          live
+          live && g.test
+            ? `<button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
+            : live
             ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('ยิงอีกครั้ง')}</button>
+               <div class="row two-btn">
+                 <button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงอันดับ 1')}</button>
+                 <a class="btn" href="#ranking">${t('ดูอันดับ')}</a>
+               </div>
                <button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
-            : ''
+            : `<div class="row two-btn"><a class="btn" href="#history">${t('ประวัติทั้งหมด')}</a><a class="btn" href="#ranking">${t('อันดับ')}</a></div>`
         }
       </div>`;
   }
@@ -2441,7 +2819,6 @@
   Views.result = {
     html() {
       if (!S.result) return `<h1 class="page-title">${t('ยังไม่มีผลการเล่น')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
-      if (S.result.mode === 'ipsc') return ipscResultHtml(S.result, !CLOUD);
       const mine = S.result.players.map((p) => memberById(p.member)).filter(Boolean);
       return (
         gameDetailHtml(S.result, true) +
@@ -2457,17 +2834,14 @@
         this.backTimer = setTimeout(() => route() === 'result' && go('screen'), 120000);
       }
       $('#again-btn', root)?.addEventListener('click', () => {
-        if (g.mode === 'ipsc') {
-          S.setup.mode = IPSC;
-          S.setup.names[0] = g.players?.[0]?.name === 'IPSC' ? '' : g.players?.[0]?.name ?? '';
-          return startGame();
-        }
-        // Same players, same rules, straight back into the countdown.
-        S.setup.mode = g.mode === 'duel' ? 2 : 1;
+        // Same players, same rules, straight back into the countdown (or the payment page).
+        S.setup.mode = g.mode === 'duel' ? 2 : g.mode === 'ipsc' ? IPSC : 1;
         S.setup.names = g.players.map((p) => p.name);
         S.setup.who = g.players.map((p) => (memberById(p.member) ? p.member : null));
-        S.setup.difficulty = DIFFICULTY_KEYS.indexOf(g.difficulty);
-        S.setup.duration = g.duration_s;
+        if (g.mode !== 'ipsc') {
+          S.setup.difficulty = DIFFICULTY_KEYS.indexOf(g.difficulty);
+          S.setup.duration = g.duration_s;
+        }
         startGame();
       });
       $('#chase-btn', root)?.addEventListener('click', () => {
@@ -2489,6 +2863,11 @@
       if (route() !== 'game') return;
       const g = S.history.find((x) => String(x.id) === routeParam()) ?? Sales.data?.rows.find((x) => String(x.id) === routeParam());
       root.innerHTML = g ? gameDetailHtml(g, false) : `<h1 class="page-title">${t('ไม่พบเกมนี้')}</h1><a class="btn" href="#history">${t('ประวัติ')}</a>`;
+      if (!g || !can(ROLE.director)) return;
+      root.insertAdjacentHTML('beforeend', `<button class="btn ghost block delete-toggle" type="button" id="g-delete">${icon('trash')} ลบเกมนี้ (ผู้ดูแล)</button>`);
+      $('#g-delete', root).addEventListener('click', async () => {
+        if (await GameDelete.run([g])) go('history');
+      });
     },
   };
 
@@ -2499,6 +2878,19 @@
       const f = S.ranking ?? { mode: S.setup.mode, difficulty: S.setup.difficulty, duration: S.setup.duration };
       return { ...f };
     },
+    // IPSC boards are per number of targets: the counts that have runs, plus today's setup.
+    ipscCounts() {
+      const counts = new Set(Stats.categories().filter((c) => Stats.timed(c)).map((c) => Number(c.split('|')[1])));
+      const now = ipscTargetCount();
+      if (now) counts.add(now);
+      return [...counts].sort((a, b) => a - b);
+    },
+    category(f) {
+      if (f.mode !== IPSC) return Stats.category(f.mode, f.difficulty, f.duration);
+      const counts = this.ipscCounts();
+      const n = counts.includes(f.targets) ? f.targets : counts.includes(ipscTargetCount()) ? ipscTargetCount() : counts[0] ?? 0;
+      return Stats.category(IPSC, 0, 0, n);
+    },
     html() {
       const f = this.filter();
       const chips = (group, items, value) =>
@@ -2508,13 +2900,19 @@
       return `
         <h1 class="page-title">${t('อันดับ')}</h1>
         <div class="panel stack-sm" id="rank-filters">
-          ${chips('mode', [[1, t('เล่นคนเดียว')], [2, t('ดวล 2 คน')]], f.mode)}
-          ${chips('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
-          ${chips('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}
+          ${chips('mode', [[1, t('เล่นคนเดียว')], [2, t('ดวล 2 คน')], [IPSC, 'IPSC']], f.mode)}
+          ${
+            f.mode === IPSC
+              ? chips('targets', this.ipscCounts().map((n) => [n, t('{n} เป้า', { n })]), Number(this.category(f).split('|')[1]))
+              : `${chips('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
+                 ${chips('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}`
+          }
         </div>
         <div id="board">${loading()}</div>`;
     },
     async mount(root) {
+      // The IPSC target counts come from the history.
+      if (this.filter().mode === IPSC && !S.history) Stats.load().then(() => route() === 'ranking' && render());
       $('#rank-filters', root).addEventListener('click', (ev) => {
         const chip = ev.target.closest('.chip');
         if (!chip) return;
@@ -2527,7 +2925,7 @@
       await Stats.load();
       if (route() !== 'ranking') return;
       const f = this.filter();
-      const board = Stats.board(Stats.category(f.mode, f.difficulty, f.duration));
+      const board = Stats.board(this.category(f));
       const box = $('#board', root);
       if (!board.length) {
         box.innerHTML = `<div class="panel"><b>${t('ยังไม่มีใครเล่นโหมดนี้')}</b><p class="muted">${t('ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด')}</p><a class="btn primary" href="#home">${t('เล่นเลย')}</a></div>`;
@@ -2538,18 +2936,18 @@
           r
             ? `<a class="podium-step step-${[2, 1, 3][i]}" href="#game/${r.id}">
                  <span class="medal m${[2, 1, 3][i]}">${icon(i === 1 ? 'crown' : 'trophy')}<em>${[2, 1, 3][i]}</em></span><b class="nm">${nameOf(r)}</b>
-                 <span class="pts num">${r.score}</span><span class="muted small">${r.accuracy_pct}%</span></a>`
+                 <span class="pts num">${Stats.value(r)}</span><span class="muted small">${r.time_ms != null ? t('วิ') : `${r.accuracy_pct}%`}</span></a>`
             : '<span class="podium-step empty"></span>',
         )
         .join('');
       box.innerHTML = `
         <div class="podium">${podium}</div>
-        <button class="btn primary block" type="button" id="beat-1">${icon('flame')} ${t('ท้าชิงอันดับ 1 · {score} แต้ม', { score: board[0].score })}</button>
+        <button class="btn primary block" type="button" id="beat-1">${icon('flame')} ${t('ท้าชิงอันดับ 1 · {score}', { score: Stats.valueText(board[0]) })}</button>
         <ol class="board-list">${board
           .slice(0, 50)
           .map(
-            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}<small>${fmtDate(r.ts) || `#${r.id}`}</small></span>
-              ${gradeBadge(Stats.grade(r), 'sm')}<span class="num pts">${r.score}</span></a></li>`,
+            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}<small>${whenNo(r)}</small></span>
+              ${r.time_ms != null ? '' : gradeBadge(Stats.grade(r), 'sm')}<span class="num pts">${Stats.value(r)}</span></a></li>`,
           )
           .join('')}</ol>`;
       $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
@@ -2562,7 +2960,7 @@
     html() {
       return `
         <h1 class="page-title">${t('ท้าทาย')}</h1>
-        <p class="muted">${t('เลือกสถิติที่อยากล้ม แล้วระบบจะตั้งกติกาให้ตรงกัน ระหว่างเล่นจะมีแถบบอกว่าเหลืออีกกี่แต้ม')}</p>
+        <p class="muted">${t('เลือกสถิติที่อยากล้ม แล้วระบบจะตั้งกติกาให้ตรงกัน ระหว่างเล่นจะมีแถบบอกว่าเหลืออีกกี่แต้ม (IPSC: ต้องทำเวลาให้เร็วกว่า)')}</p>
         <div id="challenges" class="stack">${loading()}</div>`;
     },
     async mount(root) {
@@ -2582,11 +2980,13 @@
           return `
             <div class="panel challenge-cat">
               <div class="row"><b>${Stats.categoryLabel(cat)}</b><span class="spacer"></span><span class="muted small">${t('{n} ครั้ง', { n: board.length })}</span></div>
-              <div class="record-holder">${rankChip(1)}<span class="nm">${esc(board[0].name)}</span><span class="pts num">${board[0].score}</span>${gradeBadge(Stats.grade(board[0]), 'sm')}</div>
+              <div class="record-holder">${rankChip(1)}<span class="nm">${esc(board[0].name)}</span><span class="pts num">${Stats.value(board[0])}</span>${
+                Stats.timed(cat) ? '' : gradeBadge(Stats.grade(board[0]), 'sm')
+              }</div>
               <div class="row">${picks
                 .map((i) => {
                   targets.push(board[i]);
-                  return `<button class="btn ${i === 0 ? 'primary' : ''} small" type="button" data-target="${targets.length - 1}">${t('ล้มอันดับ {n} ({score})', { n: i + 1, score: board[i].score })}</button>`;
+                  return `<button class="btn ${i === 0 ? 'primary' : ''} small" type="button" data-target="${targets.length - 1}">${t('ล้มอันดับ {n} ({score})', { n: i + 1, score: Stats.valueText(board[i]) })}</button>`;
                 })
                 .join('')}</div>
             </div>`;
@@ -2627,7 +3027,7 @@
                 }
               })
               .filter(Boolean);
-            if (rows.length) return (this.data = { rows, source: 'sd' });
+            if (rows.length) return (this.data = { rows: rows.filter(notDeleted), source: 'sd' });
           }
         } catch {
           /* no card: fall back to the board's history */
@@ -2637,29 +3037,58 @@
     },
   };
 
+  // The game that replaced a game stopped for a restart: the next one pointing to the
+  // same paid game (restarts of restarts all point to the first, paid one).
+  function replayOf(g) {
+    const paid = g.ref || g.id;
+    const list = [...(S.history ?? []), ...(Sales.data?.rows ?? [])];
+    return list.filter((x) => x.ref === paid && x.id > g.id).sort((a, b) => a.id - b.id)[0]?.id ?? null;
+  }
+
+  // Every game shows its number, so "#12" in a reference can be found in the list.
+  const gameNo = (g) => (g.id ? `<span class="game-no num">#${g.id}</span> ` : '');
+  const whenNo = (g) => `${fmtDate(g.ts) ? `${fmtDate(g.ts)} · ` : ''}#${g.id}`;
+
   // Shared look of one game in a list: mode, when, every player's numbers, gun,
   // member star, and (staff only) what was paid.
   function gameRowHtml(g, opts = {}) {
     const tags = [
       g.trial ? `<span class="tag">${t('ทดลองเล่น')}</span>` : '',
-      g.ended === 'stopped' ? `<span class="tag">${t('หยุดก่อนหมดเวลา')}</span>` : '',
-      opts.money && g.charged ? `<span class="tag good">${baht(g.price)}</span>` : '',
+      g.free ? `<span class="tag">👑 ${t('เล่นฟรี')}</span>` : '',
+      g.restarted
+        ? `<span class="tag warn">${
+            replayOf(g) ? t('หยุดเพราะขัดข้อง · เล่นใหม่ที่เกม #{id}', { id: replayOf(g) }) : t('หยุดเพราะขัดข้อง · เริ่มเล่นใหม่แล้ว')
+          }</span>`
+        : g.ended === 'stopped'
+          ? `<span class="tag">${t('หยุดก่อนหมดเวลา')}</span>`
+          : '',
+      g.ref ? `<span class="tag">${icon('replay')} ${t('เล่นใหม่ไม่คิดเงิน · อ้างอิงเกม #{id}', { id: g.ref })}</span>` : '',
+      opts.money && g.charged ? `<span class="tag good">${baht(g.price)}${g.pay ? ` · ${payName(g.pay)}` : ''}</span>` : '',
     ].join('');
-    return `<a class="panel game-row" href="#game/${g.id}">
-      <div class="row"><b>${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts) || `#${g.id}`}</span></div>
+    const picked = opts.pick?.has(g.id);
+    const open = opts.pick
+      ? `<label class="pick-row${picked ? ' picked' : ''}"><input type="checkbox" class="pick-box" data-pick="${g.id}"${picked ? ' checked' : ''} aria-label="เลือกเกม #${g.id}"><div class="panel game-row">`
+      : `<a class="panel game-row" href="#game/${g.id}">`;
+    return `${open}
+      <div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts)}</span></div>
       ${tags ? `<div class="row tags">${tags}</div>` : ''}
       <div class="hp-list">${g.players
         .map(
           (p, i) => `<div class="hp-line">
             <span class="nm">${g.winner === i ? '👑 ' : ''}${p.member ? '⭐ ' : ''}${nameOf(p)}</span>
-            <b class="num">${p.score}</b>${gradeBadge(Stats.grade(p), 'sm')}
-            <span class="muted small">${t('โดน {h} · หลุด {m} · ผิด {w} · แม่น {a}%', { h: p.hits, m: p.misses, w: p.wrong, a: p.accuracy_pct })}${
+            ${
+              g.mode === 'ipsc'
+                ? `<b class="num">${fmtSplit(g.elapsed_ms)}</b>
+            <span class="muted small">${t('เคลียร์ {a}/{b} เป้า', { a: p.hits, b: p.hits + p.misses })}`
+                : `<b class="num">${p.score}</b>${gradeBadge(Stats.grade(p), 'sm')}
+            <span class="muted small">${t('โดน {h} · หลุด {m} · ผิด {w} · แม่น {a}%', { h: p.hits, m: p.misses, w: p.wrong, a: p.accuracy_pct })}`
+            }${
               p.gun ? ` · ${esc(p.gun)}` : ''
             }</span>
           </div>`,
         )
         .join('')}</div>
-    </a>`;
+    ${opts.pick ? '</div></label>' : '</a>'}`;
   }
 
   // Filters for lists of games: free text (player name), mode, date range.
@@ -2723,19 +3152,99 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
+  // Deleting games (admins): from the history list (pick several) or one game's page.
+  // The hub deletes them from the board, the SD card and the cloud.
+  const GameDelete = {
+    MAX: 20, // per delete, the hub's kMaxDeleteGames
+
+    // A confirmation sheet that shows exactly what goes: when, mode, players, takings.
+    confirm(games) {
+      const money = games.reduce((sum, g) => sum + (g.charged ? Number(g.price) || 0 : 0), 0);
+      const rows = [...games]
+        .sort((a, b) => b.id - a.id)
+        .map(
+          (g) => `<li><div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${
+            fmtDate(g.ts)
+          }</span></div><span class="muted small">${g.players.map((p) => `${nameOf(p)} ${Stats.value(Stats.rowOf(g, p))}`).join(' · ')}${
+            g.charged ? ` · ${baht(g.price)}` : ''
+          }</span></li>`,
+        )
+        .join('');
+      return Dialog.confirm(`ลบ ${games.length} เกม?`, {
+        html: `<ul class="confirm-list">${rows}</ul>
+          <p class="muted small">ลบออกจากบอร์ด SD card และ cloud${money ? ` ยอดขาย <b class="warn-text">${baht(money)}</b> จะหายจากรายงานด้วย` : ''} ย้อนกลับไม่ได้</p>`,
+        ok: 'ลบถาวร',
+        danger: true,
+      });
+    },
+
+    // Asks, then sends. True once the command is on its way.
+    async run(games) {
+      if (!games.length || !(await this.confirm(games))) return false;
+      const ids = games.map((g) => g.id).sort((a, b) => a - b);
+      if (!CLOUD) return send({ t: 'delete_games', ids }); // the hub answers with games_deleted
+      // From the public site the hub picks the command up from the cloud.
+      try {
+        await CloudAuth.command('delete_games', { ids });
+      } catch (err) {
+        toast(`ส่งคำสั่งไม่ได้ (${err.message})`, 'bad');
+        return false;
+      }
+      toast(`ส่งคำสั่งลบ ${ids.length} เกมแล้ว hub จะลบเมื่อออนไลน์`, 'ok');
+      for (const id of ids) Deleted.add(id);
+      S.history = S.history?.filter(notDeleted) ?? null;
+      return true;
+    },
+  };
+
   Views.history = {
     filter: { mode: 'all' },
     shown: 60,
+    picking: false,     // admin: tapping a row selects it for deleting
+    picked: new Set(),
     html() {
       return `<h1 class="page-title">${t('ประวัติการเล่น')}</h1>${historyTabs('history')}
-        ${S.admin ? `<a class="btn block" href="#report">${icon('history')} รายงานยอดขายและสรุปเกม (ผู้ดูแล)</a>` : ''}
+        ${can(ROLE.director) ? `<a class="btn block" href="#report">${icon('history')} รายงานยอดขายและสรุปเกม (ผู้ดูแล)</a>` : ''}
         ${GameFilter.html(this.filter, 'h')}
-        <p class="muted small" id="h-count"></p>
+        <div class="row list-head">
+          <p class="muted small" id="h-count"></p><span class="spacer"></span>
+          ${can(ROLE.director) ? `<button class="btn ghost small delete-toggle" type="button" id="h-pick">${icon('trash')} เลือกเพื่อลบ</button>` : ''}
+        </div>
+        <div class="panel delete-bar" id="h-delete-bar" hidden>
+          <div class="row">
+            <span><b id="h-picked"></b> <span class="muted small" id="h-picked-hint"></span></span><span class="spacer"></span>
+            <button class="linklike" type="button" id="h-pick-all"></button>
+          </div>
+          <div class="grid-2">
+            <button class="btn ghost" type="button" id="h-pick-cancel">${icon('x')} ยกเลิก</button>
+            <button class="btn danger" type="button" id="h-delete" disabled>ลบ</button>
+          </div>
+        </div>
         <div id="history-body">${loading()}</div>
         ${DEMO || CLOUD ? '' : `<div class="links"><a class="btn ghost small" href="/export.csv" download>${t('ดาวน์โหลด CSV')}</a></div>`}`;
     },
     async mount(root) {
       this.shown = 60;
+      this.picking = false;
+      this.picked.clear();
+      $('#h-pick', root)?.addEventListener('click', () => this.setPicking(root, true));
+      $('#h-pick-cancel', root).addEventListener('click', () => this.setPicking(root, false));
+      $('#h-pick-all', root).addEventListener('click', () => this.pickAll(root));
+      $('#h-delete', root).addEventListener('click', async () => {
+        const games = (this.games ?? []).filter((g) => this.picked.has(g.id));
+        if (!(await GameDelete.run(games))) return;
+        if (CLOUD) this.games = this.games.filter(notDeleted);
+        this.setPicking(root, false);
+      });
+      $('#history-body', root).addEventListener('change', (ev) => {
+        const box = ev.target.closest('[data-pick]');
+        if (!box) return;
+        const id = Number(box.dataset.pick);
+        if (box.checked) this.picked.add(id);
+        else this.picked.delete(id);
+        box.closest('.pick-row').classList.toggle('picked', box.checked);
+        this.updateDeleteBar(root);
+      });
       GameFilter.bind(root, this.filter, 'h', () => {
         this.shown = 60;
         this.draw(root);
@@ -2749,22 +3258,65 @@
       await Stats.load(true);
       if (route() !== 'history') return;
       // Staff see every game from the SD card; everyone else the board's recent history.
-      this.games = S.admin && !CLOUD ? (await Sales.load()).rows : S.history;
+      this.games = can(ROLE.director) && !CLOUD ? (await Sales.load()).rows : S.history;
       if (route() !== 'history') return;
       this.draw(root);
     },
+    // The games the filters show, newest first.
+    visible() {
+      return GameFilter.apply([...(this.games ?? [])].sort((a, b) => b.id - a.id), this.filter);
+    },
     draw(root) {
-      const all = [...(this.games ?? [])].sort((a, b) => b.id - a.id);
-      const games = GameFilter.apply(all, this.filter);
+      const games = this.visible();
       $('#h-count', root).textContent = t('{n} เกม', { n: games.length });
       $('#history-body', root).innerHTML = games.length
-        ? `<div class="game-list">${games
+        ? `<div class="game-list" id="h-list">${games
             .slice(0, this.shown)
-            .map((g) => gameRowHtml(g, { money: S.admin }))
+            .map((g) => gameRowHtml(g, { money: can(ROLE.director), pick: can(ROLE.director) && this.picking ? this.picked : null }))
             .join('')}</div>${
             games.length > this.shown ? `<button class="btn ghost block" type="button" id="h-more">${t('แสดงเพิ่ม')}</button>` : ''
           }`
         : `<div class="panel"><p class="muted">${t('ไม่พบเกมตามที่เลือก')}</p></div>`;
+      this.updateDeleteBar(root);
+    },
+    setPicking(root, on) {
+      this.picking = on;
+      this.picked.clear();
+      this.draw(root);
+      if (on) $('#h-delete-bar', root).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    },
+    // The games shown, up to the limit; again to clear.
+    pickAll(root) {
+      const shown = this.visible().slice(0, this.shown);
+      if (this.picked.size && (this.picked.size >= GameDelete.MAX || shown.every((g) => this.picked.has(g.id)))) {
+        this.picked.clear();
+      } else {
+        for (const g of shown) {
+          if (this.picked.size >= GameDelete.MAX) break;
+          this.picked.add(g.id);
+        }
+      }
+      this.draw(root);
+    },
+    updateDeleteBar(root) {
+      const on = can(ROLE.director) && this.picking;
+      const n = this.picked.size;
+      const full = n >= GameDelete.MAX;
+      $('#h-delete-bar', root).hidden = !on;
+      const toggle = $('#h-pick', root);
+      if (toggle) toggle.hidden = on;
+      if (!on) return;
+      // At the limit the rows not picked are locked (and look it).
+      $('#h-list', root)?.classList.toggle('full', full);
+      $$('[data-pick]', root).forEach((b) => (b.disabled = full && !b.checked));
+      $('#h-picked', root).textContent = n ? `เลือกแล้ว ${n} เกม` : 'แตะเกมที่ต้องการลบ';
+      $('#h-picked-hint', root).textContent = full ? `(ครบ ${GameDelete.MAX} แล้ว ลบชุดนี้ก่อน)` : `(ได้ครั้งละไม่เกิน ${GameDelete.MAX})`;
+      const shown = this.visible().slice(0, this.shown);
+      const all = n > 0 && (full || shown.every((g) => this.picked.has(g.id)));
+      $('#h-pick-all', root).textContent = all ? 'ไม่เลือกเลย' : `เลือก${shown.length > GameDelete.MAX ? ` ${GameDelete.MAX} เกมแรก` : 'ทั้งหมด'}`;
+      const del = $('#h-delete', root);
+      del.disabled = n === 0;
+      del.innerHTML = `${icon('trash')} ลบ${n ? ` ${n} เกม` : ''}`;
     },
   };
 
@@ -2795,11 +3347,12 @@
       }
     },
     summarize(games) {
-      const sum = { revenue: 0, games: games.length, paid: 0, trials: 0, players: 0, stopped: 0, members: new Set() };
+      const sum = { revenue: 0, games: games.length, paid: 0, trials: 0, free: 0, players: 0, stopped: 0, members: new Set(), cash: 0, transfer: 0 };
       const byDay = new Map();
       const byMode = new Map();
       const byGun = new Map();
       const byTime = new Map();
+      const byPay = new Map();
       const add = (map, key, f) => {
         const v = map.get(key) ?? { games: 0, plays: 0, revenue: 0 };
         f(v);
@@ -2809,29 +3362,32 @@
         const money = g.charged ? g.price ?? 0 : 0;
         sum.revenue += money;
         if (g.charged) sum.paid += 1;
+        if (g.charged && (g.pay === 'cash' || g.pay === 'transfer')) sum[g.pay] += money;
+        if (g.charged) add(byPay, g.pay || '', (v) => ((v.games += 1), (v.revenue += money)));
         if (g.trial) sum.trials += 1;
+        if (g.free) sum.free += 1;
         if (g.ended === 'stopped') sum.stopped += 1;
         sum.players += g.players.length;
         g.players.forEach((p) => p.member && sum.members.add(p.member));
         add(byDay, g.ts ? dayInput(g.ts) : '', (v) => ((v.games += 1), (v.revenue += money), (v.trials = (v.trials ?? 0) + (g.trial ? 1 : 0))));
         add(byMode, Stats.modeKey(g.mode), (v) => ((v.games += 1), (v.revenue += money)));
-        add(byTime, g.trial ? 'trial' : String(g.duration_s), (v) => ((v.games += 1), (v.revenue += money)));
+        add(byTime, g.mode === 'ipsc' ? 'ipsc' : g.trial ? 'trial' : String(g.duration_s), (v) => ((v.games += 1), (v.revenue += money)));
         for (const p of g.players) {
           add(byGun, p.gun || '', (v) => ((v.plays += 1), (v.revenue += g.charged ? p.price ?? 0 : 0)));
         }
       }
-      return { sum, byDay, byMode, byGun, byTime };
+      return { sum, byDay, byMode, byGun, byTime, byPay };
     },
     csv(games) {
       const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const rows = [['game', 'date', 'time', 'mode', 'difficulty', 'duration_s', 'trial', 'ended', 'player', 'member', 'gun', 'score', 'hits', 'misses', 'wrong', 'accuracy_pct', 'paid_baht']];
+      const rows = [['game', 'date', 'time', 'mode', 'difficulty', 'duration_s', 'trial', 'ended', 'player', 'member', 'gun', 'score', 'hits', 'misses', 'wrong', 'accuracy_pct', 'ipsc_time_s', 'paid_baht', 'pay_method', 'ref_game', 'restarted']];
       for (const g of games) {
         const d = g.ts ? new Date(g.ts) : null;
         g.players.forEach((p) =>
           rows.push([
             g.id, d ? dayInput(g.ts) : '', d ? d.toTimeString().slice(0, 5) : '', g.mode, g.difficulty, g.duration_s,
             g.trial ? 'yes' : '', g.ended, p.name, p.member ? 'yes' : '', p.gun ?? '', p.score, p.hits, p.misses, p.wrong,
-            p.accuracy_pct, g.charged ? p.price ?? 0 : 0,
+            p.accuracy_pct, g.mode === 'ipsc' ? ((g.elapsed_ms ?? 0) / 1000).toFixed(2) : '', g.charged ? p.price ?? 0 : 0, g.charged ? g.pay ?? '' : '', g.ref ?? '', g.restarted ? 'yes' : '',
           ]),
         );
       }
@@ -2844,8 +3400,8 @@
     from: '',
     to: '',
     html() {
-      if (!S.admin) {
-        return `<h1 class="page-title">รายงานยอดขาย</h1><div class="panel stack"><p>สำหรับผู้ดูแลระบบเท่านั้น</p><a class="btn primary" href="#admin">เข้าสู่ระบบผู้ดูแล</a></div>`;
+      if (!can(ROLE.director)) {
+        return `<h1 class="page-title">รายงานยอดขาย</h1><div class="panel stack"><p>สำหรับเจ้าของเท่านั้น (PIN ระดับเจ้าของ)</p><a class="btn primary" href="#admin">ไปหน้าผู้ดูแล</a></div>`;
       }
       return `<h1 class="page-title">รายงานยอดขาย</h1>
         <div class="panel stack">
@@ -2860,7 +3416,7 @@
         <div id="rp-body" class="stack">${loading()}</div>`;
     },
     async mount(root) {
-      if (!S.admin) return;
+      if (!can(ROLE.director)) return;
       const setPreset = (k) => {
         this.preset = k;
         saved.set('reportPreset', k);
@@ -2909,7 +3465,7 @@
       const box = $('#rp-body', root);
       if (!box || !this.data) return;
       const games = this.inRange().sort((a, b) => b.id - a.id);
-      const { sum, byDay, byMode, byGun, byTime } = Report.summarize(games);
+      const { sum, byDay, byMode, byGun, byTime, byPay } = Report.summarize(games);
       const table = (title, head, rows) =>
         rows.length
           ? `<div class="panel stack"><h2>${title}</h2><div class="table-wrap"><table class="sales-table">
@@ -2922,10 +3478,13 @@
       box.innerHTML = `
         <div class="kpis">
           <div class="kpi money"><span>ยอดเงินรวม</span><b class="num">${baht(sum.revenue)}</b></div>
+          <div class="kpi"><span>💵 เงินสด</span><b class="num">${baht(sum.cash)}</b></div>
+          <div class="kpi"><span>โอน / QR</span><b class="num">${baht(sum.transfer)}</b></div>
           <div class="kpi"><span>จำนวนเกม</span><b class="num">${sum.games}</b></div>
           <div class="kpi"><span>ผู้เล่น (คน-ครั้ง)</span><b class="num">${sum.players}</b></div>
           <div class="kpi"><span>เฉลี่ยต่อเกมที่จ่ายเงิน</span><b class="num">${baht(avg)}</b></div>
           <div class="kpi"><span>ทดลองเล่น</span><b class="num">${sum.trials}</b></div>
+          <div class="kpi"><span>👑 เล่นฟรี (เจ้าของ)</span><b class="num">${sum.free}</b></div>
           <div class="kpi"><span>สมาชิกที่มาเล่น</span><b class="num">${sum.members.size}</b></div>
         </div>
         ${
@@ -2935,10 +3494,11 @@
         }
         ${table('รายวัน', ['วัน', 'เกม', 'ทดลอง', 'ยอดเงิน'],
           sorted(byDay, (a, b) => b[0].localeCompare(a[0])).map(([k, v]) => [k ? fmtDay(k) : 'ไม่ทราบวันที่', v.games, v.trials ?? 0, baht(v.revenue)]))}
+        ${table('ตามวิธีชำระเงิน', ['วิธีชำระ', 'เกม', 'ยอดเงิน'], sorted(byPay).map(([k, v]) => [payName(k), v.games, baht(v.revenue)]))}
         ${table('ตามโหมด', ['โหมด', 'เกม', 'ยอดเงิน'], sorted(byMode).map(([k, v]) => [modeName(k), v.games, baht(v.revenue)]))}
         ${table('ตามปืน', ['ปืน', 'ผู้เล่นใช้', 'ยอดเงิน'], sorted(byGun).map(([k, v]) => [k ? esc(k) : 'ไม่ได้เลือกปืน', v.plays, baht(v.revenue)]))}
         ${table('ตามเวลาเล่น', ['เวลาเล่น', 'เกม', 'ยอดเงิน'],
-          sorted(byTime).map(([k, v]) => [k === 'trial' ? 'ทดลองเล่น' : `${k} วิ`, v.games, baht(v.revenue)]))}
+          sorted(byTime).map(([k, v]) => [k === 'trial' ? 'ทดลองเล่น' : k === 'ipsc' ? 'IPSC' : `${k} วิ`, v.games, baht(v.revenue)]))}
         ${
           games.length
             ? `<div class="panel stack"><div class="row"><h2>เกมในช่วงนี้</h2><span class="spacer"></span>
@@ -2968,7 +3528,7 @@
             .map(
               (p, i) => `<li><a href="#game/${p.best.id}">${rankChip(i + 1)}
                 <span class="nm">${nameOf(p)}<small>${t('{n} เกม', { n: p.games })} · ${t('แม่น {n}%', { n: p.shots ? Math.round((p.hits / p.shots) * 100) : 0 })}${p.wins ? ` · ${t('ชนะ {n}', { n: p.wins })}` : ''}</small></span>
-                <span class="num pts">${p.best.score}</span></a></li>`,
+                <span class="num pts">${Stats.value(p.best)}</span></a></li>`,
             )
             .join('')}</ol>
            <p class="muted small">${t('เรียงตามคะแนนสูงสุดของแต่ละคน (ทุกโหมดรวมกัน) แตะชื่อเพื่อดูเกมที่ดีที่สุด')}</p>`
@@ -2987,11 +3547,11 @@
       const w = S.settings?.wifi;
       const today = new Date().toDateString();
       const top = Stats.entries()
-        .filter((r) => r.ts && new Date(r.ts).toDateString() === today)
+        .filter((r) => r.ts && new Date(r.ts).toDateString() === today && r.time_ms == null)
         .sort((a, b) => b.score - a.score)
         .slice(0, 5);
       return `<div class="screen stack">
-        <div class="screen-head"><span class="eyebrow">${icon('skull')} ZOMBIE TARGET CHALLENGE</span><h1 class="title">TARGET <em>RANGE</em></h1></div>
+        <div class="screen-head"><span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span><h1 class="title">ZOMBIE <em>BLASTER</em></h1></div>
         <div class="screen-join">
           ${w?.password ? `<div class="screen-qr">${qrSvg(wifiQrText(w.ssid, w.password), 240)}<b>${t('① สแกนต่อ WiFi')}</b><span>${esc(w.ssid)}</span></div>` : ''}
           <div class="screen-qr">${qrSvg(join, 240)}<b>${t('② สแกนเปิดเกม')}</b><span>${esc(join)}</span></div>
@@ -3053,6 +3613,7 @@
       let data;
       try {
         data = await hub.memberGames(who);
+        data.games = data.games.filter(notDeleted);
       } catch {
         if (route() !== 'me') return;
         box.innerHTML = `<div class="panel"><p class="muted">${t('โหลดประวัติไม่สำเร็จ ตรวจการเชื่อมต่อแล้วลองใหม่')}</p></div>`;
@@ -3071,9 +3632,9 @@
       const best = new Map();
       const guns = new Map();
       for (const g of games) {
-        const p = mine(g);
+        const p = Stats.rowOf(g, mine(g));
         const cat = Stats.categoryOf(g);
-        if (g.ended === 'finished' && (!best.has(cat) || p.score > best.get(cat).score)) best.set(cat, { score: p.score, id: g.id });
+        if (g.ended === 'finished' && (!best.has(cat) || Stats.beats(p, best.get(cat)))) best.set(cat, { ...p, id: g.id });
         if (p.gun) guns.set(p.gun, (guns.get(p.gun) ?? 0) + 1);
       }
       const favGun = [...guns.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -3108,7 +3669,7 @@
           ${
             best.size
               ? `<ul class="price-lines">${[...best.entries()]
-                  .map(([cat, b]) => `<li><a href="#game/${b.id}">${Stats.categoryLabel(cat)}</a><b class="num">${b.score}</b></li>`)
+                  .map(([cat, b]) => `<li><a href="#game/${b.id}">${Stats.categoryLabel(cat)}</a><b class="num">${Stats.value(b)}</b></li>`)
                   .join('')}</ul>`
               : ''
           }
@@ -3118,10 +3679,10 @@
           games.length
             ? `<div class="game-list">${games
                 .map((g) => {
-                  const p = mine(g);
+                  const p = Stats.rowOf(g, mine(g));
                   return `<a class="panel game-row" href="#game/${g.id}">
-                    <div class="row"><b>${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts) || `#${g.id}`}</span></div>
-                    <div class="players"><span><b class="num">${p.score}</b> ${gradeBadge(Stats.grade(p), 'sm')}${p.gun ? ` <small class="muted">${esc(p.gun)}</small>` : ''}</span></div>
+                    <div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts)}</span></div>
+                    <div class="players"><span><b class="num">${Stats.value(p)}</b> ${p.time_ms != null ? '' : gradeBadge(Stats.grade(p), 'sm')}${p.gun ? ` <small class="muted">${esc(p.gun)}</small>` : ''}</span></div>
                   </a>`;
                 })
                 .join('')}</div>`
@@ -3135,15 +3696,18 @@
       if (btn.dataset.act === 'copy') {
         navigator.clipboard?.writeText(btn.dataset.link).then(
           () => toast(t('คัดลอกลิงก์แล้ว'), 'ok'),
-          () => window.prompt?.(t('คัดลอกลิงก์นี้'), btn.dataset.link),
+          () => Dialog.prompt(t('คัดลอกลิงก์นี้'), { value: btn.dataset.link, ok: t('ปิด') }),
         );
       } else if (btn.dataset.act === 'logout') {
         S.members = S.members.filter((m) => m.id !== who.id);
         saveMembers();
         render();
       } else if (btn.dataset.act === 'delete') {
-        if (window.confirm?.(t('ลบบัญชี {name}? ประวัติจะไม่ผูกกับบัญชีอีก และลิงก์ดูจากบ้านจะใช้ไม่ได้', { name: who.name })) === false) return;
-        send({ t: 'member_delete', id: who.id, token: who.token });
+        Dialog.confirm(t('ลบบัญชี {name}?', { name: who.name }), {
+          text: t('ประวัติจะไม่ผูกกับบัญชีอีก และลิงก์ดูจากบ้านจะใช้ไม่ได้'),
+          ok: t('ลบบัญชี'),
+          danger: true,
+        }).then((yes) => yes && send({ t: 'member_delete', id: who.id, token: who.token }));
       }
     },
   };
@@ -3226,12 +3790,40 @@
     // Header.
     ctx.shadowColor = 'rgba(124,255,79,0.6)';
     ctx.shadowBlur = 30;
-    text('TARGET RANGE', 70, 140, 'italic 800 92px', '#7cff4f');
+    text('ZOMBIE BLASTER', 70, 140, 'italic 800 92px', '#7cff4f');
     ctx.shadowBlur = 0;
     text(`${Stats.categoryLabel(Stats.categoryOf(g))}${g.ts ? `  ·  ${fmtDate(g.ts)}` : ''}`, 72, 200, '600 34px', '#9fb3a6');
 
     const finished = g.ended === 'finished';
-    if (g.players.length === 1) {
+    if (g.mode === 'ipsc') {
+      const s = standing(g, 0);
+      const p = s.p;
+      const a = ipscAnalysis(g);
+      const total = p.hits + p.misses;
+      text(playerName(p.name), 72, 310, '600 64px', '#ffffff');
+      text(t('เวลารวม (วินาที)'), 72, 400, '600 36px', '#9fb3a6');
+      ctx.shadowColor = 'rgba(255,255,255,0.25)';
+      ctx.shadowBlur = 24;
+      text(fmtStopwatch(g.elapsed_ms), 64, 600, 'italic 800 230px', '#ffffff');
+      ctx.shadowBlur = 0;
+      if (finished) {
+        const line = s.record ? t('🔥 สถิติใหม่ อันดับ 1!') : t('อันดับ #{rank} จาก {total}', { rank: s.rank, total: s.total });
+        box(72, 640, 520, 76, 38, s.record ? 'rgba(255,211,79,0.18)' : 'rgba(124,255,79,0.12)', s.record ? '#ffd34f' : '#7cff4f');
+        text(line, 332, 692, '600 40px', s.record ? '#ffd34f' : '#7cff4f', 'center');
+      }
+      const v = (ms) => (ms == null ? '–' : fmtStopwatch(ms));
+      const stats = [
+        [t('เป้าที่เคลียร์'), `${p.hits}/${total}`], [t('นัด'), a.shots.length], [t('นัดแรก'), v(a.first)],
+        [t('ห่างเฉลี่ยต่อนัด'), v(a.avgSplit)], [t('ดับเบิลแทปเร็วสุด'), v(a.bestPair)], [t('ย้ายเป้าเฉลี่ย'), v(a.avgMove)],
+      ];
+      stats.forEach(([label, value], i) => {
+        const x = 72 + (i % 3) * 318;
+        const y = 760 + Math.floor(i / 3) * 150;
+        box(x, y, 296, 130, 22, 'rgba(255,255,255,0.06)', 'rgba(124,255,79,0.18)');
+        text(String(value), x + 148, y + 72, 'italic 800 58px', '#ffffff', 'center');
+        text(label, x + 148, y + 112, '600 28px', '#9fb3a6', 'center');
+      });
+    } else if (g.players.length === 1) {
       const s = standing(g, 0);
       const p = s.p;
       text(playerName(p.name), 72, 310, '600 64px', '#ffffff');
@@ -3340,7 +3932,7 @@
           <header class="poster-head">
             <span class="poster-mark">${icon('target')}</span>
             <div>
-              <h2>TARGET RANGE</h2>
+              <h2>ZOMBIE BLASTER</h2>
               <p>${t('สแกน 2 ขั้น แล้วยิงได้เลย')}</p>
             </div>
           </header>
@@ -3432,7 +4024,7 @@
         if (!navigator.canShare?.({ files: [shareFile] })) return;
         const btn = $('#share-btn', root);
         btn.hidden = false;
-        btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'Target Range' }).catch(() => {}));
+        btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'Zombie Blaster' }).catch(() => {}));
       });
     }
   }
@@ -3488,9 +4080,9 @@
       } catch {
         /* handled below */
       }
-      if (header?.t !== 'target-range-backup') return toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของ Target Range', 'bad');
+      if (header?.t !== 'target-range-backup') return toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของ Zombie Blaster', 'bad');
       const games = Math.max(0, (await file.text()).split('\n').filter((l) => l.trim()).length - 1);
-      if (window.confirm?.(`กู้คืนประวัติ ${games} เกมและค่าตั้งทั้งหมดจากไฟล์นี้? ข้อมูลปัจจุบันในบอร์ดจะถูกเขียนทับ`) === false) return;
+      if (!(await Dialog.confirm(`กู้คืนประวัติ ${games} เกมและค่าตั้งทั้งหมด?`, { text: 'ข้อมูลปัจจุบันในบอร์ดจะถูกเขียนทับ แล้ว hub จะรีสตาร์ท', ok: 'กู้คืน', danger: true }))) return;
       if (DEMO) return toast(`(จำลอง) กู้คืน ${games} เกมแล้ว`, 'ok');
       const btn = $('#restore-btn');
       if (btn) btn.disabled = true;
@@ -3518,82 +4110,115 @@
       if (!S.admin) {
         return `
           <h1>ผู้ดูแลระบบ</h1>
-          <form class="card stack" id="pin-form">
-            <label class="field">PIN ผู้ดูแล
-              <input type="password" id="pin" inputmode="numeric" autocomplete="off" maxlength="8" required>
+          <form class="card stack login-card" id="pin-form">
+            <label class="field">ใส่ PIN ของคุณ
+              <input type="password" id="pin" class="pin-input" inputmode="numeric" autocomplete="off" maxlength="8" required>
             </label>
             <button class="btn primary block" type="submit">เข้าสู่ระบบ</button>
-            <p class="muted small">PIN เริ่มต้นคือ 1234 ควรเปลี่ยนหลังติดตั้ง</p>
+            <div class="tw:grid tw:gap-2.5 tw:rounded-xl tw:bg-surface-2 tw:p-3">${[ROLE.staff, ROLE.manager, ROLE.director]
+              .map(
+                (r) => `<div class="tw:flex tw:items-start tw:gap-2.5">
+                  <span class="tw:mt-0.5 ${ROLE_TONES[r]}">${icon(ROLE_ICONS[r])}</span>
+                  <div class="tw:grid tw:gap-0.5"><b>${ROLE_NAMES[r]}</b><span class="muted small">${ROLE_SUMMARY[r]}</span></div>
+                </div>`,
+              )
+              .join('')}</div>
+            <p class="muted small">ระบบรู้ระดับจาก PIN ที่ใส่ · เปลี่ยน PIN ได้โดยเจ้าของเท่านั้น</p>
           </form>
           <div class="links"><a class="btn ghost" href="#home">หน้าแรก</a></div>`;
       }
+      const R = S.role;
+      const canZones = can(ROLE.manager);
+      const canTune = can(ROLE.manager);
+      const tabs = Admin.tabsFor(R);
+      const tab = tabs.some(([k]) => k === this.tab) ? this.tab : tabs[0][0];
+      this.tab = tab;
+      const lockTag = `<span class="tag tw:ml-2 tw:align-middle">${icon('lock')} ดูอย่างเดียว</span>`;
+      const sec = (key, title, body, { id = '', open = false, locked = false } = {}) =>
+        `<details class="card admin-sec" data-tab="${key}"${id ? ` id="${id}"` : ''}${open ? ' open' : ''}${key === tab ? '' : ' hidden'}>
+          <summary>${title}${locked ? lockTag : ''}</summary>${body}
+        </details>`;
       const nodeChips = [1, 2]
         .map((id) => `<button class="chip" type="button" data-node="${id}" aria-pressed="${S.tuneNode === id}">หุ่น ${id}</button>`)
         .join('');
       return `
         <h1>ผู้ดูแลระบบ</h1>
         <div class="stack" id="admin-root">
+          <div class="tw:flex tw:items-center tw:gap-3 tw:rounded-app tw:border tw:border-line tw:bg-panel tw:px-4 tw:py-3">
+            <div class="tw:grid tw:min-w-0 tw:flex-1 tw:gap-1.5">
+              ${roleBadge(R)}
+              <span class="muted small">${ROLE_HINTS[R]}</span>
+            </div>
+            <button class="btn ghost small tw:shrink-0" type="button" id="admin-logout">${icon('log-out')} ออกจากระบบ</button>
+          </div>
           <div class="admin-status" id="admin-status"></div>
-          <div class="admin-links">
-            <a class="btn" href="#report">${icon('history')} รายงานยอดขาย</a>
+          <div class="tw:sticky tw:top-[calc(54px+env(safe-area-inset-top,0px))] tw:z-[6] tw:flex tw:gap-1.5 tw:rounded-2xl tw:border tw:border-line tw:bg-bg/90 tw:p-1.5 tw:backdrop-blur" role="tablist" id="admin-tabs">${tabs
+            .map(
+              ([k, label, , ico]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}"
+                class="tw:flex tw:min-h-11 tw:flex-1 tw:cursor-pointer tw:items-center tw:justify-center tw:gap-1.5 tw:rounded-xl tw:border tw:border-transparent tw:bg-transparent tw:px-2 tw:font-bold tw:whitespace-nowrap tw:text-muted tw:aria-selected:border-toxic tw:aria-selected:bg-toxic/15 tw:aria-selected:text-ink">${icon(
+                  ico,
+                )}<span>${label}</span>${
+                k === 'shop'
+                  ? '<span class="tw:hidden tw:min-w-5 tw:place-items-center tw:rounded-full tw:bg-blood tw:px-1.5 tw:text-xs tw:text-white" id="tab-badge-shop"></span>'
+                  : ''
+              }</button>`,
+            )
+            .join('')}</div>
+
+          <div class="admin-links admin-sec" data-tab="shop"${tab === 'shop' ? '' : ' hidden'}>
+            ${can(ROLE.director) ? `<a class="btn" href="#report">${icon('history')} รายงานยอดขาย</a>` : ''}
             <a class="btn" href="#screen">${icon('trophy')} จอกลางสนาม</a>
             <a class="btn" href="#poster">${icon('target')} ป้าย QR</a>
           </div>
-          <details class="card" open>
-            <summary>รายการชำระเงิน</summary>
+          ${sec('shop', 'รายการชำระเงิน', `
             <div id="orders-admin" class="stack"></div>
-            <p class="muted small">ลูกค้ากด "ไปหน้าชำระเงิน" แล้วรายการจะขึ้นที่นี่ เมื่อได้รับเงินแล้วกด "ยืนยันได้รับเงิน" ลูกค้าจึงกด START ได้</p>
-          </details>
-          <details class="card" id="members-card">
-            <summary>สมาชิก</summary>
+            <p class="muted small">ลูกค้ากด "ไปหน้าชำระเงิน" แล้วรายการจะขึ้นที่นี่ เมื่อได้รับเงินแล้วกด "ได้รับเงินโอนแล้ว" หรือ "ได้รับเงินสดแล้ว" ลูกค้าจึงกด START ได้</p>
+          `, { open: true })}
+          ${sec('shop', 'สมาชิก', `
             <div class="stack">
               <div class="row"><input type="search" id="member-q" placeholder="ค้นหาชื่อสมาชิก" autocomplete="off">
                 <button class="btn small" type="button" id="member-search">ค้นหา</button></div>
               <div id="member-list" class="stack"></div>
-              <p class="muted small">ลูกค้าลืม PIN: ถาม 4 หลักท้ายเบอร์ให้ตรงกับที่เห็นก่อน แล้วกด "ตั้ง PIN ใหม่"</p>
+              ${can(ROLE.manager) ? '<p class="muted small">ลูกค้าลืม PIN: ถาม 4 หลักท้ายเบอร์ให้ตรงกับที่เห็นก่อน แล้วกด "ตั้ง PIN ใหม่"</p>' : '<p class="muted small">ลบสมาชิกหรือตั้ง PIN ใหม่ให้ลูกค้า: แจ้งผู้จัดการ</p>'}
             </div>
-          </details>
-          <details class="card">
-            <summary>สถานะหุ่น</summary>
-            <div class="stack" id="nodes-detail"></div>
-          </details>
+          `, { id: 'members-card', open: true })}
 
-          <details class="card" id="zones-card">
-            <summary>จุดที่ให้ยิงของแต่ละหุ่น</summary>
+          ${sec('nodes', 'สถานะหุ่น', `
+            <div class="stack" id="nodes-detail"></div>
+          `, { open: true })}
+          ${sec('nodes', 'จุดที่ให้ยิงของแต่ละหุ่น', `
             <div class="stack">
               <p class="muted small">เลือกจุดที่ต่อ piezo ไว้และต้องการให้ยิง หุ่นแต่ละตัวตั้งได้ไม่เหมือนกัน อย่างน้อย 1 จุด เกมจะสุ่มไฟเฉพาะจุดที่เลือก จุดที่ไม่ได้เลือกจะไม่นับคะแนนและไม่หักคะแนน</p>
               ${Array.from({ length: LANES }, (_, l) => l + 1)
                 .map(
                   (id) => `<div data-zone-node="${id}">
                     <div class="row"><b>หุ่น ${id}</b><span class="muted small" id="zone-sum-${id}"></span></div>
-                    <div class="chips" style="margin-top:6px">${ZONES.map(
+                    <fieldset class="tw:m-0 tw:min-w-0 tw:border-0 tw:p-0 tw:disabled:opacity-60" ${canZones ? '' : 'disabled'}><div class="chips" style="margin-top:6px">${ZONES.map(
                       (z, i) => `<button class="chip" type="button" data-zone-pick="${id}:${i}" aria-pressed="true">${i + 1} ${z}</button>`,
-                    ).join('')}</div>
-                    <button class="btn primary small" type="button" data-zone-save="${id}" style="margin-top:8px">บันทึกหุ่น ${id}</button>
+                    ).join('')}</div></fieldset>
+                    ${canZones ? `<button class="btn primary small" type="button" data-zone-save="${id}" style="margin-top:8px">บันทึกหุ่น ${id}</button>` : ''}
                   </div>`,
                 )
                 .join('')}
               <p class="small" id="zone-duel-note" hidden>หมายเหตุ: หุ่นสองตัวตั้งจุดไม่เหมือนกัน โหมดดวลยังเล่นได้ แต่สองฝั่งจะยิงคนละจุด คะแนนอาจไม่เท่ากัน</p>
               <p class="muted small">เปลี่ยนได้เฉพาะตอนไม่มีเกม</p>
             </div>
-          </details>
-
-          <details class="card">
-            <summary>จูนเซนเซอร์</summary>
+          `, { id: 'zones-card', locked: !canZones })}
+          ${sec('nodes', 'จูนเซนเซอร์', `
             <div class="stack">
               <div class="chips" id="tune-node">${nodeChips}</div>
               <p class="muted small">ยิงหรือเคาะแผ่นโซน แท่งจะแสดงสัญญาณล่าสุดทั้ง 5 ช่อง เส้นแดงคือ threshold แท่งสีเขียวคือโซนที่ระบบตัดสินว่าโดน</p>
               <div class="bars" id="bars"></div>
               <label class="toggle"><input type="checkbox" id="tune-live"> โหมดจูน (ไวขึ้น แสดงสัญญาณอ่อน ๆ ด้วย)</label>
-              <form id="thr-form" class="stack">
+              <form id="thr-form" class="stack"><fieldset class="stack tw:m-0 tw:min-w-0 tw:border-0 tw:p-0 tw:disabled:opacity-60" ${canTune ? '' : 'disabled'}>
                 <div>
                   <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="10" max="4095" id="thr-${i}" required></label>`).join('')}</div>
                 </div>
-                <button class="btn primary" type="submit">บันทึก threshold</button>
-              </form>
+                ${canTune ? '<button class="btn primary" type="submit">บันทึก threshold</button>' : '<p class="muted small">ค่า threshold ปัจจุบัน (ผู้จัดการขึ้นไปจึงแก้ได้)</p>'}
+              </fieldset></form>
               <div class="card stack" style="background:var(--surface-2)">
                 <h3>ทดสอบ crosstalk (แนะนำทำทุกครั้งหลังประกอบ)</h3>
-                <p class="muted small">ระบบจะเปิดไฟสีฟ้าทีละโซน ยิงโซนที่ไฟติดตามจำนวนนัด ครบ 5 โซนแล้วระบบจะเสนอ threshold ให้</p>
+                <p class="muted small">ระบบจะเปิดไฟสีฟ้าทีละโซน ยิงโซนที่ไฟติดตามจำนวนนัด ครบ 5 โซนแล้วระบบจะเสนอ threshold ให้${canTune ? '' : ' (ผู้จัดการขึ้นไปกดใช้ค่าที่แนะนำได้)'}</p>
                 <div class="row">
                   <select id="xt-shots" style="max-width:140px">${[3, 5, 8, 10].map((n) => `<option value="${n}" ${n === 5 ? 'selected' : ''}>${n} นัด/โซน</option>`).join('')}</select>
                   <button class="btn primary small" type="button" id="xt-start">เริ่มทดสอบ</button>
@@ -3603,10 +4228,8 @@
                 <div id="xt-report"></div>
               </div>
             </div>
-          </details>
-
-          <details class="card">
-            <summary>ทดสอบไฟและยิงจำลอง</summary>
+          `, { locked: !canTune })}
+          ${can(ROLE.manager) ? sec('nodes', 'ทดสอบไฟและยิงจำลอง', `
             <div class="stack">
               ${[1, 2]
                 .map(
@@ -3618,10 +4241,10 @@
               <label class="toggle"><input type="checkbox" id="sim-tap" ${S.simTap ? 'checked' : ''}> แตะโซนบนหน้าเกมเพื่อจำลองการยิง (ใช้ทดสอบโดยไม่ต้องยิงจริง)</label>
               <label class="toggle"><input type="checkbox" id="sim-nodes" ${anySim() ? 'checked' : ''}> โหมดทดสอบ: จำลองหุ่นที่ยังไม่ได้ต่อ (เริ่มเกมได้ และทุกเครื่องแตะโซนเพื่อยิงได้ ปิดเองเมื่อรีสตาร์ท hub)</label>
             </div>
-          </details>
+          `) : ''}
 
-          <details class="card">
-            <summary>ราคา ปืน และการรับเงิน</summary>
+          ${can(ROLE.director) ? `
+          ${sec('shopset', 'ราคา ปืน และการรับเงิน', `
             <form id="price-form" class="stack">
               <label class="toggle"><input type="checkbox" id="price-on"> เปิดระบบราคา: แสดงราคาก่อนเล่น และต้องใส่ PIN พนักงาน (ยืนยันว่ารับเงินแล้ว) จึงเริ่มเกมได้</label>
               <label class="field">เวลาเล่นที่ให้เลือก (วินาที คั่นด้วยจุลภาค สูงสุด 6 แบบ)<input type="text" id="price-durations" inputmode="numeric" placeholder="30, 60, 90, 120"></label>
@@ -3629,17 +4252,22 @@
                 <label class="field">ทดลองเล่น (วินาที)<input type="number" min="10" max="600" id="trial-s" required></label>
                 <label class="field">ราคาทดลองเล่น (บาท/คน)<input type="number" min="0" max="100000" id="trial-price" required></label>
               </div>
+              <label class="field">ราคาโหมด IPSC test speed (บาท/คน/รอบ ไม่ขึ้นกับปืน)<input type="number" min="0" max="100000" id="ipsc-price" required></label>
               <label class="field">พร้อมเพย์รับเงิน (เบอร์มือถือ 10 หลัก, เลขบัตร/ภาษี 13 หลัก หรือ e-wallet 15 หลัก)<input type="text" id="pp-id" inputmode="numeric" maxlength="20" placeholder="เว้นว่าง = ไม่แสดง QR"></label>
               <label class="field">ชื่อผู้รับเงิน (แสดงใต้ QR ให้ลูกค้าตรวจ)<input type="text" id="pp-name" maxlength="30"></label>
+              <div class="field">รูปรับเงิน (QR ของร้าน, เลขบัญชี): ลูกค้าเห็นรูปนี้ที่หน้าชำระเงิน
+                <div id="pay-image-box" class="stack" style="margin-top:6px"></div>
+                <input type="file" id="pay-image-file" accept="image/*" hidden>
+              </div>
+              <label class="toggle"><input type="checkbox" id="price-cash"> รับเงินสด: ลูกค้าเลือก "เงินสด" ที่หน้าชำระเงินได้ (พนักงานกด "ได้รับเงินสดแล้ว")</label>
+              <p class="muted small">ลูกค้าเลือกจ่ายได้ทุกแบบที่ตั้งไว้ · พนักงานยืนยันว่ารับเป็นเงินโอนหรือเงินสด แล้วรายงานยอดขายจะแยกให้</p>
               <div id="gun-table" class="stack"></div>
               <button class="btn small" type="button" id="gun-add">+ เพิ่มปืน</button>
               <p class="muted small">ราคาเป็นบาทต่อผู้เล่น 1 คน · ดวล 2 คนคิดราคาปืนของแต่ละคนรวมกัน · ปืนไม่มีผลกับเวลาและคะแนน ใช้คิดราคาและบันทึกในประวัติ</p>
               <button class="btn primary" type="submit">บันทึกราคา</button>
             </form>
-          </details>
-
-          <details class="card">
-            <summary>กติกาเกม</summary>
+          `, { open: true })}
+          ${sec('shopset', 'กติกาเกม', `
             <form id="game-form" class="stack">
               <div><span class="mini-label" style="text-align:left">คะแนนต่อโซน</span>
                 <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="0" max="100" id="pts-${i}" required></label>`).join('')}</div>
@@ -3659,26 +4287,30 @@
                 ไฟต้องดับก่อนเป้าถัดไปอย่างน้อย ${MIN_GAP_MS / 1000} วินาที: ไฟติดได้ไม่เกิน 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} ms</p>
               <button class="btn primary" type="submit">บันทึกกติกา</button>
             </form>
-          </details>
+          `)}
 
-          <details class="card">
-            <summary>ฮาร์ดแวร์ไฟและเซนเซอร์</summary>
-            <form id="hw-form" class="stack">
-              <label class="field">Lockout หลังยิงโดน (ms) <input type="number" min="20" max="1000" id="hw-lock" required></label>
-              <label class="field">หน้าต่างตัดสินโซน (ms) <input type="number" min="2" max="30" id="hw-arb" required></label>
-              <label class="field">ความสว่างไฟ (10–255) <input type="number" min="10" max="255" id="hw-bri" required></label>
-              <label class="field">ลำดับสีของโมดูลไฟ
-                <select id="hw-order">${COLOR_ORDERS.map((o) => `<option>${o}</option>`).join('')}</select>
-              </label>
-              <label class="field">ความเร็วสัญญาณไฟ
-                <select id="hw-khz"><option value="800">800 kHz (ปกติ)</option><option value="400">400 kHz (รุ่นเก่า)</option></select>
-              </label>
-              <button class="btn primary" type="submit">บันทึกและส่งไปที่หุ่น</button>
-            </form>
-          </details>
-
-          <details class="card">
-            <summary>ข้อมูล สำรอง และ SD card</summary>
+          ${sec('system', 'WiFi, PIN และระบบ', `
+            <div class="stack">
+              <form id="wifi-form" class="stack">
+                <label class="field">ชื่อ WiFi<input type="text" id="wifi-ssid" maxlength="31" required></label>
+                <label class="field">รหัส WiFi (8 ตัวขึ้นไป)<input type="password" id="wifi-pass" minlength="8" maxlength="63" required></label>
+                <label class="field">ช่อง (1–13)<input type="number" min="1" max="13" id="wifi-ch" required></label>
+                <button class="btn" type="submit">บันทึก WiFi</button>
+              </form>
+              <form id="pin-change" class="stack">
+                <h3>PIN ของแต่ละระดับ</h3>
+                <p class="muted small">เว้นช่องว่าง = ใช้ PIN เดิม · ตัวเลข 4–8 หลัก ทั้งสามต้องไม่ซ้ำกัน · เครื่องที่เข้าระบบด้วย PIN ที่เปลี่ยนจะถูกออกจากระบบ</p>
+                <div class="tw:grid tw:gap-2.5 tw:sm:grid-cols-3">
+                  <label class="field small">เจ้าของ<input type="password" id="pin-director" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
+                  <label class="field small">ผู้จัดการ<input type="password" id="pin-manager" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
+                  <label class="field small">พนักงาน<input type="password" id="pin-staff" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
+                </div>
+                <button class="btn" type="submit">บันทึก PIN</button>
+              </form>
+              <button class="btn danger" type="button" id="reboot-hub">รีสตาร์ท hub</button>
+            </div>
+          `, { open: true })}
+          ${sec('system', 'ข้อมูล สำรอง และ SD card', `
             <div class="stack">
               <div id="storage-status" class="stack"></div>
               <div class="card stack" style="background:var(--surface-2)">
@@ -3709,17 +4341,15 @@
                 <p class="muted small">ควรดาวน์โหลดไฟล์สำรองก่อน ทำได้เฉพาะตอนไม่มีเกม SD card ไม่ถูกลบ และเลขเกมจะนับต่อ ไม่ย้อนกลับไปใช้ซ้ำ</p>
                 <button class="btn danger small" type="button" data-wipe="clear_history">ล้างประวัติเกมและยอดขายในบอร์ด</button>
                 <button class="btn danger small" type="button" data-wipe="factory_reset">รีเซ็ตทั้งเครื่องเป็นค่าโรงงาน</button>
-                <p class="muted small">รีเซ็ตทั้งเครื่อง: ลบประวัติ สมาชิก และค่าตั้งทั้งหมด (ราคา ค่าจูน WiFi PIN และบัญชีอินเทอร์เน็ต) แล้วรีสตาร์ท กลับมาเป็น WiFi <b>TARGET-RANGE</b> รหัส <b>targetrange</b> PIN <b>1234</b></p>
+                <p class="muted small">รีเซ็ตทั้งเครื่อง: ลบประวัติ สมาชิก และค่าตั้งทั้งหมด (ราคา ค่าจูน WiFi PIN และบัญชีอินเทอร์เน็ต) แล้วรีสตาร์ท กลับมาเป็น WiFi <b>TARGET-RANGE</b> รหัส <b>targetrange</b> PIN เจ้าของ <b>1922</b> ผู้จัดการ <b>1212</b> พนักงาน <b>1111</b></p>
                 <h3>ข้อมูลบนเว็บ (cloud)</h3>
                 <p class="muted small">hub ลบให้ผ่านเน็ตร้าน (ต้องเปิดหัวข้อดูสดผ่านเว็บไว้) ข้อมูลในบอร์ดและ SD card ไม่ถูกลบ</p>
                 <button class="btn danger small" type="button" data-wipe="cloud_games">ล้างประวัติเกมบน cloud</button>
                 <button class="btn small ghost" type="button" data-wipe="cloud_log">ล้าง log คำสั่งบน cloud</button>
               </div>
             </div>
-          </details>
-
-          <details class="card">
-            <summary>อัปเดตเฟิร์มแวร์ (ไร้สาย)</summary>
+          `)}
+          ${sec('system', 'อัปเดตเฟิร์มแวร์ (ไร้สาย)', `
             <div class="stack">
               <p class="muted small">ทุกครั้งที่ deploy main ระบบจะ build เวอร์ชันใหม่ให้ hub ตรวจผ่าน WiFi ร้าน (ต้องเปิดหัวข้ออินเทอร์เน็ตด้านล่าง) กดติดตั้งได้เฉพาะตอนไม่มีเกม hub จะอัปเดตหุ่นทีละตัวก่อน แล้วอัปเดตตัวเองและรีสตาร์ท ใช้เวลาราว 2–5 นาที ห้ามปิดเครื่องระหว่างนั้น</p>
               <div id="ota-status" class="stack-sm"></div>
@@ -3728,10 +4358,8 @@
                 <button class="btn primary small" type="button" id="ota-install" disabled>ติดตั้งเวอร์ชันใหม่</button>
               </div>
             </div>
-          </details>
-
-          <details class="card">
-            <summary>อินเทอร์เน็ต (ดูสดผ่านเว็บ)</summary>
+          `)}
+          ${sec('system', 'อินเทอร์เน็ต (ดูสดผ่านเว็บ)', `
             <div class="stack">
               <div id="cloud-status" class="stack-sm"></div>
               <form id="cloud-form" class="stack">
@@ -3744,33 +4372,47 @@
                 <button class="btn" type="submit">บันทึก</button>
               </form>
             </div>
-          </details>
-
-          <details class="card">
-            <summary>WiFi, PIN และระบบ</summary>
-            <div class="stack">
-              <form id="wifi-form" class="stack">
-                <label class="field">ชื่อ WiFi<input type="text" id="wifi-ssid" maxlength="31" required></label>
-                <label class="field">รหัส WiFi (8 ตัวขึ้นไป)<input type="password" id="wifi-pass" minlength="8" maxlength="63" required></label>
-                <label class="field">ช่อง (1–13)<input type="number" min="1" max="13" id="wifi-ch" required></label>
-                <button class="btn" type="submit">บันทึก WiFi</button>
-              </form>
-              <form id="pin-change" class="row">
-                <input type="password" id="new-pin" inputmode="numeric" minlength="4" maxlength="8" placeholder="PIN ใหม่ 4–8 หลัก" style="flex:1" required>
-                <button class="btn" type="submit">เปลี่ยน PIN</button>
-              </form>
-              <button class="btn danger" type="button" id="reboot-hub">รีสตาร์ท hub</button>
-            </div>
-          </details>
+          `)}
+          ${sec('system', 'ฮาร์ดแวร์ไฟและเซนเซอร์', `
+            <form id="hw-form" class="stack">
+              <label class="field">Lockout หลังยิงโดน (ms) <input type="number" min="20" max="1000" id="hw-lock" required></label>
+              <label class="field">หน้าต่างตัดสินโซน (ms) <input type="number" min="2" max="30" id="hw-arb" required></label>
+              <label class="field">ความสว่างไฟ (10–255) <input type="number" min="10" max="255" id="hw-bri" required></label>
+              <label class="field">ลำดับสีของโมดูลไฟ
+                <select id="hw-order">${COLOR_ORDERS.map((o) => `<option>${o}</option>`).join('')}</select>
+              </label>
+              <label class="field">ความเร็วสัญญาณไฟ
+                <select id="hw-khz"><option value="800">800 kHz (ปกติ)</option><option value="400">400 kHz (รุ่นเก่า)</option></select>
+              </label>
+              <button class="btn primary" type="submit">บันทึกและส่งไปที่หุ่น</button>
+            </form>
+          `)}` : ''}
         </div>
         <div class="links"><a class="btn ghost" href="#home">หน้าแรก</a></div>`;
+    },
+
+    tab: saved.get('adminTab', 'shop'),
+    // [key, label, lowest level that sees it, Lucide icon]
+    tabsFor(role) {
+      return [
+        ['shop', 'หน้าร้าน', ROLE.staff, 'store'],
+        ['nodes', 'หุ่น/เซนเซอร์', ROLE.staff, 'crosshair'],
+        ['shopset', 'ราคา', ROLE.director, 'tags'],
+        ['system', 'ระบบ', ROLE.director, 'settings'],
+      ].filter(([, , min]) => role >= min);
+    },
+    showTab(key) {
+      this.tab = key;
+      saved.set('adminTab', key);
+      $$('#admin-tabs [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === key)));
+      $$('#admin-root .admin-sec').forEach((el) => (el.hidden = el.dataset.tab !== key));
     },
 
     mount(root) {
       if (CLOUD) return this.cloudMount(root);
       this.zonesEditing.clear();  // chips are freshly rendered
       if (!S.admin) {
-        $('#pin-form', root).addEventListener('submit', (ev) => {
+        $('#pin-form', root)?.addEventListener('submit', (ev) => {
           ev.preventDefault();
           S.pin = $('#pin', root).value;
           send({ t: 'auth', pin: S.pin });
@@ -3779,8 +4421,16 @@
         return;
       }
       send({ t: 'get_settings' });
+      $('#admin-tabs', root).addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-tab]');
+        if (b) this.showTab(b.dataset.tab);
+      });
+      $('#admin-logout', root).addEventListener('click', () => {
+        send({ t: 'logout' });
+        S.pin = null;
+      });
 
-      $('#tune-node', root).addEventListener('click', (ev) => {
+      $('#tune-node', root)?.addEventListener('click', (ev) => {
         const chip = ev.target.closest('.chip');
         if (!chip) return;
         S.tuneNode = Number(chip.dataset.node);
@@ -3789,8 +4439,8 @@
         this.updateBars();
         this.updateCrosstalk();
       });
-      $('#tune-live', root).addEventListener('change', (ev) => send({ t: 'tune', node: S.tuneNode, on: ev.target.checked }));
-      $('#thr-form', root).addEventListener('submit', (ev) => {
+      $('#tune-live', root)?.addEventListener('change', (ev) => send({ t: 'tune', node: S.tuneNode, on: ev.target.checked }));
+      $('#thr-form', root)?.addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({
           t: 'save_node',
@@ -3798,15 +4448,15 @@
           threshold: ZONES.map((_, i) => Number($(`#thr-${i}`).value)),
         });
       });
-      $('#xt-start', root).addEventListener('click', () =>
+      $('#xt-start', root)?.addEventListener('click', () =>
         send({ t: 'crosstalk_start', node: S.tuneNode, shots: Number($('#xt-shots').value) }),
       );
-      $('#xt-cancel', root).addEventListener('click', () => send({ t: 'crosstalk_cancel' }));
-      $('#xt-report', root).addEventListener('click', (ev) => {
+      $('#xt-cancel', root)?.addEventListener('click', () => send({ t: 'crosstalk_cancel' }));
+      $('#xt-report', root)?.addEventListener('click', (ev) => {
         if (ev.target.id === 'xt-apply') send({ t: 'apply_suggested', node: S.crosstalk.node });
       });
 
-      $('#admin-root', root).addEventListener('click', (ev) => {
+      $('#admin-root', root)?.addEventListener('click', (ev) => {
         const pick = ev.target.closest('[data-zone-pick]');
         if (pick) {
           pick.setAttribute('aria-pressed', String(pick.getAttribute('aria-pressed') !== 'true'));
@@ -3830,15 +4480,17 @@
         const action = ev.target.closest('[data-node-action]');
         if (action) {
           const [cmd, node] = action.dataset.nodeAction.split(':');
-          if (cmd === 'reboot_node' && !window.confirm?.('รีสตาร์ทหุ่นนี้?')) return;
-          send({ t: cmd, node: Number(node) });
+          if (cmd !== 'reboot_node') return send({ t: cmd, node: Number(node) });
+          Dialog.confirm(`รีสตาร์ทหุ่น ${node}?`, { text: 'หุ่นจะหลุดจากระบบราว 10 วินาที', ok: 'รีสตาร์ท' }).then(
+            (yes) => yes && send({ t: cmd, node: Number(node) }),
+          );
         }
       });
-      $('#sim-tap', root).addEventListener('change', (ev) => (S.simTap = ev.target.checked));
-      $('#sim-nodes', root).addEventListener('change', (ev) => send({ t: 'sim_nodes', on: ev.target.checked }));
+      $('#sim-tap', root)?.addEventListener('change', (ev) => (S.simTap = ev.target.checked));
+      $('#sim-nodes', root)?.addEventListener('change', (ev) => send({ t: 'sim_nodes', on: ev.target.checked }));
 
-      $('#game-form', root).addEventListener('input', showPacePreview);
-      $('#game-form', root).addEventListener('submit', (ev) => {
+      $('#game-form', root)?.addEventListener('input', showPacePreview);
+      $('#game-form', root)?.addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({
           t: 'save_game',
@@ -3854,8 +4506,8 @@
         });
       });
       const priceForm = $('#price-form', root);
-      priceForm.addEventListener('input', () => (this.priceDirty = true));
-      $('#price-durations', root).addEventListener('change', () => {
+      priceForm?.addEventListener('input', () => (this.priceDirty = true));
+      $('#price-durations', root)?.addEventListener('change', () => {
         // Keep each gun's price for the times that are still on the list.
         const old = this.priceDraft?.durations_s ?? [];
         const next = this.readPriceForm(); // prices still in the old columns, durations already new
@@ -3863,13 +4515,13 @@
         this.priceDraft = next;
         this.renderGuns();
       });
-      $('#gun-add', root).addEventListener('click', () => {
+      $('#gun-add', root)?.addEventListener('click', () => {
         this.priceDraft = this.readPriceForm();
         this.priceDraft.guns.push({ name: '', kind: 'long', note: '', prices: this.priceDraft.durations_s.map(() => 0) });
         this.priceDirty = true;
         this.renderGuns();
       });
-      $('#gun-table', root).addEventListener('click', (ev) => {
+      $('#gun-table', root)?.addEventListener('click', (ev) => {
         const del = ev.target.closest('.g-del');
         if (!del) return;
         this.priceDraft = this.readPriceForm();
@@ -3877,12 +4529,26 @@
         this.priceDirty = true;
         this.renderGuns();
       });
-      priceForm.addEventListener('submit', (ev) => {
+      $('#pay-image-box', root)?.addEventListener('click', (ev) => {
+        const act = ev.target.closest('[data-pay-image]')?.dataset.payImage;
+        if (act === 'pick') $('#pay-image-file', root).click();
+        if (act === 'delete') {
+          Dialog.confirm('ลบรูปรับเงิน?', { text: 'ลูกค้าจะไม่เห็นรูปนี้ที่หน้าชำระเงิน', ok: 'ลบรูป', danger: true }).then(
+            (yes) => yes && send({ t: 'pay_image_delete' }),
+          );
+        }
+      });
+      $('#pay-image-file', root)?.addEventListener('change', (ev) => {
+        const file = ev.target.files?.[0];
+        ev.target.value = '';
+        if (file) this.uploadPayImage(file);
+      });
+      priceForm?.addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({ t: 'save_pricing', pricing: this.readPriceForm() });
         this.priceDirty = false;
       });
-      $('#hw-form', root).addEventListener('submit', (ev) => {
+      $('#hw-form', root)?.addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({
           t: 'save_hardware',
@@ -3895,7 +4561,7 @@
           },
         });
       });
-      $('#cloud-form', root).addEventListener('submit', (ev) => {
+      $('#cloud-form', root)?.addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({
           t: 'save_cloud',
@@ -3911,33 +4577,44 @@
         $('#cloud-secret', root).value = '';
       });
       this.updateCloud();
-      $('#ota-check', root).addEventListener('click', () => send({ t: 'ota_check' }));
-      $('#ota-install', root).addEventListener('click', () => {
-        if (window.confirm?.('ติดตั้งเวอร์ชันใหม่? หุ่นและ hub จะรีสตาร์ท เล่นเกมไม่ได้ราว 2–5 นาที') !== false) send({ t: 'ota_install' });
+      $('#ota-check', root)?.addEventListener('click', () => send({ t: 'ota_check' }));
+      $('#ota-install', root)?.addEventListener('click', () => {
+        Dialog.confirm('ติดตั้งเวอร์ชันใหม่?', { text: 'หุ่นและ hub จะรีสตาร์ท เล่นเกมไม่ได้ราว 2–5 นาที ห้ามปิดเครื่อง', ok: 'ติดตั้ง' }).then(
+          (yes) => yes && send({ t: 'ota_install' }),
+        );
       });
       this.updateOta();
 
-      $('#wifi-form', root).addEventListener('submit', (ev) => {
+      $('#wifi-form', root)?.addEventListener('submit', (ev) => {
         ev.preventDefault();
         send({
           t: 'save_wifi',
           wifi: { ssid: $('#wifi-ssid').value.trim(), password: $('#wifi-pass').value, channel: Number($('#wifi-ch').value) },
         });
       });
-      $('#pin-change', root).addEventListener('submit', (ev) => {
+      $('#pin-change', root)?.addEventListener('submit', (ev) => {
         ev.preventDefault();
-        const pin = $('#new-pin').value;
-        if (send({ t: 'set_pin', pin })) S.pin = pin;
+        const pins = {};
+        for (const k of ['director', 'manager', 'staff']) {
+          const v = $(`#pin-${k}`).value.trim();
+          if (!v) continue;
+          if (!/^\d{4,8}$/.test(v)) return toast('PIN ต้องเป็นตัวเลข 4–8 หลัก', 'bad');
+          pins[k] = v;
+        }
+        if (!Object.keys(pins).length) return toast('ยังไม่ได้ใส่ PIN ใหม่', 'bad');
+        // This phone stays signed in; keep its saved PIN in step for a reconnect.
+        if (send({ t: 'set_pins', pins }) && pins.director) S.pin = pins.director;
+        $$('#pin-change input').forEach((i) => (i.value = ''));
       });
-      $('#backup-btn', root).addEventListener('click', () => DataIO.backup());
-      $('#restore-file', root).addEventListener('change', (ev) => ($('#restore-btn').disabled = !ev.target.files?.length));
-      $('#restore-btn', root).addEventListener('click', () => DataIO.restore($('#restore-file').files?.[0]));
+      $('#backup-btn', root)?.addEventListener('click', () => DataIO.backup());
+      $('#restore-file', root)?.addEventListener('change', (ev) => ($('#restore-btn').disabled = !ev.target.files?.length));
+      $('#restore-btn', root)?.addEventListener('click', () => DataIO.restore($('#restore-file').files?.[0]));
       // Destructive: the admin types a word to confirm, not just a tap on OK.
       $$('[data-wipe]', root).forEach((b) =>
-        b.addEventListener('click', () => {
+        b.addEventListener('click', async () => {
           const t = b.dataset.wipe;
           if (t === 'cloud_log') {
-            if (window.confirm?.('ล้าง log คำสั่งบน cloud ทั้งหมด?') !== false) send({ t: 'cloud_wipe', what: 'log' });
+            if (await Dialog.confirm('ล้าง log คำสั่งบน cloud ทั้งหมด?', { ok: 'ล้าง', danger: true })) send({ t: 'cloud_wipe', what: 'log' });
             return;
           }
           const [word, what] = {
@@ -3945,40 +4622,52 @@
             clear_history: ['ล้าง', 'ล้างประวัติเกมและยอดขายในบอร์ด'],
             cloud_games: ['ล้าง', 'ล้างประวัติเกม ยอดขาย และรายการของสมาชิกบน cloud'],
           }[t];
-          const typed = window.prompt?.(`${what}\nย้อนกลับไม่ได้ (ยกเว้นกู้จากไฟล์สำรอง)\nพิมพ์คำว่า "${word}" เพื่อยืนยัน`);
-          if (typed == null) return;
-          if (typed.trim() !== word) return toast('ยกเลิก: พิมพ์คำยืนยันไม่ตรง', 'bad');
+          if (!(await Dialog.typed(`${what}?`, word, 'กู้คืนได้จากไฟล์สำรองเท่านั้น'))) return;
           send(t === 'cloud_games' ? { t: 'cloud_wipe', what: 'games' } : { t });
         }),
       );
-      $('#reboot-hub', root).addEventListener('click', () => {
-        if (window.confirm?.('รีสตาร์ท hub? มือถือทุกเครื่องจะหลุดชั่วคราว') !== false) send({ t: 'reboot_hub' });
+      $('#reboot-hub', root)?.addEventListener('click', () => {
+        Dialog.confirm('รีสตาร์ท hub?', { text: 'มือถือทุกเครื่องจะหลุดชั่วคราว', ok: 'รีสตาร์ท', danger: true }).then(
+          (yes) => yes && send({ t: 'reboot_hub' }),
+        );
       });
 
-      $('#orders-admin', root).addEventListener('click', (ev) => {
+      $('#orders-admin', root)?.addEventListener('click', (ev) => {
         const paid = ev.target.closest('[data-order-paid]');
         const cancel = ev.target.closest('[data-order-cancel]');
-        if (paid) send({ t: 'order_paid', id: Number(paid.dataset.orderPaid) });
+        if (paid) send({ t: 'order_paid', id: Number(paid.dataset.orderPaid), method: paid.dataset.method });
         if (cancel) {
           const o = S.orders.find((x) => x.id === Number(cancel.dataset.orderCancel));
-          const ask = o?.paid ? `ยกเลิกรายการ #${o.id} ที่จ่ายเงินแล้ว? (ต้องคืนเงินลูกค้าเอง)` : `ยกเลิกรายการ #${o?.id}?`;
-          if (window.confirm?.(ask) !== false) send({ t: 'order_cancel', id: Number(cancel.dataset.orderCancel) });
+          const id = Number(cancel.dataset.orderCancel);
+          Dialog.confirm(`ยกเลิกรายการ #${id}?`, {
+            text: o?.paid ? `จ่ายเงินแล้ว ${baht(o.total)}: ต้องคืนเงินลูกค้าเอง` : '',
+            ok: 'ยกเลิกรายการ',
+            danger: true,
+          }).then((yes) => yes && send({ t: 'order_cancel', id }));
         }
       });
       const searchMembers = () => send({ t: 'member_search', q: $('#member-q', root).value.trim() });
-      $('#members-card', root).addEventListener('toggle', (ev) => ev.target.open && searchMembers());
-      $('#member-search', root).addEventListener('click', searchMembers);
-      $('#member-q', root).addEventListener('keydown', (ev) => ev.key === 'Enter' && searchMembers());
-      $('#member-list', root).addEventListener('click', (ev) => {
+      $('#members-card', root)?.addEventListener('toggle', (ev) => ev.target.open && searchMembers());
+      searchMembers(); // the members card starts open: show the latest sign-ups
+      $('#member-search', root)?.addEventListener('click', searchMembers);
+      $('#member-q', root)?.addEventListener('keydown', (ev) => ev.key === 'Enter' && searchMembers());
+      $('#member-list', root)?.addEventListener('click', async (ev) => {
         const btn = ev.target.closest('[data-member-act]');
         if (!btn) return;
         const id = Number(btn.dataset.id);
         const q = $('#member-q', root).value.trim();
         if (btn.dataset.memberAct === 'pin') {
-          const pin = window.prompt?.(`PIN ใหม่ 4 หลักสำหรับ ${btn.dataset.name}`) ?? '';
-          if (!/^\d{4}$/.test(pin)) return pin && toast('PIN ต้องเป็นตัวเลข 4 หลัก', 'bad');
-          send({ t: 'member_reset_pin', id, pin, q });
-        } else if (window.confirm?.(`ลบสมาชิก ${btn.dataset.name}? เกมเดิมยังอยู่ แต่ไม่ผูกกับบัญชี`) !== false) {
+          const pin = await Dialog.prompt(`ตั้ง PIN ใหม่ให้ ${btn.dataset.name}`, {
+            text: 'ตัวเลข 4 หลัก · ตรวจ 4 หลักท้ายเบอร์ของลูกค้าก่อน',
+            input: 'password',
+            attrs: { inputmode: 'numeric', maxlength: '4' },
+            ok: 'ตั้ง PIN',
+            check: (v) => (/^\d{4}$/.test(v) ? '' : 'PIN ต้องเป็นตัวเลข 4 หลัก'),
+          });
+          if (pin) send({ t: 'member_reset_pin', id, pin, q });
+        } else if (
+          await Dialog.confirm(`ลบสมาชิก ${btn.dataset.name}?`, { text: 'เกมเดิมยังอยู่ แต่ไม่ผูกกับบัญชี', ok: 'ลบสมาชิก', danger: true })
+        ) {
           send({ t: 'member_delete_admin', id, q });
         }
       });
@@ -4089,7 +4778,7 @@
               <div id="nodes-detail" class="stack"></div>
               <label class="toggle"><input type="checkbox" id="sim-nodes"> โหมดทดสอบ: จำลองหุ่นที่ไม่ออนไลน์</label>
               <div class="row">
-                <button class="btn small" type="button" data-dev="test_start">เริ่มเกมทดสอบ (IPSC ไม่บันทึก ไม่คิดเงิน)</button>
+                <button class="btn small" type="button" data-dev="test_start">เริ่มเกมทดสอบ (IPSC ไม่บันทึก ไม่คิดเงิน ไม่ลงอันดับ)</button>
                 <button class="btn small" type="button" data-dev="stop">หยุดเกม</button>
                 <a class="btn small ghost" href="#play">ดูเกมสด</a>
               </div>
@@ -4168,7 +4857,7 @@
         const node = Number(arg);
         if (act === 'status') cmd('status', {}, 'ขอสถานะ');
         else if (act === 'stop') cmd('stop', {}, 'หยุดเกม');
-        else if (act === 'test_start') cmd('start', { mode: 3, players: ['TEST'] }, 'เกมทดสอบ');
+        else if (act === 'test_start') cmd('start', { mode: 3, test: true }, 'เกมทดสอบ');
         else if (act === 'reboot_hub') confirm('รีสตาร์ท hub? เกมที่เล่นอยู่จะหยุด') && cmd('reboot_hub', {}, 'รีสตาร์ท hub');
         else if (act === 'reboot_node') confirm(`รีสตาร์ทหุ่น ${node}?`) && cmd('reboot_node', { node }, `รีสตาร์ทหุ่น ${node}`);
         else if (act === 'identify' || act === 'calibrate') cmd(act, { node }, `${act} หุ่น ${node}`);
@@ -4330,15 +5019,26 @@
           <div class="row"><b>⭐ ${esc(m.name)}</b><span class="spacer"></span>
             <span class="muted small">${m.last4 ? `เบอร์ลงท้าย ${esc(m.last4)}` : 'ไม่ได้ใส่เบอร์'}</span></div>
           <span class="muted small">สมัคร ${m.ts ? fmtDate(m.ts) : '-'} · รหัส ${m.id}</span>
-          <div class="row">
+          ${
+            can(ROLE.manager)
+              ? `<div class="row">
             <button class="btn small" type="button" data-member-act="pin" data-id="${m.id}" data-name="${esc(m.name)}">ตั้ง PIN ใหม่</button>
             <button class="btn ghost small" type="button" data-member-act="delete" data-id="${m.id}" data-name="${esc(m.name)}">ลบ</button>
-          </div></div>`,
+          </div>`
+              : ''
+          }</div>`,
             )
             .join('')
         : '<p class="muted small">ไม่พบสมาชิก</p>';
     },
     renderOrders() {
+      const badge = $('#tab-badge-shop');
+      if (badge) {
+        const unpaid = S.orders.filter((o) => !o.paid).length;
+        badge.classList.toggle('tw:hidden', !unpaid);
+        badge.classList.toggle('tw:inline-grid', Boolean(unpaid));
+        badge.textContent = unpaid;
+      }
       const box = $('#orders-admin');
       if (!box) return;
       box.innerHTML = S.orders.length
@@ -4346,17 +5046,62 @@
             .map(
               (o) => `<div class="order-row stack">
           <div class="row"><b>#${o.id} · ${baht(o.total)}</b><span class="spacer"></span>
-            <span class="tag ${o.paid ? 'ok' : 'warn'}">${o.paid ? 'จ่ายแล้ว รอเล่น' : 'รอชำระเงิน'}</span></div>
-          <span class="muted small">${modeName(o.mode)} · ${o.trial ? 'ทดลองเล่น ' : ''}${o.duration_s} วิ${o.targets ? ` · ${o.targets} เป้า` : ''} · ${o.players
+            <span class="tag ${o.paid ? 'ok' : 'warn'}">${
+              o.paid ? `จ่ายแล้ว${o.pay ? ` (${payName(o.pay)})` : ''} รอเล่น` : o.pay === 'cash' ? '💵 ลูกค้าจะจ่ายเงินสด' : 'รอชำระเงิน'
+            }</span></div>
+          <span class="muted small">${modeName(o.mode)}${o.mode === IPSC ? '' : ` · ${o.trial ? 'ทดลองเล่น ' : ''}${o.duration_s} วิ${o.targets ? ` · ${o.targets} เป้า` : ''}`} · ${o.players
             .map((p) => `${esc(p.name)}${p.gun ? ` (${esc(p.gun)})` : ''}`)
             .join(', ')} · ${o.age_s < 60 ? 'เมื่อสักครู่' : `${Math.floor(o.age_s / 60)} นาทีที่แล้ว`}</span>
           <div class="row">
-            ${o.paid ? '' : `<button class="btn primary small" type="button" data-order-paid="${o.id}">ยืนยันได้รับเงิน</button>`}
+            ${
+              o.paid
+                ? ''
+                : `<button class="btn ${o.pay === 'cash' ? '' : 'primary'} small" type="button" data-order-paid="${o.id}" data-method="transfer">ได้รับเงินโอนแล้ว</button>
+                   <button class="btn ${o.pay === 'cash' ? 'primary' : ''} small" type="button" data-order-paid="${o.id}" data-method="cash">ได้รับเงินสดแล้ว</button>`
+            }
             <button class="btn ghost small" type="button" data-order-cancel="${o.id}">${o.paid ? 'ยกเลิก (คืนเงิน)' : 'ยกเลิก'}</button>
           </div></div>`,
             )
             .join('')
         : '<p class="muted small">ไม่มีรายการรอชำระหรือรอเล่น</p>';
+    },
+    renderPayImage() {
+      const box = $('#pay-image-box');
+      const p = S.settings?.pricing;
+      if (!box || !p) return;
+      box.innerHTML = p.pay_image
+        ? `<img class="pay-img admin" src="${esc(payImageUrl(p))}" alt="รูปรับเงิน">
+           <div class="row"><button class="btn small" type="button" data-pay-image="pick">เปลี่ยนรูป</button>
+             <button class="btn ghost small" type="button" data-pay-image="delete">ลบรูป</button></div>`
+        : `<div class="row"><button class="btn small" type="button" data-pay-image="pick">อัปโหลดรูป</button>
+             <span class="muted small">ยังไม่มีรูป</span></div>`;
+    },
+    async uploadPayImage(file) {
+      let blob;
+      try {
+        blob = await shrinkToJpeg(file, 1000, 290 * 1024);
+      } catch {
+        return toast('อ่านรูปนี้ไม่ได้ ลองใช้รูป JPG หรือ PNG', 'bad');
+      }
+      if (DEMO) {
+        const url = await new Promise((ok) => {
+          const r = new FileReader();
+          r.onload = () => ok(r.result);
+          r.readAsDataURL(blob);
+        });
+        return send({ t: 'pay_image_demo', url });
+      }
+      try {
+        const res = await fetch(`/api/pay-image?pin=${encodeURIComponent(S.pin ?? '')}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/jpeg' },
+          body: blob,
+        });
+        // The hub then sends everyone the new settings (with the picture's new version).
+        toast(res.ok ? 'บันทึกรูปรับเงินแล้ว' : await DataIO.errorText(res), res.ok ? 'ok' : 'bad');
+      } catch {
+        toast('อัปโหลดไม่สำเร็จ ตรวจว่ายังต่อ WiFi ของ hub อยู่', 'bad');
+      }
     },
     parseDurations(text) {
       return [...new Set(String(text).split(/[^0-9]+/).map(Number).filter((n) => n > 0))].sort((a, b) => a - b);
@@ -4369,8 +5114,10 @@
         durations_s: this.parseDurations($('#price-durations').value),
         trial_s: Number($('#trial-s').value),
         trial_price: Number($('#trial-price').value),
+        ipsc_price: Number($('#ipsc-price').value),
         promptpay: $('#pp-id').value.replace(/\D/g, ''),
         payee: $('#pp-name').value.trim(),
+        cash: $('#price-cash').checked,
         guns: $$('#gun-table .gun-row').map((row) => ({
           name: $('.g-name', row).value.trim(),
           kind: $('.g-kind', row).value,
@@ -4407,14 +5154,17 @@
         : '<p class="muted small">ยังไม่มีปืน กด "+ เพิ่มปืน"</p>';
     },
     fillPrice(p) {
+      this.renderPayImage(); // not part of the form: changes the moment it is uploaded
       if (!p || this.priceDirty || !$('#price-form')) return;
       this.priceDraft = JSON.parse(JSON.stringify(p));
       $('#price-on').checked = !!p.enabled;
       $('#price-durations').value = p.durations_s.join(', ');
       $('#trial-s').value = p.trial_s;
       $('#trial-price').value = p.trial_price;
+      $('#ipsc-price').value = p.ipsc_price ?? 0;
       $('#pp-id').value = p.promptpay ?? '';
       $('#pp-name').value = p.payee ?? '';
+      $('#price-cash').checked = p.cash !== false;
       this.renderGuns();
     },
     zonesEditing: new Set(),  // mannequins whose zone chips have unsaved changes
@@ -4455,7 +5205,7 @@
 
     fillForms() {
       const s = S.settings;
-      if (!s || !$('#game-form')) return;
+      if (!s || !$('#admin-root')) return; // sections this level cannot see are not on the page
       this.fillPrice(s.pricing);
       const set = (id, v) => {
         const el = $(`#${id}`);
@@ -4471,14 +5221,16 @@
         const secret = $('#cloud-secret');
         if (secret) secret.placeholder = s.cloud.has_secret ? '•••••• (ไม่เปลี่ยน)' : '';
       }
-      s.game.zone_points.forEach((v, i) => set(`pts-${i}`, v));
-      set('penalty', s.game.wrong_penalty);
-      set('grace', s.game.grace_ms);
-      s.game.difficulty.forEach((d, i) => {
-        set(`act-${i}`, d.active_ms);
-        set(`tpm-${i}`, d.targets_per_min);
-      });
-      showPacePreview();
+      if ($('#game-form')) {
+        s.game.zone_points.forEach((v, i) => set(`pts-${i}`, v));
+        set('penalty', s.game.wrong_penalty);
+        set('grace', s.game.grace_ms);
+        s.game.difficulty.forEach((d, i) => {
+          set(`act-${i}`, d.active_ms);
+          set(`tpm-${i}`, d.targets_per_min);
+        });
+        showPacePreview();
+      }
       set('hw-lock', s.hardware.lockout_ms);
       set('hw-arb', s.hardware.arbiter_ms);
       set('hw-bri', s.hardware.brightness);
@@ -4638,7 +5390,7 @@
               <tr><th>แนะนำ threshold</th>${x.suggested.map((v) => `<td><b>${v}</b></td>`).join('')}<td></td></tr>
             </tbody></table></div>
           <p class="muted small">อัตราส่วน = สัญญาณโซนที่ยิง ÷ สัญญาณสูงสุดของโซนข้าง ๆ ควร ≥ 3× ถ้าต่ำกว่านั้น (สีแดง) ให้ตรวจยางกันสั่นและขอบแผ่นที่อาจชนกัน</p>
-          <button class="btn primary" type="button" id="xt-apply">ใช้ค่า threshold ที่แนะนำ</button>`;
+          ${can(ROLE.manager) ? '<button class="btn primary" type="button" id="xt-apply">ใช้ค่า threshold ที่แนะนำ</button>' : '<p class="muted small">ให้ผู้จัดการกด "ใช้ค่า threshold ที่แนะนำ"</p>'}`;
       } else {
         status.textContent = 'ยกเลิกการทดสอบแล้ว';
         report.innerHTML = '';
@@ -4684,7 +5436,8 @@
 
   if (DEMO) {
     const script = document.createElement('script');
-    script.src = 'demo.js';
+    // Always fresh: a cached older demo.js against a newer app.js rejects new commands.
+    script.src = `demo.js?v=${Date.now()}`;
     script.onload = () => {
       hub = window.TargetRangeDemo.create({ toast });
       boot();

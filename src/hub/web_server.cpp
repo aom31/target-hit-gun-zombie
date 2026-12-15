@@ -210,6 +210,81 @@ void WebServer::addDataRoutes() {
       [this](AsyncWebServerRequest* req, uint8_t* data, size_t len, size_t index, size_t total) {
         restoreChunk(req, data, len, index, total);
       });
+
+  // The payment picture is public: customers see it on the pay page.
+  server_.on("/pay-image", HTTP_GET, [](AsyncWebServerRequest* req) {
+    if (!storage::data().exists(kPayImagePath)) return req->send(404, "text/plain", "no payment picture");
+    AsyncWebServerResponse* res = req->beginResponse(storage::data(), kPayImagePath, "image/jpeg");
+    res->addHeader("Cache-Control", "no-cache");
+    res->addHeader("X-Content-Type-Options", "nosniff");
+    req->send(res);
+  });
+
+  server_.on(
+      "/api/pay-image", HTTP_POST, [this](AsyncWebServerRequest* req) { payImageDone(req); }, nullptr,
+      [this](AsyncWebServerRequest* req, uint8_t* data, size_t len, size_t index, size_t total) {
+        payImageChunk(req, data, len, index, total);
+      });
+}
+
+void WebServer::payImageChunk(AsyncWebServerRequest* req, uint8_t* data, size_t len, size_t index, size_t total) {
+  if (index == 0) {
+    if (payImageFile_) payImageFile_.close();  // an earlier upload that never finished
+    payImageReq_ = req;
+    payImageOk_ = false;
+    payImageError_ = "";
+    if (lockedUntilMs_ != 0 && static_cast<int32_t>(lockedUntilMs_ - millis()) > 0) {
+      payImageError_ = "ใส่ PIN ผิดหลายครั้ง รอ 1 นาทีแล้วลองใหม่";
+      return;
+    }
+    if (total == 0 || total > kMaxPayImageBytes) {
+      payImageError_ = "รูปใหญ่เกินไป (ไม่เกิน 300 KB)";
+      return;
+    }
+    // JPEG only: the file is served from the hub's own address, so never store
+    // anything a browser could run.
+    if (len < 3 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF) {
+      payImageError_ = "ต้องเป็นรูป JPEG";
+      return;
+    }
+    const storage::Usage u = storage::dataUsage();
+    if (u.total - u.used < total + 32 * 1024) {
+      payImageError_ = "พื้นที่ในบอร์ดไม่พอ";
+      return;
+    }
+    payImageFile_ = storage::data().open(kPayImageTemp, "w");
+    if (!payImageFile_) {
+      payImageError_ = "เปิดไฟล์ชั่วคราวไม่ได้";
+      return;
+    }
+    payImageOk_ = true;
+  }
+  if (req != payImageReq_ || !payImageOk_) return;
+  if (payImageFile_.write(data, len) != len) {
+    payImageOk_ = false;
+    payImageError_ = "บันทึกรูปไม่สำเร็จ";
+  }
+}
+
+void WebServer::payImageDone(AsyncWebServerRequest* req) {
+  // PIN is checked last so a wrong PIN still counts towards the lockout.
+  if (req != payImageReq_) return sendJsonError(req, 400, "ไม่ได้รับรูป");
+  payImageReq_ = nullptr;
+  if (payImageFile_) payImageFile_.close();
+  if (!payImageOk_) {
+    storage::data().remove(kPayImageTemp);
+    return sendJsonError(req, 400, payImageError_);
+  }
+  if (!checkPin(req)) {
+    storage::data().remove(kPayImageTemp);
+    return;
+  }
+  if (!storage::replaceFile(kPayImageTemp, kPayImagePath)) {
+    storage::data().remove(kPayImageTemp);
+    return sendJsonError(req, 500, "บันทึกรูปไม่สำเร็จ");
+  }
+  if (cb_.onPayImageUploaded) cb_.onPayImageUploaded();
+  req->send(200, "application/json", "{\"ok\":true,\"msg\":\"บันทึกรูปรับเงินแล้ว\"}");
 }
 
 bool WebServer::checkPin(AsyncWebServerRequest* req) {

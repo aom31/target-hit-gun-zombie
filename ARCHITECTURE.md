@@ -13,7 +13,7 @@
 | สื่อสารระหว่างบอร์ด | ESP-NOW (โปรโตคอลไบนารีที่เขียนเอง มี ack/retry) |
 | Hub ↔ มือถือ | Wi-Fi AP + captive portal DNS, ESPAsyncWebServer, WebSocket `/ws`, ArduinoJson 7 |
 | เก็บข้อมูล | LittleFS 2 พาร์ทิชัน, microSD (ไม่บังคับ), NVS บนหุ่น |
-| หน้าเว็บมือถือ | Vanilla JS ไม่มี framework, CSS, i18n, ฟอนต์ Kanit, ไลบรารี qrcode |
+| หน้าเว็บมือถือ | Vanilla JS ไม่มี framework, CSS + Tailwind CSS v4 (prefix `tw:`), Lucide Icons, SweetAlert2, i18n, ฟอนต์ Kanit, ไลบรารี qrcode (ทุกไลบรารีอยู่ใน `web/vendor/` เพราะมือถือที่ต่อ Wi-Fi ของ hub ไม่มีเน็ต ห้ามใช้ CDN) |
 | Cloud | Firebase Realtime DB (live view), Firebase Hosting (ไฟล์ OTA), GitHub Pages (demo และหน้า public) |
 | เครื่องมือ | Python scripts ใน `tools/`, Makefile, Unity test (env `native` รันบนเครื่อง dev) |
 | CI | GitHub Actions: `ci.yml` (test + build), `release.yml` (ปล่อย OTA), `pages.yml`, CodeQL |
@@ -73,14 +73,15 @@ legacy/              โค้ดรุ่นแรก
 |---|---|
 | [main.cpp](src/hub/main.cpp) | ตั้ง Wi-Fi AP 192.168.4.1 (รับมือถือได้สูงสุด 6 เครื่อง) และย้าย buffer TLS ของ mbedTLS ไปไว้ใน PSRAM |
 | [app.cpp](src/hub/app.cpp) | ไฟล์หลักของ hub มี task `app` บน core 1 เป็นเจ้าของ state ทั้งหมดแต่ผู้เดียว callback ของวิทยุและเว็บแค่ push event เข้า queue จึงไม่ต้องใช้ lock และ implement `GameListener` เพื่อแปลงผลจาก engine เป็นคำสั่งไฟและข้อความส่งไปมือถือ |
-| [lib/game/game_engine.cpp](lib/game/game_engine.cpp) | กติกาเกม ไม่ผูกกับฮาร์ดแวร์ หุ่นแต่ละตัวเป็น lane วนสถานะ GAP → ACTIVE → FEEDBACK มีโหมด solo, duel และ IPSC (ทุกโซนติดพร้อมกัน ต้องยิง 2 นัดต่อโซน) |
+| [lib/game/game_engine.cpp](lib/game/game_engine.cpp) | กติกาเกม ไม่ผูกกับฮาร์ดแวร์ หุ่นแต่ละตัวเป็น lane วนสถานะ GAP → ACTIVE → FEEDBACK มีโหมด solo, duel และ IPSC (ทุกโซนติดพร้อมกัน ต้องยิง 2 นัดต่อโซน จบเมื่อดับครบ คิดเงิน บันทึกประวัติ และจัดอันดับด้วยเวลาที่เร็วที่สุด แยกตามจำนวนเป้า) |
 | [hub_link.cpp](src/hub/hub_link.cpp) | ฝั่ง ESP-NOW ของ hub: ส่ง beacon, จำ MAC ของหุ่นจาก Hello, ส่งคำสั่งไปหาหุ่นแต่ละตัวทีละคำสั่งตามลำดับ |
 | [node_registry.cpp](src/hub/node_registry.cpp) | เก็บสถานะว่าหุ่นแต่ละตัวยัง online ไหม และไฟควรเป็นสีอะไร เพื่อซ่อมกรณีคำสั่งไฟหาย |
-| [web_server.cpp](src/hub/web_server.cpp) | HTTP, WebSocket และ captive DNS มี endpoint `/history.jsonl`, `/export.csv`, `/api/archive.*`, `/api/backup`, `/api/restore` |
+| [web_server.cpp](src/hub/web_server.cpp) | HTTP, WebSocket และ captive DNS มี endpoint `/history.jsonl`, `/export.csv`, `/api/archive.*`, `/api/backup`, `/api/restore`, `/pay-image`, `/api/pay-image` |
 | [messages.cpp](src/hub/messages.cpp) | สร้าง JSON ที่ hub ส่งไปมือถือ **ต้องแก้ให้ตรงกับ `web/app.js` เสมอ** |
 | [hub_settings.cpp](src/hub/hub_settings.cpp) | ค่าที่ operator ปรับได้ เก็บใน `/settings.json` |
+| [hub_settings.cpp](src/hub/hub_settings.cpp) `Role`, [app.cpp](src/hub/app.cpp) `requiredRole` | ระดับผู้ดูแล 3 ระดับ แยกด้วย PIN: **พนักงาน** (ค่าเริ่มต้น 1111) รับชำระเงิน ค้นหาสมาชิก ดูสถานะหุ่น กระพริบไฟ/calibrate/รีสตาร์ทหุ่น ดูค่าจูนและทดสอบ crosstalk · **ผู้จัดการ** (1212) + ลบสมาชิก/ตั้ง PIN สมาชิก ตั้งจุดยิง แก้ threshold ทดสอบไฟและยิงจำลอง · **เจ้าของ** (1922) ทุกอย่าง รวมราคา กติกา ระบบ PIN ลบประวัติ ล้างข้อมูล รายงานยอดขาย สำรอง/กู้คืน และเริ่มเกมฟรี (`start` + `free`) ได้ทุกโหมด hub ตรวจสิทธิ์ทุกคำสั่ง หน้าเว็บแค่ซ่อนสิ่งที่ทำไม่ได้ เปลี่ยน PIN ได้เฉพาะเจ้าของ (`set_pins`) |
 | [member_store.cpp](src/hub/member_store.cpp), [lib/game/members.cpp](lib/game/members.cpp) | สมาชิก: PIN 4 หลักเก็บเป็น SHA-256 มือถือถือ token (HMAC) แทน PIN เมื่อเปลี่ยน PIN token เก่าทั้งหมดจะใช้ไม่ได้ |
-| [lib/game/pricing.cpp](lib/game/pricing.cpp), [orders.h](src/hub/orders.h) | ราคาและออเดอร์: hub เป็นคนคิดราคา จ่ายผ่าน PromptPay QR, staff ยืนยัน แล้วลูกค้าจึงกด START ได้ |
+| [lib/game/pricing.cpp](lib/game/pricing.cpp), [orders.h](src/hub/orders.h) | ราคาและออเดอร์: hub เป็นคนคิดราคา ลูกค้าเลือกจ่ายผ่าน PromptPay QR, รูปรับเงินที่ admin อัปโหลด (`/pay-image`) หรือเงินสด แล้ว staff ยืนยันว่ารับเป็นเงินโอนหรือเงินสด (บันทึกเป็น `pay` ในผลเกม) ลูกค้าจึงกด START ได้ โหมด IPSC คิดราคาคงที่ต่อคนต่อรอบ (`ipsc_price`) ไม่ขึ้นกับปืน ส่วนเกมทดสอบจากหน้า admin (`start` + `test`) ไม่คิดเงินและไม่บันทึก · เกมที่หยุดชั่วคราวกด `restart` ได้: เกมเดิมบันทึกเป็น stopped พร้อมเงินที่จ่าย (`restarted: true`) แล้วเริ่มเกมเดิมใหม่ไม่คิดเงิน บันทึก `ref` = id เกมที่จ่ายเงิน ถ้าหยุดเพราะหุ่นหลุด ใครก็กดได้ ถ้าพักเกมเองต้องใช้ PIN พนักงาน |
 | [history_store.cpp](src/hub/history_store.cpp) | ประวัติ 300 เกมล่าสุดใน `/history.jsonl` บน flash |
 | [sd_archive.cpp](src/hub/sd_archive.cpp) | เก็บทุกเกมลง microSD (`/target-range/games.jsonl`) แบบ best-effort ใน task แยกบน core 0 |
 | [cloud_link.cpp](src/hub/cloud_link.cpp) | ส่งข้อมูลขึ้น Firebase Realtime DB ใน task `cloud` บน core 0 และหยุดชั่วคราวตอนมีมือถือกำลังโหลดหน้าเว็บ (ดู [web_activity.h](src/hub/web_activity.h)) |
@@ -102,6 +103,12 @@ legacy/              โค้ดรุ่นแรก
 | [i18n.js](web/i18n.js) | ข้อความหลายภาษา |
 | [cloud-config.js](web/cloud-config.js) | ค่า Firebase ฝั่งมือถือ ต้องตั้งให้ตรงกับ `src/hub/cloud_config.h` |
 | [tools/build_web.py](tools/build_web.py) | gzip ไฟล์ลง `data/www` ตอน build env hub |
+| [web/vendor/](web/vendor) | ไลบรารีที่ commit ไว้: `tailwind.css` (เฉพาะ class `tw:` ที่ใช้), `lucide-icons.js` (เฉพาะไอคอนที่ใช้), `sweetalert2.min.js`, `qrcode.js` สร้างใหม่ด้วย `make vendor` ([tools/web-vendor/](tools/web-vendor)) หลังเพิ่ม class `tw:` หรือไอคอนใหม่ |
+
+แนวทางเขียน UI:
+- **Tailwind** ใช้ utility แบบ prefix `tw:` (เช่น `tw:flex tw:gap-2`) ไม่มี preflight และอยู่ใน CSS layer จึงแพ้กฎใน `app.css` บน element เดียวกัน: ใช้ Tailwind กับ layout/spacing ของ element ใหม่ ส่วน component เดิม (`.btn`, `.card`, `.panel`, input) ยังอยู่ใน `app.css`
+- **ไอคอน** ใช้ `icon('ชื่อ Lucide')` ไอคอนที่เลือกผ่านตัวแปรต้องเพิ่มใน `ICON_ALIAS`
+- **กล่องถาม** ใช้ `Dialog.confirm / prompt / typed` (SweetAlert2) แทน `window.confirm/prompt`
 
 section ใน `app.js`:
 - **ส่วนพื้นฐาน:** constants, helpers, sound/vibration, transport (WebSocket), state, rankings, messages from the hub, chrome (top bar/tab bar), router
@@ -134,7 +141,8 @@ section ใน `app.js`:
 | `make flash-node` | แฟลชหุ่น |
 | `make flash-bench` | แฟลช firmware ทดสอบ |
 | `make demo` | เปิด UI กับ hub จำลองที่ `http://localhost:8000/web/?demo` |
-| `make backup PIN=xxxx` | ดึง backup จาก hub ผ่าน Wi-Fi |
+| `make backup PIN=xxxx` | ดึง backup จาก hub ผ่าน Wi-Fi (PIN เจ้าของ) |
+| `make vendor` | สร้าง `web/vendor/` ใหม่ (Tailwind, Lucide, SweetAlert2) ต้องมี Node.js |
 | `make erase-hub` | **ระวัง:** ล้าง flash ทั้งหมดของ hub รวม history และ settings |
 
 **OTA:** push ขึ้น `main` แล้ว `release.yml` จะ build, ตั้ง `FW_BUILD`, รัน `make_ota.py` และขึ้น Firebase Hosting ให้ hub เห็นอัปเดตเอง

@@ -12,10 +12,10 @@
 namespace tr::game {
 
 enum class GameState : uint8_t { Idle, Countdown, Running, Paused, Finished };
-// Ipsc: "IPSC test speed", sport practice. Free (never priced, never saved to the
-// history): at the start signal every zone in play lights at once, each needs two hits
-// (a double tap) to go out, and the game ends when the last one does. The result is
-// the time of every shot, so the shooter can see total time and the splits.
+// Ipsc: "IPSC test speed": at the start signal every zone in play lights at once, each
+// needs two hits (a double tap) to go out, and the game ends when the last one does.
+// The result is the time of every shot, so the shooter can see total time and the
+// splits. Sold (a fixed price per player), saved and ranked (fastest time) like the others.
 enum class GameMode : uint8_t { Solo = 1, Duel = 2, Ipsc = 3 };
 enum class Difficulty : uint8_t { Easy = 0, Normal = 1, Hard = 2 };
 enum class LanePhase : uint8_t { Inactive, Gap, Active, FeedbackHit, FeedbackMiss };
@@ -86,11 +86,21 @@ struct GameSettings {
   }
 };
 
+// How a paid game was paid. Unknown: paid before this was recorded, or a staff
+// direct start.
+enum class PayMethod : uint8_t { Unknown = 0, Transfer = 1, Cash = 2 };
+
 // What the player paid for, carried from start to the saved result. The engine
 // never reads it; the hub prices the game (see pricing.h).
 struct Sale {
   bool charged = false;  // staff confirmed payment (pricing was on)
+  PayMethod pay = PayMethod::Unknown;  // what staff confirmed: money transfer or cash
   bool trial = false;    // fixed-price trial package
+  bool free = false;     // the director started it without charging (charged stays false)
+  bool test = false;     // hardware test from the admin page: never priced, saved or ranked
+  // A game started over after an interruption: the id of the game that was paid for
+  // (saved as stopped, with the money). This one is not charged again. 0 = not a restart.
+  uint32_t refGame = 0;
   uint32_t total = 0;    // baht
   std::array<uint32_t, kMaxPlayers> price{};  // baht per player
   std::array<std::string, kMaxPlayers> gun;   // gun name per player, empty if none chosen
@@ -168,6 +178,7 @@ struct GameSnapshot {
   std::array<PlayerStats, kMaxPlayers> players;
   std::array<LaneView, kLaneCount> lanes;
   uint32_t revision = 0;
+  uint32_t run = 0;  // changes with every start, so screens can tell a restarted game from the old one
 };
 
 struct GameEvent {

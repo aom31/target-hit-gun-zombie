@@ -21,12 +21,16 @@ namespace tr::hub::msg {
 
 String hello(const HubSettings& s, bool admin);
 String publicConfig(const HubSettings& s);
-String state(const game::GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy);
+// interrupted: the game was paused because a mannequin dropped, so anyone may restart it.
+String state(const game::GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy,
+             bool interrupted = false);
 String event(const game::GameEvent& e);
 void result(JsonObject out, const game::GameResult& r, uint32_t id, uint64_t epochMs);
 String resultMessage(const game::GameResult& r, uint32_t id, uint64_t epochMs);
 // To every phone: the board's history was cleared (reload it).
 String historyCleared();
+// To every phone: these games were deleted (drop them from every list).
+String gamesDeleted(const std::vector<uint32_t>& ids);
 // For the cloud: moves what was paid (charged, price, each player's price) out of a
 // result() object into `sale`, so the public copy has no money (sale goes to /sales).
 void splitSale(JsonObject game, JsonObject sale);
@@ -47,7 +51,8 @@ String settings(const HubSettings& s);
 // Over-the-air update: versions, what is happening, the last problem (admins only).
 String ota(const OtaManager::Status& s);
 String storageStatus(const tr::hub::storage::Usage& flash, uint16_t games, uint16_t maxGames, const SdArchive::Status& sd);
-String authResult(bool ok);
+// role: 0 = wrong PIN / signed out, 1 staff, 2 manager, 3 director.
+String authResult(uint8_t role);
 String cloudStatus(const CloudLink::Status& s);
 String error(const char* code, const String& message);
 String ok(const char* what, const String& message = String());

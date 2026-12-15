@@ -12,6 +12,7 @@ const char* PriceList::validate() const {
   }
   if (trialDurationS < kMinDurationS || trialDurationS > kMaxDurationS) return "เวลาทดลองเล่นต้องอยู่ระหว่าง 10–600 วินาที";
   if (trialPrice > kMaxPrice) return "ราคาทดลองเล่นสูงเกินไป";
+  if (ipscPrice > kMaxPrice) return "ราคาโหมด IPSC สูงเกินไป";
   if (guns.size() > kMaxGuns) return "มีปืนได้ไม่เกิน 12 รายการ";
   for (const Gun& g : guns) {
     if (g.name.empty() || g.name.size() > kMaxGunNameBytes) return "ชื่อปืนต้องไม่ว่าง และยาวไม่เกิน 16 ตัวอักษร";
@@ -53,7 +54,9 @@ Quote quote(const PriceList& list, const QuoteRequest& req) {
   Quote q;
   const uint8_t players = req.players == 0 ? 1 : (req.players > kMaxPlayers ? kMaxPlayers : req.players);
   int column = -1;
-  if (req.trial) {
+  if (req.ipsc) {
+    q.durationS = 0;
+  } else if (req.trial) {
     q.durationS = list.trialDurationS;
   } else {
     column = list.durationIndex(req.durationS);
@@ -77,7 +80,9 @@ Quote quote(const PriceList& list, const QuoteRequest& req) {
       }
     }
     uint32_t price = 0;
-    if (req.trial) {
+    if (req.ipsc) {
+      price = list.ipscPrice;
+    } else if (req.trial) {
       price = list.trialPrice;
     } else if (g >= 0 && static_cast<size_t>(column) < list.guns[g].prices.size()) {
       price = list.guns[g].prices[column];
@@ -102,6 +107,23 @@ bool parseGunKind(const char* s, GunKind& out) {
   if (std::strcmp(s, "long") == 0) out = GunKind::Long;
   else if (std::strcmp(s, "short") == 0) out = GunKind::Short;
   else if (std::strcmp(s, "electric") == 0) out = GunKind::Electric;
+  else return false;
+  return true;
+}
+
+const char* toString(PayMethod m) {
+  switch (m) {
+    case PayMethod::Transfer: return "transfer";
+    case PayMethod::Cash: return "cash";
+    case PayMethod::Unknown: break;
+  }
+  return "";
+}
+
+bool parsePayMethod(const char* s, PayMethod& out) {
+  if (s == nullptr) return false;
+  if (std::strcmp(s, "transfer") == 0) out = PayMethod::Transfer;
+  else if (std::strcmp(s, "cash") == 0) out = PayMethod::Cash;
   else return false;
   return true;
 }

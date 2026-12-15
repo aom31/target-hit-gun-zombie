@@ -2,6 +2,8 @@
 
 #include <ArduinoJson.h>
 
+#include <algorithm>
+
 #include "storage.h"
 
 namespace tr::hub {
@@ -63,15 +65,68 @@ void HistoryStore::readFloor() {
   fl.close();
 }
 
-bool HistoryStore::clear() {
+bool HistoryStore::writeFloor() {
   File fl = storage::data().open(kFloorPath, "w");
   if (!fl) return false;
   const bool ok = fl.print(nextId_ - 1) > 0;
   fl.close();
-  if (!ok) return false;
+  return ok;
+}
+
+bool HistoryStore::clear() {
+  if (!writeFloor()) return false;
   if (storage::data().exists(kPath) && !storage::data().remove(kPath)) return false;
   lines_ = 0;
   return true;
+}
+
+int HistoryStore::remove(const std::vector<uint32_t>& ids, std::vector<std::pair<uint32_t, uint32_t>>& members) {
+  // The newest game may be among them: keep its id used, as clear() does.
+  if (!writeFloor()) return -1;
+  File in = storage::data().open(kPath, "r");
+  if (!in) return 0;  // no games on the board
+  File out = storage::data().open(kTempPath, "w");
+  if (!out) {
+    in.close();
+    return -1;
+  }
+  int removed = 0;
+  uint16_t kept = 0;
+  bool ok = true;
+  while (in.available()) {
+    const String line = in.readStringUntil('\n');
+    uint32_t id = 0;
+    if (!parseLine(line, id)) continue;
+    if (std::binary_search(ids.begin(), ids.end(), id)) {
+      ++removed;
+      JsonDocument doc;
+      if (deserializeJson(doc, line) == DeserializationError::Ok) {
+        for (JsonObjectConst p : doc["players"].as<JsonArrayConst>()) {
+          const uint32_t member = p["member"] | 0UL;
+          if (member != 0) members.emplace_back(id, member);
+        }
+      }
+      continue;
+    }
+    if (out.print(line) != line.length() || out.print('\n') != 1) {
+      ok = false;
+      break;
+    }
+    ++kept;
+  }
+  in.close();
+  out.close();
+  if (!ok || removed == 0) {
+    storage::data().remove(kTempPath);
+    members.clear();
+    return ok ? 0 : -1;
+  }
+  if (!commitTemp()) {
+    members.clear();
+    return -1;
+  }
+  lines_ = kept;
+  return removed;
 }
 
 void HistoryStore::reserveIdsThrough(uint32_t id) {
@@ -155,7 +210,7 @@ bool HistoryStore::replaceFrom(fs::File& src, uint16_t& games, String& error) {
 
 const char* HistoryStore::csvHeader() {
   return "id,time_utc_ms,mode,difficulty,duration_s,ended,player,score,hits,misses,wrong,accuracy_pct,"
-         "rt_avg_ms,rt_best_ms,winner,gun,price_baht,trial,paid\r\n";
+         "rt_avg_ms,rt_best_ms,winner,gun,price_baht,trial,paid,pay_method\r\n";
 }
 
 void HistoryStore::appendCsvRows(const String& line, String& out) {
@@ -178,8 +233,10 @@ void HistoryStore::appendCsvRows(const String& line, String& out) {
     out += buf;
     // One row per player, each with what that player paid, so summing price_baht gives the takings.
     csvField(out, p["gun"] | "");
-    snprintf(buf, sizeof(buf), ",%lu,%s,%s\r\n", static_cast<unsigned long>(p["price"] | 0UL),
-             (doc["trial"] | false) ? "yes" : "", (doc["charged"] | false) ? "yes" : "");
+    // pay_method: transfer / cash, empty when unknown (older games, staff direct starts).
+    snprintf(buf, sizeof(buf), ",%lu,%s,%s,%s\r\n", static_cast<unsigned long>(p["price"] | 0UL),
+             (doc["trial"] | false) ? "yes" : "", (doc["charged"] | false) ? "yes" : "",
+             (doc["charged"] | false) ? (doc["pay"] | "") : "");
     out += buf;
   }
 }
