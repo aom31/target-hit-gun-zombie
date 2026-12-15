@@ -347,10 +347,12 @@ void test_duel_gives_both_players_the_same_number_of_targets() {
     TEST_ASSERT_TRUE(seq[0].size() == seq[1].size());
   }
   TEST_ASSERT_TRUE(seq[0].size() >= 20);
-  // Each player draws their own zones.
-  size_t same = 0;
-  for (size_t i = 0; i < seq[0].size(); ++i) same += seq[0][i] == seq[1][i];
-  TEST_ASSERT_TRUE(same < seq[0].size());
+  // Both players get the same zone every round, whether they hit or miss.
+  for (size_t i = 0; i < seq[0].size(); ++i) TEST_ASSERT_EQUAL_INT8(seq[0][i], seq[1][i]);
+  // ...and the zones still move around.
+  size_t moved = 0;
+  for (size_t i = 1; i < seq[0].size(); ++i) moved += seq[0][i] != seq[0][i - 1];
+  TEST_ASSERT_TRUE(moved > 0);
   const auto s = engine->snapshot(t + 100000);
   // Player 2's last target may still be lit: it isn't a miss yet.
   const uint16_t stillLit = s.lanes[1].phase == LanePhase::Active ? 1 : 0;

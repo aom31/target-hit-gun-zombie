@@ -6,7 +6,9 @@
 // with millis(); the engine answers through GameListener. Each mannequin is a
 // "lane" (GAP -> ACTIVE -> FEEDBACK -> GAP). Targets light on a fixed pace: the
 // game is cut into equal slots and each slot lights one target (solo, on one of the
-// mannequins in play) or one per player at the same moment (duel). IPSC has no pace:
+// mannequins in play) or one per player at the same moment (duel: the same zone on
+// both mannequins, lit for the same time, so the two players race for identical
+// targets). IPSC has no pace:
 // every zone in play lights at the start signal and stays lit until shot twice.
 
 #include <array>
@@ -67,7 +69,8 @@ class GameEngine {
   void enterGap(uint8_t lane);
   void lightSlot(uint32_t nowMs);
   void scheduleSlot();
-  void enterActive(uint8_t lane, uint32_t nowMs);
+  uint8_t pickZone(Lane& lane);
+  void enterActive(uint8_t lane, uint8_t zone, uint32_t nowMs);
   void expireTarget(uint8_t lane, uint32_t nowMs);
   void scoreHit(uint8_t lane, uint8_t zone, uint32_t rtMs, bool late);
   void scoreWrong(uint8_t lane, uint8_t zone);
