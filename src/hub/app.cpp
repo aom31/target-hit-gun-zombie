@@ -172,7 +172,9 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
       reply(e.clientId, msg::orders(orders_, nowMs));
       break;
     case WebEventKind::Disconnect:
-      admins_.erase(std::remove(admins_.begin(), admins_.end(), e.clientId), admins_.end());
+      admins_.erase(std::remove_if(admins_.begin(), admins_.end(),
+                                   [&](const AdminSession& a) { return a.client == e.clientId; }),
+                    admins_.end());
       break;
     case WebEventKind::RestoreUploaded:
       restoreBackup();
@@ -290,9 +292,47 @@ uint64_t App::epochNow(uint32_t nowMs) const {
   return hasClock_ ? static_cast<uint64_t>(epochOffsetMs_ + static_cast<int64_t>(nowMs)) : 0;
 }
 
-bool App::isAdmin(uint32_t client) const {
-  return client == kCloudClient || std::find(admins_.begin(), admins_.end(), client) != admins_.end();
+Role App::roleOf(uint32_t client) const {
+  // The public site's admins are the owners (Firebase admin role); cloudAllowed() still limits them.
+  if (client == kCloudClient) return Role::Director;
+  for (const AdminSession& a : admins_) {
+    if (a.client == client) return a.role;
+  }
+  return Role::None;
 }
+
+bool App::isAdmin(uint32_t client) const { return roleOf(client) != Role::None; }
+
+namespace {
+
+// The lowest level that may run an admin command. Anything not listed is the director's.
+Role requiredRole(const char* type) {
+  static const char* const kStaff[] = {
+      "get_settings", "member_search", "identify", "calibrate", "reboot_node", "tune", "crosstalk_start", "crosstalk_cancel",
+  };
+  static const char* const kManager[] = {
+      "member_reset_pin", "member_delete_admin", "save_zones", "save_node", "apply_suggested", "led_test", "sim_nodes",
+  };
+  for (const char* t : kStaff) {
+    if (strcmp(type, t) == 0) return Role::Staff;
+  }
+  for (const char* t : kManager) {
+    if (strcmp(type, t) == 0) return Role::Manager;
+  }
+  return Role::Director;
+}
+
+const char* roleName(Role r) {
+  switch (r) {
+    case Role::Staff: return "พนักงาน";
+    case Role::Manager: return "ผู้จัดการ";
+    case Role::Director: return "เจ้าของ";
+    case Role::None: break;
+  }
+  return "";
+}
+
+}  // namespace
 
 void App::reply(uint32_t client, const String& m) {
   if (client == kCloudClient) {
@@ -401,7 +441,7 @@ void App::publishAdminStatus(uint32_t nowMs) {
 }
 
 void App::toAdmins(const String& m) {
-  for (uint32_t id : admins_) web_.sendTo(id, m);
+  for (const AdminSession& a : admins_) web_.sendTo(a.client, m);
 }
 
 bool App::persist(uint32_t client) {
@@ -416,7 +456,7 @@ void App::publishAdminData() {
   settings_.toJson(doc.to<JsonObject>(), true);
   String json;
   serializeJson(doc, json);
-  web_.publishAdmin(settings_.adminPin, json);
+  web_.publishAdmin(settings_.pins.director, json);  // backup, restore, payment picture: director only
 }
 
 void App::sendStorageStatus() {
@@ -475,9 +515,12 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
       hasClock_ = true;
     }
   } else if (strcmp(type, "auth") == 0) {
-    const bool ok = settings_.adminPin == (cmd["pin"] | "");
-    if (ok && !isAdmin(client)) admins_.push_back(client);
-    reply(client, msg::authResult(ok));
+    const Role role = settings_.roleForPin(cmd["pin"] | "");
+    const bool ok = role != Role::None;
+    admins_.erase(std::remove_if(admins_.begin(), admins_.end(), [client](const AdminSession& a) { return a.client == client; }),
+                  admins_.end());
+    if (ok) admins_.push_back({client, role});
+    reply(client, msg::authResult(static_cast<uint8_t>(role)));
     if (ok) {
       reply(client, msg::settings(settings_));
       reply(client, msg::nodesDetail(registry_, settings_));
@@ -485,6 +528,10 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
       reply(client, msg::cloudStatus(cloud_.status()));
       reply(client, msg::ota(ota_.status()));
     }
+  } else if (strcmp(type, "logout") == 0) {
+    admins_.erase(std::remove_if(admins_.begin(), admins_.end(), [client](const AdminSession& a) { return a.client == client; }),
+                  admins_.end());
+    reply(client, msg::authResult(0));
   } else if (strncmp(type, "member_", 7) == 0 && strcmp(type, "member_search") != 0 &&
              strcmp(type, "member_reset_pin") != 0 && strcmp(type, "member_delete_admin") != 0) {
     onMemberCommand(client, type, cmd, nowMs);
@@ -506,12 +553,12 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
   } else if (strcmp(type, "reset") == 0) {
     engine_.reset();
   } else if (strcmp(type, "sim_hit") == 0) {
-    // Tap-to-shoot: admins always; everyone when the mannequin is simulated (test mode).
+    // Tap-to-shoot: managers and up always; everyone when the mannequin is simulated (test mode).
     uint8_t node = 0;
     const long zone = cmd["zone"] | -1L;
     if (!validNode(cmd, node) || zone < 0 || zone >= kZoneCount) return;
-    if (!isAdmin(client) && !registry_.node(node).simulated) {
-      return reply(client, msg::error("auth_required", "ต้องใส่ PIN ผู้ดูแลก่อน"));
+    if (roleOf(client) < Role::Manager && !registry_.node(node).simulated) {
+      return reply(client, msg::error("auth_required", "ยิงจำลองได้เฉพาะผู้จัดการขึ้นไป"));
     }
     if (engine_.state() != GameState::Running) return reply(client, msg::error("not_running", "ยังไม่ได้เริ่มเกม"));
     engine_.onHit(nodeIdToLane(node), static_cast<uint8_t>(zone), nowMs, nowMs);
@@ -549,16 +596,26 @@ void App::startGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
 
   StartRequest req;
   if (!priceRequest(client, cmd, req)) return;
-  // With pricing on, customers pay through an order; only staff start a game directly.
-  // IPSC practice is free, so anyone may start it.
-  if (settings_.pricing.enabled && req.mode != GameMode::Ipsc && !isStaff(client, cmd)) {
+  if (cmd["free"] | false) {
+    // Owner's free play: any mode, nothing charged, marked in the history.
+    if (roleOf(client) != Role::Director) {
+      return reply(client, msg::error("forbidden", "เล่นฟรีได้เฉพาะเจ้าของ (PIN ระดับเจ้าของ)"));
+    }
+    req.sale.charged = false;
+    req.sale.trial = false;
+    req.sale.free = true;
+    req.sale.total = 0;
+    req.sale.price.fill(0);
+  } else if (settings_.pricing.enabled && req.mode != GameMode::Ipsc && !isStaff(client, cmd)) {
+    // With pricing on, customers pay through an order; only staff start a game directly.
+    // IPSC practice is free, so anyone may start it.
     return reply(client, msg::error("payment_required", "ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม"));
   }
   launchGame(client, req, nowMs);
 }
 
 bool App::isStaff(uint32_t client, JsonObjectConst cmd) const {
-  return isAdmin(client) || (!cmd["pin"].isNull() && settings_.adminPin == (cmd["pin"] | ""));
+  return isAdmin(client) || (!cmd["pin"].isNull() && settings_.roleForPin(cmd["pin"] | "") != Role::None);
 }
 
 bool App::priceRequest(uint32_t client, JsonObjectConst cmd, StartRequest& req) {
@@ -857,6 +914,11 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
   const bool idle = !engine_.isActive();
   String error;
 
+  const Role need = requiredRole(type);
+  if (roleOf(client) < need) {
+    return reply(client, msg::error("forbidden", String("ต้องเป็น") + roleName(need) + "ขึ้นไปจึงทำได้"));
+  }
+
   if (strcmp(type, "member_search") == 0 || strcmp(type, "member_reset_pin") == 0 ||
       strcmp(type, "member_delete_admin") == 0) {
     onMemberAdminCommand(client, type, cmd);
@@ -965,9 +1027,31 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       reply(client, msg::ok(type, "บันทึกแล้ว รีสตาร์ท hub เพื่อเชื่อมต่อ WiFi ร้านและ Firebase"));
       reply(client, msg::settings(settings_));
     }
-  } else if (strcmp(type, "set_pin") == 0) {
-    if (!settings_.applyPin(cmd["pin"] | "", error)) return reply(client, msg::error("invalid", error));
-    if (persist(client)) reply(client, msg::ok(type, "เปลี่ยน PIN แล้ว"));
+  } else if (strcmp(type, "set_pins") == 0 || strcmp(type, "set_pin") == 0) {
+    // set_pin: older admin pages, one PIN = the director's.
+    JsonDocument d;
+    if (strcmp(type, "set_pin") == 0) d["director"] = cmd["pin"] | "";
+    JsonObjectConst in = strcmp(type, "set_pin") == 0 ? d.as<JsonObjectConst>() : cmd["pins"].as<JsonObjectConst>();
+    const StaffPins before = settings_.pins;
+    if (!settings_.applyPins(in, error)) return reply(client, msg::error("invalid", error));
+    if (persist(client)) {
+      // Other phones signed in with a PIN that just changed must sign in again.
+      auto changed = [&](Role r) {
+        const StaffPins& now = settings_.pins;
+        return r == Role::Staff ? before.staff != now.staff
+               : r == Role::Manager ? before.manager != now.manager
+                                    : before.director != now.director;
+      };
+      for (auto it = admins_.begin(); it != admins_.end();) {
+        if (it->client != client && changed(it->role)) {
+          web_.sendTo(it->client, msg::authResult(0));
+          it = admins_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      reply(client, msg::ok(type, "เปลี่ยน PIN แล้ว"));
+    }
   } else if (strcmp(type, "reboot_hub") == 0) {
     reply(client, msg::ok(type, "กำลังรีสตาร์ท hub"));
     rebootAtMs_ = nowMs + 500;
@@ -1031,8 +1115,8 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       fs.remove("/settings.json");  // hub_settings.cpp kPath
     }
     Serial.printf("# admin: factory reset%s, restarting\n", remote ? " (kept Wi-Fi and internet)" : "");
-    reply(client, msg::ok(type, remote ? "รีเซ็ตแล้ว (คง WiFi และการต่อเน็ตไว้) PIN กลับเป็น 1234 hub จะรีสตาร์ท"
-                                       : "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN 1234"));
+    reply(client, msg::ok(type, remote ? "รีเซ็ตแล้ว (คง WiFi และการต่อเน็ตไว้) PIN กลับเป็นค่าเริ่มต้น (เจ้าของ 1922) hub จะรีสตาร์ท"
+                                       : "รีเซ็ตเป็นค่าโรงงานแล้ว hub จะรีสตาร์ท ต่อ WiFi TARGET-RANGE รหัส targetrange PIN เจ้าของ 1922"));
     rebootAtMs_ = nowMs + (remote ? 6000 : 1500);
   } else if (strcmp(type, "cloud_wipe") == 0) {
     // From the range's admin page: the phone there has no internet, so the hub clears it.

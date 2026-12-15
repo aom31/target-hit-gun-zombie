@@ -60,7 +60,8 @@ class App : public game::GameListener {
   // Replies with the reason and returns false if the request is not valid.
   bool priceRequest(uint32_t client, JsonObjectConst cmd, game::StartRequest& req);
   bool launchGame(uint32_t client, game::StartRequest req, uint32_t nowMs);
-  bool isStaff(uint32_t client, JsonObjectConst cmd) const;  // signed in, or sent the admin PIN
+  bool isStaff(uint32_t client, JsonObjectConst cmd) const;  // signed in, or sent any staff-level PIN
+  Role roleOf(uint32_t client) const;                         // None if not signed in
   void onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd, uint32_t nowMs);
   void onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd, uint32_t nowMs);
   void onMemberAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd);
@@ -72,7 +73,7 @@ class App : public game::GameListener {
   // The payment picture changed (uploaded or deleted): tell every phone.
   void payImageChanged(uint32_t version);
   bool laneNodesOnline() const;  // every mannequin in the current game is online
-  bool isAdmin(uint32_t client) const;
+  bool isAdmin(uint32_t client) const;  // signed in at any level
   void reply(uint32_t client, const String& msg);
   void toAdmins(const String& msg);
   bool persist(uint32_t client);
@@ -130,7 +131,11 @@ class App : public game::GameListener {
   QueueHandle_t webQueue_ = nullptr;
   HubLink::RawFrame rxFrame_;  // receive buffers live here, not on the task stack
   WebEvent rxWeb_;
-  std::vector<uint32_t> admins_;
+  struct AdminSession {
+    uint32_t client;
+    Role role;
+  };
+  std::vector<AdminSession> admins_;  // phones signed in on the admin page
   std::vector<Order> orders_;
   MemberStore members_;
   uint32_t nextOrderId_ = 1;

@@ -49,7 +49,8 @@ String settings(const HubSettings& s);
 // Over-the-air update: versions, what is happening, the last problem (admins only).
 String ota(const OtaManager::Status& s);
 String storageStatus(const tr::hub::storage::Usage& flash, uint16_t games, uint16_t maxGames, const SdArchive::Status& sd);
-String authResult(bool ok);
+// role: 0 = wrong PIN / signed out, 1 staff, 2 manager, 3 director.
+String authResult(uint8_t role);
 String cloudStatus(const CloudLink::Status& s);
 String error(const char* code, const String& message);
 String ok(const char* what, const String& message = String());

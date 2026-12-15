@@ -30,7 +30,7 @@
           { active_ms: 1300, targets_per_min: 24 },
         ],
       },
-      // Demo shows the paid flow: staff PIN 1234 confirms payment.
+      // Demo shows the paid flow: any staff-level PIN (1111 / 1212 / 1922) confirms payment.
       pricing: {
         enabled: true,
         durations_s: [30, 60, 90, 120],
@@ -55,7 +55,14 @@
     const timing = { countdown: 5000, feedbackHit: 300, feedbackMiss: 150 };
     const online = [true, true];
     const tuning = [false, false];
-    let pin = '1234';
+    // Staff levels, as the hub (src/hub/app.cpp requiredRole): 1 staff, 2 manager, 3 director.
+    const pins = { staff: '1111', manager: '1212', director: '1922' };
+    const roleFor = (p) => (p == null || p === '' ? 0 : p === pins.director ? 3 : p === pins.manager ? 2 : p === pins.staff ? 1 : 0);
+    const STAFF_CMDS = ['get_settings', 'member_search', 'identify', 'calibrate', 'reboot_node', 'tune', 'crosstalk_start', 'crosstalk_cancel'];
+    const MANAGER_CMDS = ['member_reset_pin', 'member_delete_admin', 'save_zones', 'save_node', 'apply_suggested', 'led_test', 'sim_nodes'];
+    const requiredRole = (t) => (STAFF_CMDS.includes(t) ? 1 : MANAGER_CMDS.includes(t) ? 2 : 3);
+    const ROLE_NAMES = ['', 'พนักงาน', 'ผู้จัดการ', 'เจ้าของ'];
+    let role = 0;
     let admin = false;
     let listener = () => {};
     let bot = false;
@@ -169,7 +176,11 @@
         req = priceRequest(cmd);
         if (!req) return;
         if (duelZones(req.mode) === 0) return duelZonesError();
-        if (settings.pricing.enabled && req.mode !== 3 && !admin && cmd.pin !== pin) {
+        if (cmd.free) {
+          // Owner's free play: any mode, nothing charged.
+          if (role !== 3) return error('forbidden', 'เล่นฟรีได้เฉพาะเจ้าของ (PIN ระดับเจ้าของ)');
+          req.sale = { ...req.sale, charged: false, trial: false, free: true, price: 0, each: req.sale.each.map(() => 0) };
+        } else if (settings.pricing.enabled && req.mode !== 3 && !admin && !roleFor(cmd.pin)) {
           return error('payment_required', 'ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม');
         }
       }
@@ -245,6 +256,7 @@
         }
         default: {
           if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
+          if (role < requiredRole(cmd.t)) return error('forbidden', `ต้องเป็น${ROLE_NAMES[requiredRole(cmd.t)]}ขึ้นไปจึงทำได้`);
           const m = members.find((x) => x.id === cmd.id);
           if (cmd.t === 'member_reset_pin' && m) {
             m.pin = cmd.pin;
@@ -289,7 +301,7 @@
         return emitOrders();
       }
       if (!o) return error('order_gone', 'ไม่พบรายการนี้ (ถูกยกเลิกหรือหมดเวลา)');
-      const staff = admin || (cmd.pin != null && cmd.pin === pin);
+      const staff = admin || roleFor(cmd.pin) > 0;
       if (cmd.t === 'order_want') {
         if (o.paid || !(staff || cmd.token === o.token) || !['cash', 'transfer'].includes(cmd.method)) return;
         o.want = cmd.method;
@@ -474,7 +486,7 @@
           ...(g.memberIds?.[i] ? { member: g.memberIds[i] } : {}),
           price: g.sale?.each[i] ?? 0,
         })),
-        charged: !!g.sale?.charged, ...(g.sale?.charged && g.sale?.pay ? { pay: g.sale.pay } : {}),
+        charged: !!g.sale?.charged, ...(g.sale?.charged && g.sale?.pay ? { pay: g.sale.pay } : {}), ...(g.sale?.free ? { free: true } : {}),
         trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
       };
       history.push(g.last);
@@ -680,14 +692,19 @@
       switch (cmd.t) {
         case 'time': return;
         case 'auth':
-          admin = cmd.pin === pin;
-          emit({ t: 'auth', ok: admin });
+          role = roleFor(cmd.pin);
+          admin = role > 0;
+          emit({ t: 'auth', ok: admin, role });
           if (admin) {
             emit({ t: 'settings', settings });
             emit(nodesDetail());
             emit(storageMsg());
           }
           return;
+        case 'logout':
+          role = 0;
+          admin = false;
+          return emit({ t: 'auth', ok: false, role: 0 });
         case 'start': return start(cmd);
         case 'order':
         case 'order_paid':
@@ -718,6 +735,7 @@
           return onHit(cmd.node - 1, cmd.zone, now());
       }
       if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
+      if (role < requiredRole(cmd.t)) return error('forbidden', `ต้องเป็น${ROLE_NAMES[requiredRole(cmd.t)]}ขึ้นไปจึงทำได้`);
       switch (cmd.t) {
         case 'get_settings': return emit({ t: 'settings', settings });
         case 'ota_check':
@@ -807,9 +825,18 @@
           settings.wifi = { ...cmd.wifi };
           emit({ t: 'settings', settings });
           return ok('save_wifi', 'บันทึกแล้ว รีสตาร์ท hub เพื่อใช้ค่า WiFi ใหม่');
-        case 'set_pin':
-          pin = cmd.pin;
-          return ok('set_pin', 'เปลี่ยน PIN แล้ว');
+        case 'set_pins': {
+          const next = { ...pins };
+          for (const k of ['staff', 'manager', 'director']) {
+            const v = String(cmd.pins?.[k] ?? '');
+            if (!v) continue;
+            if (!/^\d{4,8}$/.test(v)) return error('invalid', 'PIN ต้องเป็นตัวเลข 4–8 หลัก');
+            next[k] = v;
+          }
+          if (new Set(Object.values(next)).size < 3) return error('invalid', 'PIN ของพนักงาน ผู้จัดการ และเจ้าของต้องไม่ซ้ำกัน');
+          Object.assign(pins, next);
+          return ok('set_pins', 'เปลี่ยน PIN แล้ว');
+        }
         case 'delete_games': {
           // As the hub: up to 20 at a time, gone from every list (board, SD and cloud).
           const ids = [...new Set((cmd.ids ?? []).map(Number).filter((id) => id > 0))].sort((a, b) => a - b);
@@ -837,7 +864,7 @@
         <button class="btn small" type="button" id="demo-bot"></button>
         <button class="btn small" type="button" id="demo-drop"></button>`;
       const label = () => {
-        document.getElementById('demo-hint').innerHTML = t('<b>โหมดทดลอง</b> · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN ผู้ดูแล 1234');
+        document.getElementById('demo-hint').innerHTML = t('<b>โหมดทดลอง</b> · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922');
         document.getElementById('demo-bot').textContent = bot ? t('บอทยิง: เปิด') : t('บอทยิง: ปิด');
         document.getElementById('demo-drop').textContent = online[1] ? t('ทำให้หุ่น 2 หลุด') : t('ให้หุ่น 2 กลับมา');
       };

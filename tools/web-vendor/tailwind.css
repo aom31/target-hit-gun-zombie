@@ -1,0 +1,34 @@
+/*
+ * Tailwind CSS for the phone UI, compiled by `make vendor` into web/vendor/tailwind.css.
+ *
+ * - Utilities only, no preflight: web/app.css keeps its own base styles and components.
+ * - Prefixed `tw:` (e.g. `tw:flex tw:gap-2`) so Tailwind never collides with the
+ *   app's own class names (`block`, `grid`, `hidden`, ...).
+ * - Utilities live in a CSS layer, so a rule in app.css wins over a utility on the
+ *   same element: use utilities for layout/spacing, app.css for components.
+ * - Only classes that appear in web/app.js or web/index.html are generated:
+ *   rerun `make vendor` after adding new ones.
+ */
+@import "tailwindcss/theme.css" layer(theme) prefix(tw);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "../../web/app.js";
+@source "../../web/index.html";
+
+/* The app's palette (web/app.css :root) as Tailwind colours: tw:text-toxic, tw:border-line, ... */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel-2: var(--panel-2);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-toxic: var(--toxic);
+  --color-blood: var(--blood);
+  --color-ice: var(--ice);
+  --color-amber: var(--amber);
+  --color-gold: var(--gold);
+  --font-display: var(--display);
+  --radius-app: var(--radius);
+}

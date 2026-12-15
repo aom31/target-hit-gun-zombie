@@ -171,6 +171,7 @@ void result(JsonObject o, const GameResult& r, uint32_t id, uint64_t epochMs) {
   o["charged"] = r.sale.charged;
   if (r.sale.charged && r.sale.pay != game::PayMethod::Unknown) o["pay"] = game::toString(r.sale.pay);
   o["trial"] = r.sale.trial;
+  if (r.sale.free) o["free"] = true;
   o["price"] = r.sale.total;
   if (r.mode == GameMode::Ipsc) {
     // Every round that landed: [mannequin lane, zone, round 1|2, ms since the start signal].
@@ -413,10 +414,11 @@ String storageStatus(const tr::hub::storage::Usage& flash, uint16_t games, uint1
   return serialize(doc);
 }
 
-String authResult(bool ok) {
+String authResult(uint8_t role) {
   JsonDocument doc;
   doc["t"] = "auth";
-  doc["ok"] = ok;
+  doc["ok"] = role > 0;
+  doc["role"] = role;
   return serialize(doc);
 }
 

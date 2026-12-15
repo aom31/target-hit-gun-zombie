@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#070a09">
   <title>Zombie Blaster</title>
   <link rel="stylesheet" href="fonts/kanit.css">
+  <!-- Tailwind first: app.css rules win over its utilities (tools/web-vendor/tailwind.css) -->
+  <link rel="stylesheet" href="vendor/tailwind.css">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -40,6 +42,8 @@
   <audio id="countdown-audio" src="sounds/countdown.mp3" preload="auto"></audio>
 
   <script src="vendor/qrcode.js"></script>
+  <script src="vendor/sweetalert2.min.js"></script>
+  <script src="vendor/lucide-icons.js"></script>
   <script src="i18n.js"></script>
   <script src="cloud-config.js"></script>
   <script src="app.js"></script>

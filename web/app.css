@@ -720,15 +720,23 @@ body.kiosk .open-here { display: none !important; }
 }
 .delete-bar .btn .ico { width: 18px; height: 18px; }
 #g-delete { margin-top: 16px; }
-/* The "delete these games?" sheet. */
-.confirm-sheet {
-  width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); padding: 18px;
-  border: 1px solid rgb(255 61 61 / 45%); border-radius: var(--radius); background: #111815; color: var(--ink);
+/* SweetAlert2 dialogs (Dialog in app.js) in the app's look. */
+.swal2-container.swal2-backdrop-show { background: rgb(0 0 0 / 65%); backdrop-filter: blur(3px); }
+.swal2-popup.swal-app {
+  width: min(440px, calc(100vw - 24px)); padding: 18px 0 16px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: #111815; color: var(--ink); font-family: var(--font);
 }
-.confirm-sheet::backdrop { background: rgb(0 0 0 / 65%); backdrop-filter: blur(3px); }
-.confirm-sheet h2 { display: flex; align-items: center; gap: 8px; margin: 0; color: #ff7b7b; }
-.confirm-sheet h2 .ico { width: 22px; height: 22px; }
-.confirm-sheet p { margin: 0; }
+.swal2-popup.swal-app .swal-app-title { font-family: var(--display); font-size: 22px; color: var(--ink); padding: 8px 18px 0; }
+.swal2-popup.swal-app .swal-app-text { color: var(--muted); font-size: 15px; text-align: center; margin: 10px 18px 0; display: grid; gap: 8px; }
+.swal2-popup.swal-app .swal-app-input {
+  margin: 14px 18px 0; width: calc(100% - 36px); min-height: 50px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--ink); font: inherit; font-size: 20px; text-align: center; box-shadow: none;
+}
+.swal2-popup.swal-app .swal-app-input:focus { border-color: var(--toxic); box-shadow: 0 0 0 3px rgb(124 255 79 / 20%); }
+.swal2-popup.swal-app .swal-app-error { background: transparent; color: #ff7b7b; margin: 8px 18px 0; }
+.swal2-popup.swal-app .swal2-actions { margin-top: 18px; width: 100%; padding: 0 18px; gap: 8px; flex-wrap: nowrap; }
+.swal2-popup.swal-app .swal2-actions .btn { flex: 1 1 0; margin: 0; }
+.swal2-popup.swal-app .swal2-icon { margin: 4px auto 0; transform: scale(0.8); }
 .confirm-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 45dvh; overflow-y: auto; }
 .confirm-list li { padding: 8px 10px; border-radius: 12px; background: var(--panel-2); display: grid; gap: 2px; }
 .warn-text { color: var(--amber); }
@@ -793,3 +801,6 @@ body.kiosk .target-call { font-size: clamp(28px, 4vw, 56px); }
 }
 .sound-btn .ico { width: 22px; height: 22px; }
 .sound-btn[aria-pressed="false"] { color: var(--muted); }
+
+/* Admin sign-in: a big PIN field (app.css input rules would win over a Tailwind utility). */
+.login-card .pin-input { font-size: 28px; letter-spacing: 0.4em; text-align: center; }

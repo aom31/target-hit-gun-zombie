@@ -1,0 +1,15 @@
+{
+  "name": "zombie-blaster-web-vendor",
+  "private": true,
+  "description": "Builds web/vendor/ (Tailwind CSS, Lucide icon subset, SweetAlert2) for the phone UI. Run `make vendor`.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "lucide": "1.92.0",
+    "sweetalert2": "11.26.28",
+    "tailwindcss": "4.3.5"
+  }
+}
