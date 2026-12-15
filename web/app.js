@@ -12,7 +12,7 @@
   // ------------------------------------------------------------------ constants
 
   // Zone 3 is both legs: two plates that light together, either one scores.
-  const ZONES = ['หัว', 'อก', 'ขา', 'แขนซ้าย', 'แขนขวา'];
+  const ZONES = ['หัว', 'อก', 'ขา', 'ไหล่', 'แขน'];
   const GUN_KINDS = { long: 'ปืนยาว', short: 'ปืนสั้น', electric: 'ปืนไฟฟ้า' };
   // Game mode "IPSC test speed" (sport practice): every zone lights at once, two hits
   // put one out, the run ends when all are out. Free, never in the history.
