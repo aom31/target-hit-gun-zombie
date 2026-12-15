@@ -41,6 +41,7 @@
     'โหมดดวลต้องรอหุ่นกลับมาออนไลน์ครบ 2 ตัว': 'A duel needs both targets back online',
     'รอหุ่นกลับมาออนไลน์อย่างน้อย 1 ตัว': 'Waiting for at least one target to come back online',
     'หยุดเพราะขัดข้อง · เริ่มเล่นใหม่แล้ว': 'Stopped by a fault · played again',
+    'หยุดเพราะขัดข้อง · เล่นใหม่ที่เกม #{id}': 'Stopped by a fault · replayed as game #{id}',
     'เล่นใหม่ไม่คิดเงิน · อ้างอิงเกม #{id}': 'Free replay · paid in game #{id}',
     'สถิติ {time} โดย {name}': 'Record {time} by {name}',
     'ท้าชิง {name}': 'Challenging {name}',
