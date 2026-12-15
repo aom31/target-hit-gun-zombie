@@ -806,3 +806,42 @@ body.kiosk .target-call { font-size: clamp(28px, 4vw, 56px); }
 
 /* Admin sign-in: a big PIN field (app.css input rules would win over a Tailwind utility). */
 .login-card .pin-input { font-size: 28px; letter-spacing: 0.4em; text-align: center; }
+
+/* ---------- home background: the horde in a burning street, a rifle firing at them ----------
+ * A fixed layer behind the page (not background-attachment: fixed, which iOS ignores),
+ * darkened toward the bottom so the mode cards and text stay readable. Home only. */
+body[data-route="home"]::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    linear-gradient(180deg, rgb(7 10 9 / 30%) 0%, rgb(7 10 9 / 10%) 22%, rgb(7 10 9 / 45%) 55%, rgb(7 10 9 / 88%) 85%, var(--bg) 100%),
+    url("img/zombieBG.webp") 55% 50% / cover no-repeat,
+    var(--bg);
+}
+/* Wide screens see the whole picture; the content column stays readable over it. */
+@media (min-aspect-ratio: 4/5) {
+  body[data-route="home"]::before {
+    background:
+      radial-gradient(ellipse 45% 90% at 50% 45%, rgb(7 10 9 / 70%), rgb(7 10 9 / 25%) 70%, rgb(7 10 9 / 55%)),
+      linear-gradient(180deg, transparent 60%, var(--bg) 100%),
+      url("img/zombieBG.webp") center / cover no-repeat,
+      var(--bg);
+  }
+}
+body[data-route="home"] .title,
+body[data-route="home"] .tagline,
+body[data-route="home"] .eyebrow { text-shadow: 0 2px 12px rgb(0 0 0 / 85%), 0 0 2px rgb(0 0 0 / 90%); }
+/* The scene shows through the mode cards a little. */
+body[data-route="home"] .mode { backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+body[data-route="home"] .mode:not(.duel):not(.ipsc) {
+  background:
+    repeating-linear-gradient(135deg, rgb(124 255 79 / 6%) 0 2px, transparent 2px 14px),
+    linear-gradient(135deg, rgb(124 255 79 / 24%), rgb(17 24 21 / 80%) 60%);
+}
+body[data-route="home"] .mode.duel {
+  background:
+    repeating-linear-gradient(135deg, rgb(255 61 61 / 7%) 0 2px, transparent 2px 14px),
+    linear-gradient(135deg, rgb(255 61 61 / 28%), rgb(17 24 21 / 80%) 60%);
+}
+body[data-route="home"] .mode.ipsc { background: linear-gradient(135deg, rgb(255 211 79 / 20%), rgb(17 24 21 / 80%) 55%); }
+/* The picture has its own sight (the red dot); the spinning reticle would clutter it. */
+body[data-route="home"] .hero-reticle { display: none; }
