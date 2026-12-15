@@ -750,6 +750,27 @@ void test_ipsc_stopped_early_counts_targets_left() {
   TEST_ASSERT_EQUAL_UINT8(2, r.shotCount);
 }
 
+void test_restart_is_a_new_run_that_points_to_the_paid_game() {
+  StartRequest r = soloRequest();
+  r.sale.charged = true;
+  r.sale.total = 150;
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 0)));
+  const uint32_t firstRun = engine->snapshot(0).run;
+  engine->pause(100);
+  engine->stop(200);  // the interrupted game: saved as stopped, with its payment
+  TEST_ASSERT_TRUE(listener->results.back().sale.charged);
+  TEST_ASSERT_EQUAL(static_cast<int>(EndReason::Stopped), static_cast<int>(listener->results.back().reason));
+
+  r.sale.charged = false;
+  r.sale.total = 0;
+  r.sale.refGame = 41;
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 300)));
+  TEST_ASSERT_NOT_EQUAL(firstRun, engine->snapshot(300).run);
+  engine->stop(400);
+  TEST_ASSERT_FALSE(listener->results.back().sale.charged);
+  TEST_ASSERT_EQUAL_UINT32(41, listener->results.back().sale.refGame);
+}
+
 void test_sale_is_carried_into_the_result() {
   StartRequest r = soloRequest();
   r.sale.charged = true;
@@ -801,6 +822,7 @@ int main(int, char**) {
   RUN_TEST(test_ipsc_ends_on_the_last_target_with_every_shot_timed);
   RUN_TEST(test_ipsc_pause_freezes_the_clock_and_relights_what_is_left);
   RUN_TEST(test_ipsc_stopped_early_counts_targets_left);
+  RUN_TEST(test_restart_is_a_new_run_that_points_to_the_paid_game);
   RUN_TEST(test_sale_is_carried_into_the_result);
   return UNITY_END();
 }

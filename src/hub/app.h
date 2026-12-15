@@ -60,6 +60,8 @@ class App : public game::GameListener {
   // Replies with the reason and returns false if the request is not valid.
   bool priceRequest(uint32_t client, JsonObjectConst cmd, game::StartRequest& req);
   bool launchGame(uint32_t client, game::StartRequest req, uint32_t nowMs);
+  // Paused game -> saved as stopped (with its payment), then the same game again for free.
+  void restartGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs);
   bool isStaff(uint32_t client, JsonObjectConst cmd) const;  // signed in, or sent any staff-level PIN
   Role roleOf(uint32_t client) const;                         // None if not signed in
   void onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd, uint32_t nowMs);
@@ -152,6 +154,9 @@ class App : public game::GameListener {
   int64_t epochOffsetMs_ = 0;
   bool hasClock_ = false;
   uint32_t rebootAtMs_ = 0;
+  game::StartRequest currentReq_;  // what the game in progress was started with (for a restart)
+  bool interrupted_ = false;       // the game in progress was paused by a mannequin dropping
+  bool restarting_ = false;        // the game being saved now is stopped for a restart
   std::vector<String> cloudReplies_;  // what the running cloud command replied
   uint32_t lastAdminStatusMs_ = 0;
   bool adminStatusDue_ = true;

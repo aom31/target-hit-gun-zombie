@@ -1100,6 +1100,11 @@
   }
 
   async function onResult(game) {
+    if (game.restarted) {
+      // Saved as stopped and started again: the play screen carries on with the new run.
+      await Stats.load(true);
+      return;
+    }
     const watching = route() === 'play' || route() === 'result';
     S.result = game;
     keepAwake(false);
@@ -1119,6 +1124,7 @@
     // Clock sync: the hub's millis() against our performance.now().
     S.offset = m.now - performance.now();
     const prev = S.game?.state;
+    S.lastRun = S.game?.run;
     S.game = m.game;
     S.nodes = m.nodes;
     S.busy = m.busy;
@@ -1127,7 +1133,8 @@
     const now = m.game.state;
     if (now !== prev) {
       if (now === 'countdown' || now === 'running' || now === 'paused') {
-        if (prev == null || prev === 'idle' || prev === 'finished') {
+        // A restart goes straight from paused to a new countdown: the run id tells.
+        if (prev == null || prev === 'idle' || prev === 'finished' || S.lastRun !== m.game.run) {
           S.feed = [];
           S.ipscShots = [];
           S.combos = (m.game.players ?? []).map(() => ({ streak: 0, best: 0 }));
@@ -2248,6 +2255,11 @@
           <b>${t('เกมหยุดชั่วคราว')}</b>
           <span class="muted small" id="paused-why"></span>
           <button class="btn primary block" id="resume-btn" type="button" ${CLOUD ? 'hidden' : ''}>${t('เล่นต่อ')}</button>
+          <div class="stack-sm" id="restart-box" ${CLOUD ? 'hidden' : ''}>
+            <input type="password" id="restart-pin" inputmode="numeric" maxlength="8" placeholder="${t('PIN พนักงาน')}" autocomplete="off" hidden>
+            <button class="btn block" id="restart-btn" type="button">${icon('replay')} ${t('เริ่มเล่นใหม่ (ไม่คิดเงิน)')}</button>
+            <span class="muted small" id="restart-why"></span>
+          </div>
         </div>
         <div id="challenge-bar"></div>
         <div class="scoreboard" id="scoreboard"></div>
@@ -2260,6 +2272,7 @@
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
+      $('#restart-btn', root).addEventListener('click', () => this.restart());
       this.showSound();
       $('#sound-btn', root).addEventListener('click', () => {
         S.soundOn = !S.soundOn;
@@ -2290,6 +2303,28 @@
         this.raf = requestAnimationFrame(loop);
       };
       this.raf = requestAnimationFrame(loop);
+    },
+    // Paused game: save it as stopped and play it again from the start, not charged again.
+    async restart() {
+      const free = S.game?.interrupted || S.admin;
+      const input = $('#restart-pin');
+      const pin = input?.value.trim() ?? '';
+      if (!free && !pin) {
+        input.hidden = false;
+        input.focus();
+        toast(t('พักเกมเอง ต้องให้พนักงานใส่ PIN เพื่อเริ่มเล่นใหม่ฟรี'), 'bad');
+        return;
+      }
+      const ok = await Dialog.confirm(t('เริ่มเกมนี้ใหม่ตั้งแต่ต้อง? เกมเดิมจะบันทึกว่าหยุด เกมใหม่ไม่คิดเงินเพิ่ม'), {
+        ok: t('เริ่มเล่นใหม่'),
+      });
+      if (!ok) return;
+      Sound.unlock();
+      Countdown.prime();
+      S.startedHere = true;
+      keepAwake(true);
+      send({ t: 'restart', ...(pin ? { pin } : {}) });
+      if (input) input.value = '';
     },
     showSound() {
       const btn = $('#sound-btn');
@@ -2401,6 +2436,19 @@
       if (paused) {
         $('#paused-why').textContent = gameNodesOnline() ? t('กดเล่นต่อเมื่อพร้อม') : t('รอหุ่นกลับมาออนไลน์…');
         $('#resume-btn').disabled = !gameNodesOnline();
+        // Restart: needs at least one mannequin (both for a duel), and a staff PIN when
+        // the players paused it themselves.
+        const online = onlineIds().length;
+        const canRun = g.mode === 2 ? online >= LANES : online > 0;
+        $('#restart-btn').disabled = !canRun;
+        $('#restart-pin').hidden = Boolean(g.interrupted || S.admin) || $('#restart-pin').hidden;
+        $('#restart-why').textContent = !canRun
+          ? g.mode === 2
+            ? t('โหมดดวลต้องรอหุ่นกลับมาออนไลน์ครบ 2 ตัว')
+            : t('รอหุ่นกลับมาออนไลน์อย่างน้อย 1 ตัว')
+          : g.interrupted
+            ? t('หุ่นสัญญาณหลุด เริ่มเกมนี้ใหม่ได้ฟรี เกมเดิมจะบันทึกว่าหยุด')
+            : t('พักเกมเอง: ต้องให้พนักงานใส่ PIN เพื่อเริ่มใหม่ฟรี');
       }
       $('#feed').innerHTML = S.feed
         .map((f) => `<li class="${f.kind}">${icon(f.kind === 'hit' ? 'bolt' : f.kind === 'wrong' ? 'x' : 'clock')}<b>${esc(f.text)}</b><span class="num">${f.rt != null ? fmtSeconds(f.rt) : esc(f.extra ?? '')}</span></li>`)
@@ -2509,12 +2557,24 @@
 
   // ------------------------------------------------------------------ game detail (result, history entry)
 
+  // A restarted game points back to the game that was paid for, and the other way round.
+  function refNote(g) {
+    if (g.ref) return ` · <a href="#game/${g.ref}">${t('เล่นใหม่ไม่คิดเงิน · อ้างอิงเกม #{id}', { id: g.ref })}</a>`;
+    if (g.restarted) {
+      const next = replayOf(g);
+      return next
+        ? ` · <a href="#game/${next}">${t('หยุดเพราะขัดข้อง · เล่นใหม่ที่เกม #{id}', { id: next })}</a>`
+        : ` · ${t('หยุดเพราะขัดข้อง · เริ่มเล่นใหม่แล้ว')}`;
+    }
+    return '';
+  }
+
   function gameDetailHtml(g, live) {
     if (g.mode === 'ipsc') return ipscResultHtml(g, live);
     const duel = g.mode === 'duel';
     const meta = `${Stats.categoryLabel(Stats.categoryOf(g))}${g.ts ? ` · ${fmtDate(g.ts)}` : ''}${g.trial ? ` · ${t('ทดลองเล่น')}` : ''}${
       can(ROLE.director) && g.charged ? ` · ${t('ชำระ {p}', { p: baht(g.price) })}` : ''
-    }`;
+    }${refNote(g)}`;
     const winner =
       duel && g.ended === 'finished'
         ? `<div class="winner-banner">${icon('crown', 'crown')}<span class="eyebrow">WINNER</span><b>${g.winner >= 0 ? nameOf(g.players[g.winner]) : t('เสมอ!')}</b></div>`
@@ -2585,7 +2645,7 @@
       : `<div class="row two-btn"><a class="btn" href="#history">${t('ประวัติทั้งหมด')}</a><a class="btn" href="#ranking">${t('อันดับ')}</a></div>`;
 
     return `
-      <h1 class="page-title">${live ? t('สรุปผล') : t('เกม #{id}', { id: g.id })}</h1>
+      <h1 class="page-title">${live ? `${t('สรุปผล')}${g.id ? ` · ${t('เกม #{id}', { id: g.id })}` : ''}` : t('เกม #{id}', { id: g.id })}</h1>
       <p class="muted">${meta}</p>
       ${celebrate ? confetti() : ''}
       <div class="stack">
@@ -2686,12 +2746,13 @@
       g.free ? t('เล่นฟรี') : '',
       paid ? t('ชำระ {p}', { p: paid }) : '',
     ].filter(Boolean);
+    const refLine = refNote(g);
     const maxSplit = Math.max(1, ...a.shots.slice(1).map((s) => s.split));
     const where = (s) => `${t('หุ่น {n}', { n: s.lane + 1 })} · ${zoneName(s.zone)}`;
     const v = (ms) => (ms == null ? '–' : fmtSplit(ms));
     return `
-      <h1 class="page-title">${live ? t('สรุปผล') : t('เกม #{id}', { id: g.id })} · IPSC test speed</h1>
-      <p class="muted">${meta.join(' · ')}</p>
+      <h1 class="page-title">${live ? `${t('สรุปผล')}${g.id ? ` · ${t('เกม #{id}', { id: g.id })}` : ''}` : t('เกม #{id}', { id: g.id })} · IPSC test speed</h1>
+      <p class="muted">${meta.join(' · ')}${refLine}</p>
       ${celebrate ? confetti() : ''}
       <div class="stack">
         ${challenge}
@@ -2885,7 +2946,7 @@
         <ol class="board-list">${board
           .slice(0, 50)
           .map(
-            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}<small>${fmtDate(r.ts) || `#${r.id}`}</small></span>
+            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}<small>${whenNo(r)}</small></span>
               ${r.time_ms != null ? '' : gradeBadge(Stats.grade(r), 'sm')}<span class="num pts">${Stats.value(r)}</span></a></li>`,
           )
           .join('')}</ol>`;
@@ -2976,13 +3037,32 @@
     },
   };
 
+  // The game that replaced a game stopped for a restart: the next one pointing to the
+  // same paid game (restarts of restarts all point to the first, paid one).
+  function replayOf(g) {
+    const paid = g.ref || g.id;
+    const list = [...(S.history ?? []), ...(Sales.data?.rows ?? [])];
+    return list.filter((x) => x.ref === paid && x.id > g.id).sort((a, b) => a.id - b.id)[0]?.id ?? null;
+  }
+
+  // Every game shows its number, so "#12" in a reference can be found in the list.
+  const gameNo = (g) => (g.id ? `<span class="game-no num">#${g.id}</span> ` : '');
+  const whenNo = (g) => `${fmtDate(g.ts) ? `${fmtDate(g.ts)} · ` : ''}#${g.id}`;
+
   // Shared look of one game in a list: mode, when, every player's numbers, gun,
   // member star, and (staff only) what was paid.
   function gameRowHtml(g, opts = {}) {
     const tags = [
       g.trial ? `<span class="tag">${t('ทดลองเล่น')}</span>` : '',
       g.free ? `<span class="tag">👑 ${t('เล่นฟรี')}</span>` : '',
-      g.ended === 'stopped' ? `<span class="tag">${t('หยุดก่อนหมดเวลา')}</span>` : '',
+      g.restarted
+        ? `<span class="tag warn">${
+            replayOf(g) ? t('หยุดเพราะขัดข้อง · เล่นใหม่ที่เกม #{id}', { id: replayOf(g) }) : t('หยุดเพราะขัดข้อง · เริ่มเล่นใหม่แล้ว')
+          }</span>`
+        : g.ended === 'stopped'
+          ? `<span class="tag">${t('หยุดก่อนหมดเวลา')}</span>`
+          : '',
+      g.ref ? `<span class="tag">${icon('replay')} ${t('เล่นใหม่ไม่คิดเงิน · อ้างอิงเกม #{id}', { id: g.ref })}</span>` : '',
       opts.money && g.charged ? `<span class="tag good">${baht(g.price)}${g.pay ? ` · ${payName(g.pay)}` : ''}</span>` : '',
     ].join('');
     const picked = opts.pick?.has(g.id);
@@ -2990,7 +3070,7 @@
       ? `<label class="pick-row${picked ? ' picked' : ''}"><input type="checkbox" class="pick-box" data-pick="${g.id}"${picked ? ' checked' : ''} aria-label="เลือกเกม #${g.id}"><div class="panel game-row">`
       : `<a class="panel game-row" href="#game/${g.id}">`;
     return `${open}
-      <div class="row"><b>${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts) || `#${g.id}`}</span></div>
+      <div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts)}</span></div>
       ${tags ? `<div class="row tags">${tags}</div>` : ''}
       <div class="hp-list">${g.players
         .map(
@@ -3083,8 +3163,8 @@
       const rows = [...games]
         .sort((a, b) => b.id - a.id)
         .map(
-          (g) => `<li><div class="row"><b>${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${
-            fmtDate(g.ts) || `#${g.id}`
+          (g) => `<li><div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${
+            fmtDate(g.ts)
           }</span></div><span class="muted small">${g.players.map((p) => `${nameOf(p)} ${Stats.value(Stats.rowOf(g, p))}`).join(' · ')}${
             g.charged ? ` · ${baht(g.price)}` : ''
           }</span></li>`,
@@ -3300,14 +3380,14 @@
     },
     csv(games) {
       const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const rows = [['game', 'date', 'time', 'mode', 'difficulty', 'duration_s', 'trial', 'ended', 'player', 'member', 'gun', 'score', 'hits', 'misses', 'wrong', 'accuracy_pct', 'ipsc_time_s', 'paid_baht', 'pay_method']];
+      const rows = [['game', 'date', 'time', 'mode', 'difficulty', 'duration_s', 'trial', 'ended', 'player', 'member', 'gun', 'score', 'hits', 'misses', 'wrong', 'accuracy_pct', 'ipsc_time_s', 'paid_baht', 'pay_method', 'ref_game', 'restarted']];
       for (const g of games) {
         const d = g.ts ? new Date(g.ts) : null;
         g.players.forEach((p) =>
           rows.push([
             g.id, d ? dayInput(g.ts) : '', d ? d.toTimeString().slice(0, 5) : '', g.mode, g.difficulty, g.duration_s,
             g.trial ? 'yes' : '', g.ended, p.name, p.member ? 'yes' : '', p.gun ?? '', p.score, p.hits, p.misses, p.wrong,
-            p.accuracy_pct, g.mode === 'ipsc' ? ((g.elapsed_ms ?? 0) / 1000).toFixed(2) : '', g.charged ? p.price ?? 0 : 0, g.charged ? g.pay ?? '' : '',
+            p.accuracy_pct, g.mode === 'ipsc' ? ((g.elapsed_ms ?? 0) / 1000).toFixed(2) : '', g.charged ? p.price ?? 0 : 0, g.charged ? g.pay ?? '' : '', g.ref ?? '', g.restarted ? 'yes' : '',
           ]),
         );
       }
@@ -3601,7 +3681,7 @@
                 .map((g) => {
                   const p = Stats.rowOf(g, mine(g));
                   return `<a class="panel game-row" href="#game/${g.id}">
-                    <div class="row"><b>${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts) || `#${g.id}`}</span></div>
+                    <div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts)}</span></div>
                     <div class="players"><span><b class="num">${Stats.value(p)}</b> ${p.time_ms != null ? '' : gradeBadge(Stats.grade(p), 'sm')}${p.gun ? ` <small class="muted">${esc(p.gun)}</small>` : ''}</span></div>
                   </a>`;
                 })

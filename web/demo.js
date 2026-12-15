@@ -188,6 +188,14 @@
           return error('payment_required', 'ชำระเงินที่หน้าชำระเงินก่อน หรือให้พนักงานเริ่มเกม');
         }
       }
+      launch(req);
+    }
+
+    // Starts a game from a priced request (also a free restart, as the hub's launchGame).
+    function launch(req) {
+      g.req = req;
+      g.interrupted = false;
+      g.run = (g.run ?? 0) + 1;
       g.sale = req.sale;
       g.memberIds = req.memberIds;
       g.mode = req.mode;
@@ -210,6 +218,28 @@
       g.countdownEndsAt = now() + timing.countdown;
       g.endsAt = 0;
       rev++;
+    }
+
+    // Paused game: saved as stopped (with its payment), then the same game again for
+    // free, pointing back to the paid game (port of the hub's App::restartGame).
+    function restart(cmd) {
+      if (g.state !== 'paused') return error('not_paused', 'เริ่มเล่นใหม่ได้เมื่อเกมหยุดชั่วคราวเท่านั้น');
+      if (!g.interrupted && !admin && !roleFor(cmd.pin)) {
+        return error('restart_staff', 'พักเกมเอง ต้องให้พนักงานใส่ PIN เพื่อเริ่มเล่นใหม่ฟรี');
+      }
+      const up = online.filter(Boolean).length;
+      if (up === 0 || (g.mode === 2 && up < LANES)) {
+        return error('node_offline', g.mode === 2 ? 'โหมดดวลต้องรอหุ่นกลับมาออนไลน์ครบ 2 ตัวก่อน' : 'รอหุ่นกลับมาออนไลน์อย่างน้อย 1 ตัวก่อน');
+      }
+      const req = g.req;
+      const paidId = (history.at(-1)?.id ?? 0) + 1;
+      g.restarting = true;
+      finish('stopped');
+      g.restarting = false;
+      const sale = req.sale.test
+        ? req.sale
+        : { ...req.sale, charged: false, free: false, pay: undefined, price: 0, each: req.sale.each.map(() => 0), ref: req.sale.ref || paidId };
+      launch({ ...req, sale });
     }
 
     // ---------------------------------------------------------------- members (port of the hub's)
@@ -492,6 +522,8 @@
         trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
         ...ipsc,
         ...(test ? { test: true } : {}),
+        ...(g.sale?.ref ? { ref: g.sale.ref } : {}),
+        ...(g.restarting ? { restarted: true } : {}),
       };
       if (!test) history.push(g.last);
       rev++;
@@ -563,7 +595,8 @@
       return {
         t: 'state', rev, now: t, busy: xt.active ? 'tuning' : null,
         game: {
-          state: g.state, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
+          state: g.state, run: g.run ?? 0, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
+          ...(g.state === 'paused' ? { interrupted: !!g.interrupted } : {}),
           countdown_ends_at: g.countdownEndsAt, ends_at: g.endsAt, remaining_ms: remaining,
           targets: g.targets ?? 0, targets_shown: g.slotsLit ?? 0,
           ...(g.mode === 3
@@ -729,6 +762,7 @@
           return;
         case 'pause': return pause();
         case 'resume': return resume();
+        case 'restart': return restart(cmd);
         case 'reset':
           if (g.state === 'finished') { g.state = 'idle'; rev++; }
           return;
@@ -882,6 +916,7 @@
       document.getElementById('demo-drop').addEventListener('click', () => {
         online[1] = !online[1];
         label();
+        if (!online[1] && ['running', 'countdown', 'paused'].includes(g.state)) g.interrupted = true;
         if (!online[1] && ['running', 'countdown'].includes(g.state)) {
           pause();
           error('node_offline', 'หุ่น 2 ขาดการเชื่อมต่อ เกมหยุดชั่วคราว');

@@ -83,7 +83,7 @@ String publicConfig(const HubSettings& s) {
   return serialize(doc);
 }
 
-String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy) {
+String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy, bool interrupted) {
   JsonDocument doc;
   doc["t"] = "state";
   doc["rev"] = g.revision;
@@ -96,6 +96,8 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
 
   JsonObject game = doc["game"].to<JsonObject>();
   game["state"] = toString(g.state);
+  game["run"] = g.run;
+  if (g.state == GameState::Paused) game["interrupted"] = interrupted;
   game["mode"] = static_cast<uint8_t>(g.mode);
   game["difficulty"] = static_cast<uint8_t>(g.difficulty);
   game["duration_s"] = g.durationS;
@@ -173,6 +175,7 @@ void result(JsonObject o, const GameResult& r, uint32_t id, uint64_t epochMs) {
   o["trial"] = r.sale.trial;
   if (r.sale.free) o["free"] = true;
   if (r.sale.test) o["test"] = true;
+  if (r.sale.refGame != 0) o["ref"] = r.sale.refGame;  // restarted for free: the game that was paid for
   o["price"] = r.sale.total;
   if (r.mode == GameMode::Ipsc) {
     // Every round that landed: [mannequin lane, zone, round 1|2, ms since the start signal].

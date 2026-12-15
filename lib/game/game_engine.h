@@ -107,6 +107,7 @@ class GameEngine {
   uint8_t shotCount_ = 0;
   GameResult lastResult_;
   uint32_t revision_ = 0;
+  uint32_t run_ = 0;
 };
 
 // Wrap-safe "a is at or after b" for millis() timestamps.

@@ -107,6 +107,7 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
   paceRng_.reseed(req.seed);
 
   state_ = GameState::Countdown;
+  ++run_;
   countdownEndsAt_ = nowMs + settings_.countdownMs;
   endsAt_ = 0;
   allLanesLeds(kCountdownLook);
@@ -292,6 +293,7 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
   s.targetsShown = slotsLit_;
   s.players = players_;
   s.revision = revision_;
+  s.run = run_;
   if (mode_ == GameMode::Ipsc) {
     s.startedAt = runStartMs_;
     if (state_ == GameState::Running) {

@@ -98,6 +98,9 @@ struct Sale {
   bool trial = false;    // fixed-price trial package
   bool free = false;     // the director started it without charging (charged stays false)
   bool test = false;     // hardware test from the admin page: never priced, saved or ranked
+  // A game started over after an interruption: the id of the game that was paid for
+  // (saved as stopped, with the money). This one is not charged again. 0 = not a restart.
+  uint32_t refGame = 0;
   uint32_t total = 0;    // baht
   std::array<uint32_t, kMaxPlayers> price{};  // baht per player
   std::array<std::string, kMaxPlayers> gun;   // gun name per player, empty if none chosen
@@ -175,6 +178,7 @@ struct GameSnapshot {
   std::array<PlayerStats, kMaxPlayers> players;
   std::array<LaneView, kLaneCount> lanes;
   uint32_t revision = 0;
+  uint32_t run = 0;  // changes with every start, so screens can tell a restarted game from the old one
 };
 
 struct GameEvent {

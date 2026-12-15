@@ -164,7 +164,7 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
   switch (e.kind) {
     case WebEventKind::Connect:
       reply(e.clientId, msg::hello(settings_, false));
-      reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason()));
+      reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_));
       if (engine_.state() == GameState::Finished) {
         const bool test = engine_.lastResult().sale.test;  // never saved, so no id
         reply(e.clientId, msg::resultMessage(engine_.lastResult(), test ? 0 : history_.nextId() - 1, 0));
@@ -242,9 +242,14 @@ void App::onNodesDropped(uint8_t dropped, uint32_t nowMs) {
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     if ((dropped & (1u << node)) == 0) continue;
     link_.forget(node);
-    if (engine_.isActive() && engine_.state() != GameState::Paused && engine_.laneInUse(nodeIdToLane(node))) {
-      engine_.pause(nowMs);
-      web_.broadcast(msg::error("node_offline", String("หุ่น ") + node + " ขาดการเชื่อมต่อ เกมหยุดชั่วคราว"));
+    if (engine_.isActive() && engine_.laneInUse(nodeIdToLane(node))) {
+      // An interruption the players didn't cause: anyone may restart the game for free.
+      interrupted_ = true;
+      ++nodesRev_;
+      if (engine_.state() != GameState::Paused) {
+        engine_.pause(nowMs);
+        web_.broadcast(msg::error("node_offline", String("หุ่น ") + node + " ขาดการเชื่อมต่อ เกมหยุดชั่วคราว"));
+      }
     }
     if (crosstalk_.active() && crosstalk_.nodeId() == node) stopCrosstalk();
   }
@@ -254,7 +259,7 @@ void App::broadcastState(uint32_t nowMs, bool changed) {
   lastBroadcastMs_ = nowMs;
   lastBroadcastRev_ = engine_.revision();
   broadcastNodesRev_ = nodesRev_;
-  const String json = msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason());
+  const String json = msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_);
   web_.broadcast(json);
   web_.publishState(json);
   // Phones on the hub Wi-Fi get a keepalive every second; the cloud copy only on
@@ -542,6 +547,8 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
     startGame(client, cmd, nowMs);
   } else if (strcmp(type, "pause") == 0) {
     engine_.pause(nowMs);
+  } else if (strcmp(type, "restart") == 0) {
+    restartGame(client, cmd, nowMs);
   } else if (strcmp(type, "stop") == 0) {
     engine_.stop(nowMs);
   } else if (strcmp(type, "resume") == 0) {
@@ -737,7 +744,63 @@ bool App::launchGame(uint32_t client, StartRequest req, uint32_t nowMs) {
     reply(client, msg::error(toString(err), startErrorText(err)));
     return false;
   }
+  currentReq_ = req;
+  interrupted_ = false;
   return true;
+}
+
+void App::restartGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
+  if (engine_.state() != GameState::Paused) {
+    return reply(client, msg::error("not_paused", "เริ่มเล่นใหม่ได้เมื่อเกมหยุดชั่วคราวเท่านั้น"));
+  }
+  // A mannequin dropping is not the players' doing; a pause they made themselves needs
+  // staff, or a bad run could be paused and replayed for free.
+  if (!interrupted_ && !isStaff(client, cmd)) {
+    return reply(client, msg::error("restart_staff", "พักเกมเอง ต้องให้พนักงานใส่ PIN เพื่อเริ่มเล่นใหม่ฟรี"));
+  }
+  // Check before stopping anything: the new game must be able to start.
+  uint8_t online = 0;
+  for (uint8_t node = 1; node <= kLaneCount; ++node) online += registry_.node(node).online ? 1 : 0;
+  if (online == 0 || (currentReq_.mode == GameMode::Duel && online < kLaneCount)) {
+    return reply(client, msg::error("node_offline", currentReq_.mode == GameMode::Duel
+                                                        ? "โหมดดวลต้องรอหุ่นกลับมาออนไลน์ครบ 2 ตัวก่อน"
+                                                        : "รอหุ่นกลับมาออนไลน์อย่างน้อย 1 ตัวก่อน"));
+  }
+
+  StartRequest req = currentReq_;
+  // The interrupted game is saved as stopped with its payment, under this id.
+  const uint32_t paidId = history_.nextId();
+  restarting_ = true;
+  engine_.stop(nowMs);
+  restarting_ = false;
+  if (!req.sale.test) {
+    // Same players and rules, nothing charged again; points back to the game that was
+    // paid for (the first one, if this is a restart of a restart).
+    if (req.sale.refGame == 0) req.sale.refGame = paidId;
+    req.sale.charged = false;
+    req.sale.free = false;
+    req.sale.pay = game::PayMethod::Unknown;
+    req.sale.total = 0;
+    req.sale.price.fill(0);
+  }
+  if (!launchGame(client, req, nowMs)) {
+    if (req.sale.test) return;
+    // Keep what was paid for: a paid order staff (or this phone) can start later.
+    Order o;
+    o.id = nextOrderId_++;
+    o.token = esp_random() | 1u;
+    o.createdMs = nowMs;
+    o.paid = true;
+    o.req = req;
+    if (orders_.size() >= kMaxOrders) {
+      auto oldest = std::find_if(orders_.begin(), orders_.end(), [](const Order& x) { return !x.paid; });
+      if (oldest != orders_.end()) orders_.erase(oldest);
+    }
+    orders_.push_back(o);
+    broadcastOrders(nowMs);
+    reply(client, msg::error("restart_failed", String("เริ่มใหม่ไม่สำเร็จ เก็บไว้เป็นรายการ #") + o.id +
+                                                   " (จ่ายแล้ว) ให้พนักงานกดเริ่มจากหน้าผู้ดูแล"));
+  }
 }
 
 // ---------------------------------------------------------------- paid orders
@@ -1294,14 +1357,23 @@ void App::onGameFinished(const GameResult& result) {
   const uint32_t id = history_.nextId();
   JsonDocument doc;
   msg::result(doc.to<JsonObject>(), result, id, ts);
+  // Stopped by an interruption and played again (the new game has "ref" = this id).
+  if (restarting_) doc["restarted"] = true;
   String line;
   serializeJson(doc, line);
   if (storageOk_ && !history_.append(line)) {
     web_.broadcast(msg::error("storage", "บันทึกประวัติไม่สำเร็จ"));
   }
   archive_.submit(line);
-  const String message = msg::resultMessage(result, id, ts);
-  web_.broadcast(message);
+  {
+    // The screens get exactly what was saved (including "restarted").
+    JsonDocument m;
+    m["t"] = "result";
+    m["game"] = doc.as<JsonObject>();
+    String message;
+    serializeJson(m, message);
+    web_.broadcast(message);
+  }
   char gameKey[12];
   snprintf(gameKey, sizeof(gameKey), "g%06lu", static_cast<unsigned long>(id));
   if (cloud_.enabled()) {
