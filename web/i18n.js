@@ -34,7 +34,7 @@
     'เริ่มเล่นใหม่ (ไม่คิดเงิน)': 'Start over (no charge)',
     'เริ่มเล่นใหม่': 'Start over',
     'PIN พนักงาน': 'Staff PIN',
-    'เริ่มเกมนี้ใหม่ตั้งแต่ต้อง? เกมเดิมจะบันทึกว่าหยุด เกมใหม่ไม่คิดเงินเพิ่ม': 'Start this game over? The current game is saved as stopped and the new one is not charged.',
+    'เริ่มเกมนี้ใหม่ตั้งแต่ต้น? เกมเดิมจะบันทึกว่าหยุด เกมใหม่ไม่คิดเงินเพิ่ม': 'Start this game over? The current game is saved as stopped and the new one is not charged.',
     'พักเกมเอง ต้องให้พนักงานใส่ PIN เพื่อเริ่มเล่นใหม่ฟรี': 'This game was paused by hand: a staff PIN is needed to start over for free',
     'พักเกมเอง: ต้องให้พนักงานใส่ PIN เพื่อเริ่มใหม่ฟรี': 'Paused by hand: a staff PIN is needed to start over for free',
     'หุ่นสัญญาณหลุด เริ่มเกมนี้ใหม่ได้ฟรี เกมเดิมจะบันทึกว่าหยุด': 'A target lost its connection: you can start this game over for free. The current game is saved as stopped.',
