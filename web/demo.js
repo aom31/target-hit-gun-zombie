@@ -169,6 +169,13 @@
         req = o.req;
         orders.splice(orders.indexOf(o), 1);
         emitOrders();
+      } else if (cmd.test) {
+        // Admin hardware test: IPSC, never priced, saved or ranked (as the hub).
+        if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
+        req = {
+          memberIds: [0], mode: 3, count: 1, difficulty: 1, pace: null, duration: 0, names: ['TEST'],
+          sale: { charged: false, trial: false, price: 0, each: [0], guns: [''], test: true },
+        };
       } else {
         req = priceRequest(cmd);
         if (!req) return;
@@ -464,7 +471,8 @@
         g.elapsed = g.shots.reduce((m, s) => Math.max(m, s[3]), 0);
         ipsc = { elapsed_ms: g.elapsed, shots: g.shots.map((s) => [...s]) };
       }
-      const id = (history.at(-1)?.id ?? 0) + 1;
+      const test = !!g.sale?.test;
+      const id = test ? 0 : (history.at(-1)?.id ?? 0) + 1;
       g.last = {
         id, ts: Date.now(), mode: g.mode === 2 ? 'duel' : g.mode === 3 ? 'ipsc' : 'solo', difficulty: DIFF_KEYS[g.difficulty],
         duration_s: g.duration, ended: reason, winner, targets: g.targets, targets_shown: g.slotsLit,
@@ -477,8 +485,9 @@
         charged: !!g.sale?.charged, ...(g.sale?.charged && g.sale?.pay ? { pay: g.sale.pay } : {}), ...(g.sale?.free ? { free: true } : {}),
         trial: !!g.sale?.trial, price: g.sale?.price ?? 0,
         ...ipsc,
+        ...(test ? { test: true } : {}),
       };
-      history.push(g.last);
+      if (!test) history.push(g.last);
       rev++;
       emit({ t: 'result', game: g.last });
     }

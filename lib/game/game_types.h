@@ -97,6 +97,7 @@ struct Sale {
   PayMethod pay = PayMethod::Unknown;  // what staff confirmed: money transfer or cash
   bool trial = false;    // fixed-price trial package
   bool free = false;     // the director started it without charging (charged stays false)
+  bool test = false;     // hardware test from the admin page: never priced, saved or ranked
   uint32_t total = 0;    // baht
   std::array<uint32_t, kMaxPlayers> price{};  // baht per player
   std::array<std::string, kMaxPlayers> gun;   // gun name per player, empty if none chosen

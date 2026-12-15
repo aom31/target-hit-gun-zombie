@@ -1104,8 +1104,8 @@
     S.result = game;
     keepAwake(false);
     if (watching && game.ended === 'finished') Sound.end();
-    if (game.mode === 'ipsc') {
-      // Practice is never saved: nothing to reload.
+    if (game.test) {
+      // The admin's hardware test is never saved: nothing to reload.
       if (watching) go('result');
       return;
     }
@@ -2663,7 +2663,8 @@
     const row = Stats.rowOf(g, p);
     let badge = '';
     let celebrate = false;
-    if (!done) badge = `<span class="tag">${t('ไม่นับอันดับ (หยุดก่อนครบ)')}</span>`;
+    if (g.test) badge = `<span class="tag">${t('เกมทดสอบ · ไม่บันทึก ไม่ลงอันดับ')}</span>`;
+    else if (!done) badge = `<span class="tag">${t('ไม่นับอันดับ (หยุดก่อนครบ)')}</span>`;
     else if (s.record) {
       badge = `<span class="tag hot">${icon('flame')} ${t('สถิติใหม่ อันดับ 1!')}</span>`;
       celebrate = live;
@@ -2671,7 +2672,7 @@
     else if (s.pb) badge = `<span class="tag">${t('สถิติตัวเอง {n}', { n: fmtSplit(s.pb.time_ms) })}</span>`;
     let challenge = '';
     const c = live ? S.challenge : null;
-    if (c && c.time_ms != null && c.category === Stats.categoryOf(g) && done) {
+    if (c && c.time_ms != null && c.category === Stats.categoryOf(g) && done && !g.test) {
       challenge = Stats.beats(row, c)
         ? `<div class="panel challenge-panel won"><span class="eyebrow">${icon('trophy')} CHALLENGE CLEAR</span><b>${t('ชนะสถิติของ {name} แล้ว! (เร็วกว่า {n})', { name: nameOf(c), n: Stats.gap(row, c) })}</b></div>`
         : `<div class="panel challenge-panel"><span class="eyebrow">${icon('flame')} CHALLENGE</span><b>${t('ช้ากว่า {name} อยู่ {n}', { n: Stats.gap(row, c), name: nameOf(c) })}</b></div>`;
@@ -2696,7 +2697,7 @@
         ${challenge}
         <div class="panel ipsc-total">
           <div class="row"><span class="eyebrow">${icon('clock')} ${t('เวลารวม (จากสัญญาณถึงนัดสุดท้าย)')}</span><span class="spacer"></span>${
-            done ? `<div class="rank-big">${rankChip(s.rank)}<span class="muted small">${t('จาก {n}', { n: s.total })}</span></div>` : ''
+            done && !g.test ? `<div class="rank-big">${rankChip(s.rank)}<span class="muted small">${t('จาก {n}', { n: s.total })}</span></div>` : ''
           }</div>
           <div class="ipsc-time num">${fmtStopwatch(g.elapsed_ms)}<small>${t('วิ')}</small></div>
           <div class="row">${badge}
@@ -2740,7 +2741,9 @@
         </div>
         ${g.id ? cardQrPanel(g) : ''}
         ${
-          live
+          live && g.test
+            ? `<button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
+            : live
             ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('ยิงอีกครั้ง')}</button>
                <div class="row two-btn">
                  <button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงอันดับ 1')}</button>
@@ -4695,7 +4698,7 @@
               <div id="nodes-detail" class="stack"></div>
               <label class="toggle"><input type="checkbox" id="sim-nodes"> โหมดทดสอบ: จำลองหุ่นที่ไม่ออนไลน์</label>
               <div class="row">
-                <button class="btn small" type="button" data-dev="test_start">เริ่มเกมทดสอบ (IPSC ไม่บันทึก ไม่คิดเงิน)</button>
+                <button class="btn small" type="button" data-dev="test_start">เริ่มเกมทดสอบ (IPSC ไม่บันทึก ไม่คิดเงิน ไม่ลงอันดับ)</button>
                 <button class="btn small" type="button" data-dev="stop">หยุดเกม</button>
                 <a class="btn small ghost" href="#play">ดูเกมสด</a>
               </div>
@@ -4774,7 +4777,7 @@
         const node = Number(arg);
         if (act === 'status') cmd('status', {}, 'ขอสถานะ');
         else if (act === 'stop') cmd('stop', {}, 'หยุดเกม');
-        else if (act === 'test_start') cmd('start', { mode: 3, players: ['TEST'] }, 'เกมทดสอบ');
+        else if (act === 'test_start') cmd('start', { mode: 3, test: true }, 'เกมทดสอบ');
         else if (act === 'reboot_hub') confirm('รีสตาร์ท hub? เกมที่เล่นอยู่จะหยุด') && cmd('reboot_hub', {}, 'รีสตาร์ท hub');
         else if (act === 'reboot_node') confirm(`รีสตาร์ทหุ่น ${node}?`) && cmd('reboot_node', { node }, `รีสตาร์ทหุ่น ${node}`);
         else if (act === 'identify' || act === 'calibrate') cmd(act, { node }, `${act} หุ่น ${node}`);

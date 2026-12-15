@@ -172,6 +172,7 @@ void result(JsonObject o, const GameResult& r, uint32_t id, uint64_t epochMs) {
   if (r.sale.charged && r.sale.pay != game::PayMethod::Unknown) o["pay"] = game::toString(r.sale.pay);
   o["trial"] = r.sale.trial;
   if (r.sale.free) o["free"] = true;
+  if (r.sale.test) o["test"] = true;
   o["price"] = r.sale.total;
   if (r.mode == GameMode::Ipsc) {
     // Every round that landed: [mannequin lane, zone, round 1|2, ms since the start signal].

@@ -166,7 +166,8 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
       reply(e.clientId, msg::hello(settings_, false));
       reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason()));
       if (engine_.state() == GameState::Finished) {
-        reply(e.clientId, msg::resultMessage(engine_.lastResult(), history_.nextId() - 1, 0));
+        const bool test = engine_.lastResult().sale.test;  // never saved, so no id
+        reply(e.clientId, msg::resultMessage(engine_.lastResult(), test ? 0 : history_.nextId() - 1, 0));
       }
       reply(e.clientId, msg::orders(orders_, nowMs));
       break;
@@ -594,6 +595,15 @@ void App::startGame(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
   }
 
   StartRequest req;
+  if (cmd["test"] | false) {
+    // Hardware test from the admin page: an IPSC run that is never priced, saved or ranked.
+    if (!isAdmin(client)) return reply(client, msg::error("auth_required", "ต้องใส่ PIN ผู้ดูแลก่อน"));
+    req.mode = GameMode::Ipsc;
+    req.names[0] = "TEST";
+    req.sale.test = true;
+    launchGame(client, req, nowMs);
+    return;
+  }
   if (!priceRequest(client, cmd, req)) return;
   if (cmd["free"] | false) {
     // Owner's free play: any mode, nothing charged, marked in the history.
@@ -1275,6 +1285,12 @@ void App::onGameEvent(const GameEvent& event) {
 
 void App::onGameFinished(const GameResult& result) {
   const uint64_t ts = epochNow(millis());
+  if (result.sale.test) {
+    // Hardware test: the summary goes to the screens only, never to the history, the
+    // SD archive, the takings or the cloud.
+    web_.broadcast(msg::resultMessage(result, 0, ts));
+    return;
+  }
   const uint32_t id = history_.nextId();
   JsonDocument doc;
   msg::result(doc.to<JsonObject>(), result, id, ts);
