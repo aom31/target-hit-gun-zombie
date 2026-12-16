@@ -255,7 +255,7 @@
       } catch {
         this.ctx = null;
       }
-      Speech.unlock();
+      IpscStart.primeOnce(); // screens that watch IPSC (not only the START phone) play the file too
     },
     beep(freq, ms, volume = 0.25) {
       if (!this.ctx || !S.soundOn) return;
@@ -279,24 +279,8 @@
       setTimeout(() => this.beep(880, 160), 220);
       setTimeout(() => this.beep(1320, 420), 440);
     },
-    // IPSC is a sport, so it gets range sounds instead of the zombie ones: the shot
-    // timer's start beep and the ring of a steel plate.
-    // A long, steady tone (not the fading blip of beep()), like a real shot timer.
-    shotTimer() {
-      if (!this.ctx || !S.soundOn) return;
-      const t = this.ctx.currentTime;
-      const len = 0.8;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.value = 2400;
-      gain.gain.setValueAtTime(0.3, t);
-      gain.gain.setValueAtTime(0.3, t + len - 0.03);
-      gain.gain.linearRampToValueAtTime(0.0001, t + len);
-      osc.connect(gain).connect(this.ctx.destination);
-      osc.start(t);
-      osc.stop(t + len);
-    },
+    // IPSC is a sport, so it gets range sounds instead of the zombie ones: the ring of a
+    // steel plate on a hit. Its start signal is a file (IpscStart).
     steel(cleared) {
       if (!this.ctx || !S.soundOn) return;
       const ctx = this.ctx;
@@ -320,66 +304,17 @@
     },
   };
 
-  // IPSC range commands, called out like a Range Officer before the start signal:
-  // "Shooter", "Are you ready", "Stand by", about 1 s of silence, then the long beep
-  // (the hub's countdown ends, the game starts and the clock runs). Each call is placed
-  // by how long before the end of the hub's countdown it is said: "Stand by" takes
-  // about 0.7 s to say, so at 1.7 s it leaves about 1 s before the beep.
+  // IPSC range commands, shown on screen like a Range Officer's calls before the start
+  // signal: "Shooter", "Are you ready", "Stand by", about 1 s, then the long beep (the
+  // hub's countdown ends, the game starts and the clock runs). Each is shown this long
+  // before the end of the countdown. All IPSC start sound is web/sounds/ipsc-start.mp3
+  // (IpscStart): a recorded version should say the calls at these moments (0.5 s, 1.8 s
+  // and 3.3 s into the file, the beep at 5.0 s).
   const RANGE_CALLS = [
     { text: 'Shooter', before: 4500 },
     { text: 'Are you ready', before: 3200 },
     { text: 'Stand by', before: 1700 },
   ];
-
-  // Spoken words through the browser's speech synthesis (no sound files needed).
-  // Like other audio, it must first be started from a tap: Sound.unlock() does that.
-  const Speech = {
-    unlocked: false,
-    unlock() {
-      if (this.unlocked || !window.speechSynthesis) return;
-      try {
-        const u = new SpeechSynthesisUtterance(' ');
-        u.volume = 0;
-        speechSynthesis.speak(u);
-        speechSynthesis.getVoices(); // starts loading the voice list where it loads late
-        this.unlocked = true;
-      } catch {
-        /* no speech on this browser */
-      }
-    },
-    // Prefer a voice on the phone itself: the range Wi-Fi may have no internet for
-    // network voices. The list fills in later on some browsers (voiceschanged).
-    voice() {
-      const voices = speechSynthesis.getVoices();
-      const en = voices.filter((v) => v.lang?.replace('_', '-').startsWith('en'));
-      return en.find((v) => v.localService && v.lang.replace('_', '-') === 'en-US') ?? en.find((v) => v.localService) ?? en[0] ?? null;
-    },
-    available: () => Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance),
-    say(text) {
-      if (!S.soundOn || !this.available()) return;
-      try {
-        // No cancel() right before speak(): Chrome and Safari often drop an utterance
-        // queued straight after one. resume(): Chrome can get stuck paused.
-        speechSynthesis.resume();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = 'en-US';
-        const voice = this.voice();
-        if (voice) u.voice = voice;
-        u.rate = 1.05;
-        u.volume = 1;
-        speechSynthesis.speak(u);
-      } catch {
-        /* no speech on this browser */
-      }
-    },
-    stop() {
-      try {
-        window.speechSynthesis?.cancel();
-      } catch {
-        /* nothing to stop */
-      }
-    },
-  };
 
   const vibrate = (ms) => {
     try {
@@ -454,17 +389,22 @@
     },
   };
 
-  // IPSC start signal on the phone that pressed START: web/sounds/ipsc-start.mp3
-  // (tools/make_ipsc_start.py), its long beep IPSC_BEEP_AT_S into the file. Played like
-  // countdown.mp3 through an <audio> element primed by the START tap, because a media
-  // element still plays where Web Audio stays silent (iPhone silent switch, the Wi-Fi
-  // sign-in window). Started so the beep lands when the hub's countdown ends.
+  // IPSC start sound, the only one IPSC has: web/sounds/ipsc-start.mp3
+  // (tools/make_ipsc_start.py, or a recording with the range commands), its long beep
+  // IPSC_BEEP_AT_S into the file. Played like countdown.mp3 through an <audio> element
+  // primed by a tap, because a media element still plays where Web Audio stays silent
+  // (iPhone silent switch, the Wi-Fi sign-in window). Started so the beep lands when the
+  // hub's countdown ends.
   const IPSC_BEEP_AT_S = 5;
   const IpscStart = {
     el: null,
     primed: null,
     ready: false,
     timer: 0,
+    // The first tap anywhere: so a phone or big screen that only watches can play it too.
+    primeOnce() {
+      if (!this.primed) this.prime();
+    },
     prime() {
       this.el ??= $('#ipsc-audio');
       this.ready = false;
@@ -1506,15 +1446,11 @@
       }
       if (now === 'idle' && route() === 'play') go('home');
       const ipsc = m.game.mode === IPSC;
-      // IPSC: the range commands (Play.frame), then the shot timer's long beep at the
-      // moment the hub starts the clock: from the file on the phone that pressed START,
-      // from Web Audio on every other screen showing the game.
-      if (now === 'countdown' && S.startedHere && ipsc) IpscStart.start(m.game.countdown_ends_at - hubNow());
-      if (now === 'running' && prev === 'countdown' && ipsc) {
-        if (route() === 'play' && !(S.startedHere && IpscStart.ready)) Sound.shotTimer();
-        S.startedHere = false; // the file keeps playing its beep
-      }
-      if (prev === 'countdown' && now !== 'countdown') Speech.stop();
+      // IPSC: the only start sound is web/sounds/ipsc-start.mp3, on every screen showing
+      // the game, started so its long beep lands when the hub starts the clock (the
+      // range commands show as text, Play.frame).
+      if (now === 'countdown' && ipsc && (S.startedHere || route() === 'play')) IpscStart.start(m.game.countdown_ends_at - hubNow());
+      if (now === 'running' && prev === 'countdown' && ipsc) S.startedHere = false; // the file keeps playing its beep
       if (prev === 'countdown' && now !== 'countdown' && now !== 'running') IpscStart.stop();
       if (now === 'countdown' && S.startedHere && !ipsc) {
         const total = S.hello?.game?.countdown_ms ?? 5000;
@@ -2477,12 +2413,6 @@
               <li>${t('ยิ่งเร็วยิ่งขึ้นอันดับ (เทียบกับรอบที่มีจำนวนเป้าเท่ากัน)')}</li>
             </ol>
             <p class="hint"><b id="ipsc-targets"></b></p>
-            ${
-              // The Wi-Fi sign-in window (and some browsers) can't speak: say so before they pay.
-              CAPTIVE_WINDOW || !Speech.available()
-                ? `<p class="small captive-hint bad">${t('เครื่องนี้พูดคำสั่ง Shooter / Are you ready / Stand by ไม่ได้ (จะเห็นเป็นตัวอักษร แต่เสียงบี๊บเริ่มยังดัง) ถ้าอยากฟังเสียงคำสั่ง ให้เปิด Safari หรือ Chrome แล้วพิมพ์')} <code>192.168.4.1</code></p>`
-                : ''
-            }
             <p class="record-line" id="record-line"></p>
           </div>`
         : `<div class="panel stack">
@@ -3242,13 +3172,7 @@
           this.callNext = 0;
           this.lastCountdown = null;
         }
-        while (this.callNext < RANGE_CALLS.length && left <= RANGE_CALLS[this.callNext].before) {
-          const call = RANGE_CALLS[this.callNext++];
-          // A screen that opens late shows the call it missed but does not say it,
-          // so the calls never pile up on top of each other.
-          const next = RANGE_CALLS[this.callNext];
-          if (!(next && left <= next.before) && route() === 'play') Speech.say(call.text);
-        }
+        while (this.callNext < RANGE_CALLS.length && left <= RANGE_CALLS[this.callNext].before) this.callNext++;
         const text = RANGE_CALLS[this.callNext - 1]?.text ?? '';
         if (text !== this.lastCountdown) {
           this.lastCountdown = text;

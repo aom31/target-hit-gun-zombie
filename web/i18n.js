@@ -30,7 +30,6 @@
     'ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ': 'Every target lights at once, 2 hits put it out · every shot timed · fastest time ranks',
     'ยิ่งเร็วยิ่งขึ้นอันดับ (เทียบกับรอบที่มีจำนวนเป้าเท่ากัน)': 'The faster you are, the higher you rank (against runs with the same number of targets)',
     'IPSC 1 รอบ': 'IPSC, 1 run',
-    'เครื่องนี้พูดคำสั่ง Shooter / Are you ready / Stand by ไม่ได้ (จะเห็นเป็นตัวอักษร แต่เสียงบี๊บเริ่มยังดัง) ถ้าอยากฟังเสียงคำสั่ง ให้เปิด Safari หรือ Chrome แล้วพิมพ์': 'This phone can\'t speak the commands Shooter / Are you ready / Stand by (they show as text; the start beep still sounds). To hear them, open Safari or Chrome and type',
     // Restarting an interrupted game for free
     'เริ่มเล่นใหม่ (ไม่คิดเงิน)': 'Start over (no charge)',
     'เริ่มเล่นใหม่': 'Start over',

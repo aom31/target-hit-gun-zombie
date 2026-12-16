@@ -1,13 +1,14 @@
 """Generates the IPSC start signal, web/sounds/ipsc-start.mp3.
 
-Silence, then the shot timer's long start beep at exactly START_BEEP_S. The phone
-that pressed START plays it through an <audio> element (like countdown.mp3), timed so
-the beep lands when the hub starts the clock. An <audio> element still plays where Web
-Audio is silent (iPhone silent switch, the Wi-Fi sign-in window). The range commands
-("Shooter", "Are you ready", "Stand by") are spoken by the browser on top of it.
+Silence, then the shot timer's long start beep at exactly START_BEEP_S. It is the only
+sound of an IPSC start: every screen showing the game plays it through an <audio>
+element (like countdown.mp3), timed so the beep lands when the hub starts the clock. An
+<audio> element still plays where Web Audio is silent (iPhone silent switch, the Wi-Fi
+sign-in window). The range commands show on screen as text.
 
-Replace the file with your own of the same layout (start beep at 5.0 s) to change the
-sound. Requires ffmpeg on PATH.
+To have the commands spoken, replace the file with a recording of the same layout:
+"Shooter" at 0.5 s, "Are you ready" at 1.8 s, "Stand by" at 3.3 s, the start beep at
+5.0 s (RANGE_CALLS and IPSC_BEEP_AT_S in web/app.js). Requires ffmpeg on PATH.
 
     python3 tools/make_ipsc_start.py
 """
