@@ -312,14 +312,14 @@
   };
 
   // IPSC range commands, shown on screen like a Range Officer's calls before the start
-  // signal: "Shooter", "Are you ready", "Stand by", about 1 s, then the long beep (the
+  // signal: "Shooter", "Are you ready", "Stand by", 1 s apart, then the long beep (the
   // hub's countdown ends, the game starts and the clock runs). Each is shown this long
   // before the end of the countdown. All IPSC start sound is web/sounds/ipsc-start.mp3
   // (IpscStart), whose recorded calls start about these times before its beep.
   const RANGE_CALLS = [
-    { text: 'Shooter', before: 4500 },
-    { text: 'Are you ready', before: 3200 },
-    { text: 'Stand by', before: 1700 },
+    { text: 'Shooter', before: 5300 },
+    { text: 'Are you ready', before: 3750 },
+    { text: 'Stand by', before: 1900 },
   ];
 
   const vibrate = (ms) => {
@@ -403,7 +403,8 @@
   // hub's countdown ends.
   // Where the start beep begins in the recorded file (measured: the beep's attack). If the
   // file is replaced, measure again: a wrong value shifts every IPSC time by the error.
-  const IPSC_BEEP_AT_S = 5.385;
+  // The hub counts IPSC down 6 s (kIpscCountdownMs), so playback starts 0.18 s in.
+  const IPSC_BEEP_AT_S = 6.178;
   const IpscStart = {
     el: null,
     primed: null,

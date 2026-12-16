@@ -74,6 +74,7 @@ class GameEngine {
   void expireTarget(uint8_t lane, uint32_t nowMs);
   void scoreHit(uint8_t lane, uint8_t zone, uint32_t rtMs, bool late);
   void scoreWrong(uint8_t lane, uint8_t zone);
+  uint32_t countdownMs() const { return mode_ == GameMode::Ipsc ? kIpscCountdownMs : settings_.countdownMs; }
   void lightAllIpsc();
   void ipscHit(uint8_t lane, uint8_t zone, uint32_t hitMs);
   uint32_t lastShotMs() const;
