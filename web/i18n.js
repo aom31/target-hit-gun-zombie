@@ -356,6 +356,20 @@
 
     // ---------------------------------------------------------------- ranking, challenge, history
     'ยังไม่มีใครเล่นโหมดนี้': 'Nobody has played this mode yet',
+    // Ranking periods and season points
+    'วันนี้': 'Today',
+    'สัปดาห์นี้': 'This week',
+    'เดือนนี้': 'This month',
+    'ตลอดกาล': 'All time',
+    'แต้มสะสม': 'Season points',
+    '{period} ยังไม่มีใครเล่นโหมดนี้': '{period}: nobody has played this mode yet',
+    'ดูอันดับตลอดกาล': 'See all-time ranking',
+    'สถิติตลอดกาล {score} โดย {name}': 'All-time record {score} by {name}',
+    '{period} · แสดงผลดีที่สุดของแต่ละคน': '{period} · each player\'s best result',
+    '{period} ยังไม่มีใครเก็บแต้ม': '{period}: nobody has scored points yet',
+    'เล่นเพื่อเก็บแต้ม': 'Play to earn points',
+    'แต้มสะสมคิดยังไง': 'How season points work',
+    'เล่นจบ 1 เกม = 10 แต้ม · เกรด S +15 · A +10 · B +6 · C +3 · ชนะดวล +5 · IPSC เคลียร์ครบ = 20': 'Each finished game = 10 points · grade S +15 · A +10 · B +6 · C +3 · duel win +5 · IPSC run cleared = 20',
     'ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด': 'Be the first and your name goes to the top',
     'เลือกสถิติที่อยากล้ม ระบบจะตั้งโหมด ความยาก และเวลาให้เหมือนรอบนั้น ระหว่างเล่นมีแถบบอกว่ายังขาดอีกกี่แต้ม (IPSC บอกเวลาที่ต้องทำให้ได้)': 'Pick a record to beat and the game uses the same rules. A bar shows how many points you still need (IPSC: beat the time).',
     'ยังไม่มีสถิติให้ท้าทาย': 'No records to challenge yet',

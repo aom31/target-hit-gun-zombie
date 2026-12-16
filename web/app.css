@@ -154,6 +154,10 @@ input[type="text"], input[type="password"], input[type="number"], select {
 .chip[aria-pressed="true"] { border-color: var(--toxic); background: rgb(124 255 79 / 16%); box-shadow: 0 0 14px rgb(124 255 79 / 25%); }
 .chip.diff-2[aria-pressed="true"] { border-color: var(--blood); background: rgb(255 61 61 / 16%); box-shadow: 0 0 14px rgb(255 61 61 / 25%); }
 .record-line { margin: 4px 0 0; color: var(--gold); font-size: 15px; }
+/* Ranking: today / this week / this month / all time, and the all-time record under a period board. */
+.period-chips .chip[aria-pressed="true"] { border-color: var(--gold); background: rgb(255 211 79 / 14%); box-shadow: 0 0 14px rgb(255 211 79 / 22%); }
+.record-line.all-time { display: flex; align-items: center; gap: 8px; margin: 0; text-decoration: none; }
+.record-line.all-time .ico { width: 18px; height: 18px; flex: none; }
 .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .grid-5 input, .grid-3 input { padding: 0 8px; text-align: center; }

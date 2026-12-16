@@ -17,6 +17,10 @@
   // Game mode "IPSC test speed": every zone lights at once, two hits put one out, the
   // run ends when all are out. Sold, saved and ranked like the others, by fastest time.
   const IPSC = 3;
+  // Ranking page: the season-points board (every mode together) in place of a game mode.
+  const POINTS = 0;
+  const PERIODS = ['day', 'week', 'month', 'all'];
+  const POINT_RULES = 'เล่นจบ 1 เกม = 10 แต้ม · เกรด S +15 · A +10 · B +6 · C +3 · ชนะดวล +5 · IPSC เคลียร์ครบ = 20';
   // Targets a game shows (per player in a duel): the level's pace times the play
   // time, whatever the shooting speed. Same formula as targetCount() in lib/game/game_types.h.
   const targetCount = (level, seconds) => {
@@ -130,6 +134,7 @@
     ts ? new Date(ts).toLocaleString(window.I18N.locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const modeName = (m) =>
     m === 2 || m === 'duel' ? t('ดวล 2 คน') : m === IPSC || m === 'ipsc' ? 'IPSC test speed' : t('เล่นคนเดียว');
+  const periodName = (p) => t({ day: 'วันนี้', week: 'สัปดาห์นี้', month: 'เดือนนี้', all: 'ตลอดกาล' }[p] ?? 'ตลอดกาล');
   // IPSC times: seconds with hundredths, minutes added past one minute.
   const fmtStopwatch = (ms) => {
     const v = Math.max(0, ms || 0) / 1000;
@@ -1170,6 +1175,50 @@
       }
       return [...by.values()].sort((a, b) => (a.best.time_ms != null) - (b.best.time_ms != null) || this.compare(a.best, b.best));
     },
+    // Boards by period, so a newcomer has a board they can top: today, this week (from
+    // Monday), this month, or all time. By the game's local date; games with no clock
+    // (ts 0) only count all time.
+    periodStart(period, now = Date.now()) {
+      const d = new Date(now);
+      d.setHours(0, 0, 0, 0);
+      if (period === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+      else if (period === 'month') d.setDate(1);
+      else if (period !== 'day') return 0;
+      return d.getTime();
+    },
+    inPeriod(r, period) {
+      return !period || period === 'all' || (Boolean(r.ts) && r.ts >= this.periodStart(period));
+    },
+    // Who a row belongs to: one line per person on a board.
+    who: (r) => `n:${String(r.name ?? '').trim().toLowerCase()}`,
+    // Each person's best row (rows sorted best first).
+    bestEach(rows) {
+      const seen = new Set();
+      return rows.filter((r) => !seen.has(this.who(r)) && seen.add(this.who(r)));
+    },
+    periodBoard(category, period, history) {
+      return this.bestEach(this.board(category, history).filter((r) => this.inPeriod(r, period)));
+    },
+    // Season points: one board for every mode. Playing earns them, playing well earns
+    // more (POINT_RULES says the same in words on the ranking page).
+    points(r) {
+      if (r.category && this.timed(r.category)) return 20; // an IPSC run is only saved as finished when every target is out
+      const bonus = { S: 15, A: 10, B: 6, C: 3, D: 0 }[this.grade(r)] ?? 0;
+      return 10 + bonus + (r.won ? 5 : 0);
+    },
+    pointsBoard(period, history) {
+      const by = new Map();
+      for (const r of this.entries(history)) {
+        if (!this.inPeriod(r, period)) continue;
+        const k = this.who(r);
+        const p = by.get(k) ?? { name: r.name, member: r.member, points: 0, games: 0, last: r };
+        p.points += this.points(r);
+        p.games += 1;
+        if (r.id > p.last.id) p.last = r;
+        by.set(k, p);
+      }
+      return [...by.values()].sort((a, b) => b.points - a.points || b.games - a.games || a.last.id - b.last.id);
+    },
     categories() {
       const counts = new Map();
       for (const r of this.entries()) counts.set(r.category, (counts.get(r.category) ?? 0) + 1);
@@ -1933,10 +1982,13 @@
         box.innerHTML = `<div class="panel record-panel"><b>${t('ยังไม่มีสถิติ')}</b><p class="muted">${t('เล่นเกมแรกแล้วชื่อคุณจะขึ้นเป็นอันดับ 1')}</p></div>`;
         return;
       }
-      const top = Stats.board(category).slice(0, 3);
+      // This week's board: a fresh start every Monday. All time until someone plays this week.
+      const week = Stats.periodBoard(category, 'week');
+      const period = week.length ? 'week' : 'all';
+      const top = (week.length ? week : Stats.periodBoard(category, 'all')).slice(0, 3);
       box.innerHTML = `
         <div class="panel record-panel">
-          <div class="row"><span class="eyebrow">TOP 3</span><span class="spacer"></span><span class="muted small">${Stats.categoryLabel(category)}</span></div>
+          <div class="row"><span class="eyebrow">TOP 3 · ${periodName(period)}</span><span class="spacer"></span><span class="muted small">${Stats.categoryLabel(category)}</span></div>
           <ol class="mini-board">${top
             .map((r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}</span><b class="num">${Stats.value(r)}</b></a></li>`)
             .join('')}</ol>
@@ -3197,7 +3249,7 @@
   Views.ranking = {
     filter() {
       const f = S.ranking ?? { mode: S.setup.mode, difficulty: S.setup.difficulty, duration: S.setup.duration };
-      return { ...f };
+      return { period: 'week', ...f };
     },
     // IPSC boards are per number of targets: the counts that have runs, plus today's setup.
     ipscCounts() {
@@ -3221,12 +3273,17 @@
       return `
         <h1 class="page-title">${t('อันดับ')}</h1>
         <div class="panel stack-sm" id="rank-filters">
-          ${chips('mode', [[1, t('เล่นคนเดียว')], [2, t('ดวล 2 คน')], [IPSC, 'IPSC']], f.mode)}
+          <div class="chips compact period-chips" data-group="period">${PERIODS.map(
+            (p) => `<button class="chip" type="button" data-v="${p}" aria-pressed="${p === f.period}">${periodName(p)}</button>`,
+          ).join('')}</div>
+          ${chips('mode', [[POINTS, `${icon('trophy')} ${t('แต้มสะสม')}`], [1, t('เล่นคนเดียว')], [2, t('ดวล 2 คน')], [IPSC, 'IPSC']], f.mode)}
           ${
-            f.mode === IPSC
-              ? chips('targets', this.ipscCounts().map((n) => [n, t('{n} เป้า', { n })]), Number(this.category(f).split('|')[1]))
-              : `${chips('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
-                 ${chips('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}`
+            f.mode === POINTS
+              ? ''
+              : f.mode === IPSC
+                ? chips('targets', this.ipscCounts().map((n) => [n, t('{n} เป้า', { n })]), Number(this.category(f).split('|')[1]))
+                : `${chips('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
+                   ${chips('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}`
           }
         </div>
         <div id="board">${loading()}</div>`;
@@ -3234,44 +3291,92 @@
     async mount(root) {
       // The IPSC target counts come from the history.
       if (this.filter().mode === IPSC && !S.history) Stats.load().then(() => route() === 'ranking' && render());
-      $('#rank-filters', root).addEventListener('click', (ev) => {
-        const chip = ev.target.closest('.chip');
+      // Both are rebuilt on every render (#view itself is not: no listener on root).
+      const onPick = (ev) => {
+        const chip = ev.target.closest('[data-group] .chip, [data-period]');
         if (!chip) return;
         const f = this.filter();
-        f[chip.closest('[data-group]').dataset.group] = Number(chip.dataset.v);
+        if (chip.dataset.period) f.period = chip.dataset.period;
+        else {
+          const group = chip.closest('[data-group]').dataset.group;
+          f[group] = group === 'period' ? chip.dataset.v : Number(chip.dataset.v);
+        }
         S.ranking = f;
         saved.set('ranking', f);
         render();
-      });
+      };
+      $('#rank-filters', root).addEventListener('click', onPick);
+      $('#board', root).addEventListener('click', onPick);
       await Stats.load();
       if (route() !== 'ranking') return;
       const f = this.filter();
-      const board = Stats.board(this.category(f));
       const box = $('#board', root);
+      if (f.mode === POINTS) return this.drawPoints(box, f);
+      const category = this.category(f);
+      const board = Stats.periodBoard(category, f.period);
+      const allTime = f.period === 'all' ? null : Stats.board(category)[0];
       if (!board.length) {
-        box.innerHTML = `<div class="panel"><b>${t('ยังไม่มีใครเล่นโหมดนี้')}</b><p class="muted">${t('ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด')}</p><a class="btn primary" href="#home">${t('เล่นเลย')}</a></div>`;
+        box.innerHTML = `<div class="panel stack-sm"><b>${
+          allTime ? t('{period} ยังไม่มีใครเล่นโหมดนี้', { period: periodName(f.period) }) : t('ยังไม่มีใครเล่นโหมดนี้')
+        }</b><p class="muted">${t('ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด')}</p>
+          <div class="row"><a class="btn primary" href="#home">${t('เล่นเลย')}</a>${
+            allTime ? `<button class="btn ghost" type="button" data-period="all">${t('ดูอันดับตลอดกาล')}</button>` : ''
+          }</div></div>`;
         return;
       }
-      const podium = [board[1], board[0], board[2]]
-        .map((r, i) =>
-          r
-            ? `<a class="podium-step step-${[2, 1, 3][i]}" href="#game/${r.id}">
-                 <span class="medal m${[2, 1, 3][i]}">${icon(i === 1 ? 'crown' : 'trophy')}<em>${[2, 1, 3][i]}</em></span><b class="nm">${nameOf(r)}</b>
-                 <span class="pts num">${Stats.value(r)}</span><span class="muted small">${r.time_ms != null ? t('วิ') : `${r.accuracy_pct}%`}</span></a>`
-            : '<span class="podium-step empty"></span>',
-        )
-        .join('');
       box.innerHTML = `
-        <div class="podium">${podium}</div>
+        ${this.podium(board, (r) => `#game/${r.id}`, (r) => Stats.value(r), (r) => (r.time_ms != null ? t('วิ') : `${r.accuracy_pct}%`))}
         <button class="btn primary block" type="button" id="beat-1">${icon('flame')} ${t('ท้าชิงอันดับ 1 · {score}', { score: Stats.valueText(board[0]) })}</button>
+        ${
+          allTime && board[0] !== allTime && Stats.beats(allTime, board[0])
+            ? `<a class="panel record-line all-time" href="#game/${allTime.id}">${icon('crown')} ${t('สถิติตลอดกาล {score} โดย {name}', {
+                score: Stats.valueText(allTime),
+                name: nameOf(allTime),
+              })}</a>`
+            : ''
+        }
         <ol class="board-list">${board
           .slice(0, 50)
           .map(
             (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}<small>${whenNo(r)}</small></span>
               ${r.time_ms != null ? '' : gradeBadge(Stats.grade(r), 'sm')}<span class="num pts">${Stats.value(r)}</span></a></li>`,
           )
-          .join('')}</ol>`;
+          .join('')}</ol>
+        <p class="muted small">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>`;
       $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
+    },
+    // Second, first, third: the usual podium order.
+    podium(board, href, value, unit) {
+      return `<div class="podium">${[board[1], board[0], board[2]]
+        .map((r, i) =>
+          r
+            ? `<a class="podium-step step-${[2, 1, 3][i]}" href="${href(r)}">
+                 <span class="medal m${[2, 1, 3][i]}">${icon(i === 1 ? 'crown' : 'trophy')}<em>${[2, 1, 3][i]}</em></span><b class="nm">${nameOf(r)}</b>
+                 <span class="pts num">${value(r)}</span><span class="muted small">${unit(r)}</span></a>`
+            : '<span class="podium-step empty"></span>',
+        )
+        .join('')}</div>`;
+    },
+    // Season points: every mode on one board, for the period.
+    drawPoints(box, f) {
+      const board = Stats.pointsBoard(f.period);
+      const rules = `<p class="muted small">${t(POINT_RULES)}</p>`;
+      if (!board.length) {
+        box.innerHTML = `<div class="panel stack-sm"><b>${t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) })}</b>${rules}
+          <a class="btn primary" href="#home">${t('เล่นเลย')}</a></div>`;
+        return;
+      }
+      box.innerHTML = `
+        ${this.podium(board, (p) => `#game/${p.last.id}`, (p) => p.points, () => t('แต้ม'))}
+        <a class="btn primary block" href="#home">${icon('target')} ${t('เล่นเพื่อเก็บแต้ม')}</a>
+        <ol class="board-list">${board
+          .slice(0, 50)
+          .map(
+            (p, i) => `<li><a href="#game/${p.last.id}">${rankChip(i + 1)}<span class="nm">${nameOf(p)}<small>${t('{n} เกม', { n: p.games })}</small></span>
+              <span class="num pts">${p.points}</span></a></li>`,
+          )
+          .join('')}</ol>
+        <div class="panel stack-sm"><b>${t('แต้มสะสมคิดยังไง')}</b>${rules}</div>`;
     },
   };
 
@@ -3866,11 +3971,8 @@
     html() {
       const join = `${location.origin}${location.pathname}`;
       const w = S.settings?.wifi;
-      const today = new Date().toDateString();
-      const top = Stats.entries()
-        .filter((r) => r.ts && new Date(r.ts).toDateString() === today && r.time_ms == null)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 5);
+      // Season points compare every mode fairly (raw scores of different rules don't).
+      const top = Stats.pointsBoard('day').slice(0, 5);
       return `<div class="screen stack">
         <div class="screen-head"><span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span><h1 class="title">ZOMBIE <em>BLASTER</em></h1></div>
         <div class="screen-join">
@@ -3879,7 +3981,7 @@
         </div>
         <div class="panel screen-board"><h2>${t('อันดับวันนี้')}</h2>${
           top.length
-            ? `<ol class="mini-board">${top.map((r, i) => `<li>${rankChip(i + 1)}<span class="nm">${nameOf(r)}</span><b class="num">${r.score}</b></li>`).join('')}</ol>`
+            ? `<ol class="mini-board">${top.map((p, i) => `<li>${rankChip(i + 1)}<span class="nm">${nameOf(p)}</span><b class="num">${p.points}</b></li>`).join('')}</ol>`
             : `<p class="muted">${t('ยังไม่มีเกมวันนี้ เป็นคนแรกเลย!')}</p>`
         }</div>
         <p class="muted small center">${t('เล่นจบแล้ว QR การ์ดผลคะแนนจะขึ้นที่จอนี้ สแกนด้วยมือถือที่มีอินเทอร์เน็ต (ปิด WiFi สนามก่อนสแกน)')}
