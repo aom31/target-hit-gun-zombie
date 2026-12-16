@@ -1511,6 +1511,11 @@
       });
       return r.isConfirmed ? String(r.value ?? '').trim() : null;
     },
+    // A message with one button.
+    async info(title, html) {
+      if (!window.Swal) return window.alert?.(`${title}\n${html.replace(/<[^>]+>/g, '')}`);
+      await this.swal({ title, html, icon: 'info', showCancelButton: false, confirmButtonText: t('เข้าใจแล้ว') });
+    },
     // Destructive: the person types a word to confirm, not just a tap.
     async typed(title, word, text = '') {
       const v = await this.prompt(title, {
@@ -1580,6 +1585,48 @@
       ? `<p class="small captive-hint bad">${t('หน้านี้เปิดอยู่ในหน้าต่างลงชื่อเข้าใช้ WiFi ซึ่งเลือกรูปหรือไฟล์ไม่ได้')} ${t('ให้ปิดหน้าต่างนี้ เปิด Safari หรือ Chrome แล้วพิมพ์')} <code>${url}</code></p>`
       : `<p class="muted small captive-hint">${t('กดแล้วไม่มีหน้าต่างเลือกรูป? ให้เปิดหน้านี้ใน Safari หรือ Chrome ที่')} <code>${url}</code> ${t('(หน้าต่างลงชื่อเข้าใช้ WiFi เลือกไฟล์ไม่ได้)')}</p>`;
   }
+
+  // "Add to Home Screen": an icon that opens this page like an app. Chrome/Edge offer a
+  // one-tap install only on https (the public site); on the hub (plain http) every
+  // browser can still make a shortcut from its own menu, so we say where that is.
+  const Install = {
+    prompt: null, // Chrome's beforeinstallprompt, when it offers one
+    standalone: () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true,
+    available() {
+      return !this.standalone() && !S.kiosk;
+    },
+    async run() {
+      if (this.prompt) {
+        const p = this.prompt;
+        this.prompt = null;
+        p.prompt();
+        const { outcome } = await p.userChoice;
+        if (outcome === 'accepted') toast(t('เพิ่มไอคอนแล้ว'), 'ok');
+        return;
+      }
+      if (CAPTIVE_WINDOW) {
+        return Dialog.info(t('เปิดใน Safari หรือ Chrome ก่อน'), `${t('หน้าต่างลงชื่อเข้าใช้ WiFi เพิ่มไอคอนไม่ได้ ให้เปิด Safari หรือ Chrome แล้วพิมพ์')} <b>${esc(location.host)}</b>`);
+      }
+      const ua = navigator.userAgent;
+      const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      const android = /Android/.test(ua);
+      const steps = ios
+        ? /CriOS|FxiOS|EdgiOS/.test(ua)
+          ? t('กดปุ่ม <b>แชร์</b> (สี่เหลี่ยมมีลูกศรขึ้น) ที่แถบที่อยู่ แล้วเลือก <b>เพิ่มไปยังหน้าจอโฮม</b>')
+          : t('ใน Safari กดปุ่ม <b>แชร์</b> (สี่เหลี่ยมมีลูกศรขึ้น) แล้วเลือก <b>เพิ่มไปยังหน้าจอโฮม</b> กด <b>เพิ่ม</b>')
+        : android
+          ? t('ใน Chrome กดเมนู <b>⋮</b> มุมขวาบน แล้วเลือก <b>เพิ่มลงในหน้าจอหลัก</b> (หรือ <b>ติดตั้งแอป</b>) กด <b>เพิ่ม</b>')
+          : t('Chrome / Edge: กดเมนู <b>⋮</b> หรือ <b>…</b> แล้วเลือก <b>แคสต์ บันทึก และแชร์ → สร้างทางลัด</b> (Edge: <b>แอป → ติดตั้งเว็บไซต์นี้เป็นแอป</b>) ติ๊ก <b>เปิดเป็นหน้าต่าง</b> · Safari บน Mac: เมนู <b>ไฟล์ → เพิ่มไปที่ Dock</b>');
+      const note = location.protocol === 'http:'
+        ? `<p class="small muted" style="margin-top:10px">${t('ไอคอนนี้เปิดหน้าเกมของสนาม เครื่องต้องต่อ WiFi ของสนามอยู่จึงจะใช้ได้')}</p>`
+        : '';
+      return Dialog.info(t('เพิ่มไอคอนลงหน้าจอ'), `<p>${steps}</p>${note}`);
+    },
+  };
+  window.addEventListener('beforeinstallprompt', (ev) => {
+    ev.preventDefault(); // ours is the button on the home page
+    Install.prompt = ev;
+  });
 
   async function shrinkToJpeg(file, maxSide, maxBytes) {
     const url = URL.createObjectURL(file);
@@ -1750,9 +1797,13 @@
         </div>
         <p class="hint" id="node-hint"></p>
         <div id="home-record">${loading()}</div>
-        <div class="links"><a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a></div>`;
+        <div class="links">
+          ${Install.available() ? `<button class="btn ghost small" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
+          <a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a>
+        </div>`;
     },
     async mount(root) {
+      $('#install-icon', root)?.addEventListener('click', () => Install.run());
       $$('.mode', root).forEach((b) =>
         b.addEventListener('click', () => {
           S.setup.mode = Number(b.dataset.mode);

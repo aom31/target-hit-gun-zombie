@@ -6,7 +6,7 @@ DEMO_PORT ?= 8000
 # Flashing the wrong one fails safely: esptool refuses a chip that does not match.
 HUB_ENV ?= hub_s3
 
-.PHONY: test build flash-hub flash-web flash-node flash-bench erase-hub backup sounds vendor monitor demo clean need-port
+.PHONY: test build flash-hub flash-web flash-node flash-bench erase-hub backup sounds vendor icons monitor demo clean need-port
 
 need-port:
 	@test -n "$(PORT)" || (echo "No USB serial port found: plug the board in, or pass PORT=/dev/cu.xxx (ls /dev/cu.*)" && exit 1)
@@ -51,6 +51,9 @@ demo:                 ## phone UI against the in-browser simulated hub (hit soun
 
 vendor:               ## rebuild web/vendor (Tailwind CSS, Lucide icons, SweetAlert2) after new tw: classes or icons; commit the result
 	cd tools/web-vendor && npm ci --no-audit --no-fund && node build.mjs
+
+icons:                ## re-render the home-screen icons (web/img/*.png) from web/img/icon.svg; commit the result
+	sh tools/make_icons.sh
 
 sounds:               ## regenerate the placeholder sounds (countdown + web/sounds/hits; overwrites hits 001-003)
 	python3 tools/make_default_countdown.py
