@@ -1563,6 +1563,24 @@
 
   // A photo from the phone as a JPEG small enough for the hub (payment picture):
   // longest side at most maxSide, lowering the quality until it fits maxBytes.
+  // A phone joining the hub's Wi-Fi opens this page by itself in the OS "sign in to
+  // Wi-Fi" window (iOS Captive Network Assistant, Android captive portal login): the hub
+  // is a captive portal. That window cannot pick files, a tap on a file input does
+  // nothing at all, so uploads need a real browser. Detection is a best guess from the
+  // user agent (those windows are bare web views); the hint is shown either way.
+  const CAPTIVE_WINDOW = (() => {
+    const ua = navigator.userAgent;
+    const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    if (ios) return !/Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|Line\/|FBAN|FBAV|Instagram/.test(ua);
+    return /Android/.test(ua) && /; wv\)/.test(ua) && !/Line\/|FBAN|FBAV|Instagram/.test(ua);
+  })();
+  function captiveHint() {
+    const url = DEMO ? location.host : '192.168.4.1';
+    return CAPTIVE_WINDOW
+      ? `<p class="small captive-hint bad">${t('หน้านี้เปิดอยู่ในหน้าต่างลงชื่อเข้าใช้ WiFi ซึ่งเลือกรูปหรือไฟล์ไม่ได้')} ${t('ให้ปิดหน้าต่างนี้ เปิด Safari หรือ Chrome แล้วพิมพ์')} <code>${url}</code></p>`
+      : `<p class="muted small captive-hint">${t('กดแล้วไม่มีหน้าต่างเลือกรูป? ให้เปิดหน้านี้ใน Safari หรือ Chrome ที่')} <code>${url}</code> ${t('(หน้าต่างลงชื่อเข้าใช้ WiFi เลือกไฟล์ไม่ได้)')}</p>`;
+  }
+
   async function shrinkToJpeg(file, maxSide, maxBytes) {
     const url = URL.createObjectURL(file);
     try {
@@ -4368,7 +4386,7 @@
               <label class="field">ชื่อผู้รับเงิน (แสดงใต้ QR ให้ลูกค้าตรวจ)<input type="text" id="pp-name" maxlength="30"></label>
               <div class="field">รูปรับเงิน (QR ของร้าน, เลขบัญชี): ลูกค้าเห็นรูปนี้ที่หน้าชำระเงิน
                 <div id="pay-image-box" class="stack" style="margin-top:6px"></div>
-                <input type="file" id="pay-image-file" accept="image/*" hidden>
+                <input type="file" id="pay-image-file" class="file-offscreen" accept="image/*">
               </div>
               <label class="toggle"><input type="checkbox" id="price-cash"> รับเงินสด: ลูกค้าเลือก "เงินสด" ที่หน้าชำระเงินได้ (พนักงานกด "ได้รับเงินสดแล้ว")</label>
               <p class="muted small">ลูกค้าเลือกจ่ายได้ทุกแบบที่ตั้งไว้ · พนักงานยืนยันว่ารับเป็นเงินโอนหรือเงินสด แล้วรายงานยอดขายจะแยกให้</p>
@@ -4436,6 +4454,7 @@
                 <h3>กู้คืนจากไฟล์สำรอง</h3>
                 <p class="muted small">ข้อมูลประวัติและค่าตั้งปัจจุบันจะถูกเขียนทับ แล้ว hub จะรีสตาร์ทเอง ทำได้เฉพาะตอนไม่มีเกม</p>
                 <input type="file" id="restore-file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
+                ${captiveHint()}
                 <button class="btn danger small" type="button" id="restore-btn" disabled>กู้คืน</button>
               </div>
               <div class="card stack" style="background:var(--surface-2)">
@@ -4642,7 +4661,6 @@
       });
       $('#pay-image-box', root)?.addEventListener('click', (ev) => {
         const act = ev.target.closest('[data-pay-image]')?.dataset.payImage;
-        if (act === 'pick') $('#pay-image-file', root).click();
         if (act === 'delete') {
           Dialog.confirm('ลบรูปรับเงิน?', { text: 'ลูกค้าจะไม่เห็นรูปนี้ที่หน้าชำระเงิน', ok: 'ลบรูป', danger: true }).then(
             (yes) => yes && send({ t: 'pay_image_delete' }),
@@ -5259,12 +5277,15 @@
       const box = $('#pay-image-box');
       const p = S.settings?.pricing;
       if (!box || !p) return;
-      box.innerHTML = p.pay_image
-        ? `<img class="pay-img admin" src="${esc(payImageUrl(p))}" alt="รูปรับเงิน">
-           <div class="row"><button class="btn small" type="button" data-pay-image="pick">เปลี่ยนรูป</button>
-             <button class="btn ghost small" type="button" data-pay-image="delete">ลบรูป</button></div>`
-        : `<div class="row"><button class="btn small" type="button" data-pay-image="pick">อัปโหลดรูป</button>
-             <span class="muted small">ยังไม่มีรูป</span></div>`;
+      // A label, not a scripted click: some phone browsers ignore input.click() on a hidden input.
+      const pick = (text) => `<label class="btn small" for="pay-image-file" role="button" tabindex="0">${text}</label>`;
+      box.innerHTML = `${
+        p.pay_image
+          ? `<img class="pay-img admin" src="${esc(payImageUrl(p))}" alt="รูปรับเงิน">
+             <div class="row">${pick('เปลี่ยนรูป')}
+               <button class="btn ghost small" type="button" data-pay-image="delete">ลบรูป</button></div>`
+          : `<div class="row">${pick('อัปโหลดรูป')}<span class="muted small">ยังไม่มีรูป</span></div>`
+      }${captiveHint()}`;
     },
     async uploadPayImage(file) {
       let blob;

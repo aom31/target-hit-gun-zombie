@@ -866,3 +866,11 @@ body.version-locked:has(.version-lock.full) { overflow: hidden; }
 .dev-entry code { font-size: 12px; word-break: break-all; }
 .dev-raw { max-height: 200px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-all;
   background: rgb(0 0 0 / 35%); padding: 8px; border-radius: 8px; margin: 0; }
+
+/* File inputs opened through a <label for>: kept in the layout (not display:none) so every
+   phone browser lets the label open the picker. */
+.file-offscreen { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip-path: inset(50%); }
+.captive-hint { margin: 0; }
+.captive-hint.bad { color: var(--amber); }
+.captive-hint code { user-select: all; -webkit-user-select: all; }
+.field:has(> .file-offscreen) { position: relative; }
