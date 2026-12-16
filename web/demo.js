@@ -666,7 +666,12 @@
           baseline: [12, 9, 15, 11, 8].map((v) => v + rand(0, 2)),
           noise: [6, 5, 7, 6, 5].map((v) => v + rand(0, 2)),
           threshold: settings.nodes[i].threshold, zones_enabled: settings.nodes[i].zones_enabled,
+          // link stats (real hub: node_registry.h); mannequin 2 shows a shaky link for the UI
+          rssi_raw: -44 - i * 6 + rand(-6, 6), rssi_min: -52 - i * 10, rssi_max: -40 - i * 4,
+          gap_ms: i ? 2600 : 520, drops: i ? 3 : 0,
         })),
+        // channel survey (real hub: channel_survey.h): channel 1 crowded, 11 quiet
+        radio: { channel: 1, forced: false, count: [5, 1, 2, 0, 0, 3, 1, 0, 0, 0, 1, 0, 0], strongest: [-48, -80, -71, 0, 0, -66, -85, 0, 0, 0, -88, 0, 0] },
       };
     }
 

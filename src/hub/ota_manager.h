@@ -14,6 +14,9 @@
 //      web partition;
 //   4. restart. A new hub firmware is kept only once it has run healthy for a
 //      minute; a crash before that boots the previous one again (confirmBoot).
+//      The build being tried is written to kTryPath first, so the firmware that
+//      ends up running after a rollback can tell the admin page what happened
+//      (the web UI stays the new one: the page then locks itself until fixed).
 //
 // Every download is checked against the SHA-256 in the manifest before it is used.
 // Downloads run on this class's own low-priority task; the app task only trades
@@ -35,6 +38,8 @@ class OtaManager {
  public:
   static constexpr const char* kNodePath = "/ota-node.bin";  // on the data partition, served to the mannequins
   static constexpr const char* kWebPath = "/ota-web.bin";
+  // "<build being tried>\n<why it failed, Thai, optional>": see confirmBoot().
+  static constexpr const char* kTryPath = "/ota-try.txt";
 
   enum class Phase : uint8_t { Idle, Checking, Installing, Restarting };
 
@@ -61,6 +66,8 @@ class OtaManager {
     uint8_t percent = 0;
     String error;             // Thai: the last failure, empty when fine
     String notice;            // Thai: something to know that is not an error
+    uint32_t rollbackBuild = 0;  // a hub build that was installed but rolled back (0 = none)
+    String rollbackReason;       // Thai: why
     NodeView nodes[kLaneCount];
   };
 
@@ -82,7 +89,7 @@ class OtaManager {
 
   // App task, every tick: keeps a freshly installed hub firmware once it has run
   // healthy for a minute, or goes back to the previous one.
-  void confirmBoot(bool healthy, uint32_t nowMs);
+  void confirmBoot(bool storageOk, bool radioOk, uint32_t nowMs);
 
  private:
   struct Part {
@@ -115,6 +122,8 @@ class OtaManager {
   void fail(const String& error);
   void bump() { revision_.fetch_add(1); }
   static uint32_t readWebBuild();
+  void detectRollback();
+  void clearRollback();
 
   TaskHandle_t task_ = nullptr;
   std::atomic<Phase> phase_{Phase::Idle};
@@ -132,6 +141,8 @@ class OtaManager {
   uint8_t percent_ = 0;
   String error_;
   String notice_;
+  uint32_t rollbackBuild_ = 0;
+  String rollbackReason_;
   NodeView nodes_[kLaneCount];
   // Latest progress report per mannequin.
   proto::OtaState nodeState_[kLaneCount] = {};

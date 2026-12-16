@@ -845,3 +845,55 @@ body[data-route="home"] .mode.duel {
 body[data-route="home"] .mode.ipsc { background: linear-gradient(135deg, rgb(255 211 79 / 20%), rgb(17 24 21 / 80%) 55%); }
 /* The picture has its own sight (the red dot); the spinning reticle would clutter it. */
 body[data-route="home"] .hero-reticle { display: none; }
+
+/* Web UI and hub firmware of different builds (a rolled-back update): see VersionLock in app.js */
+.version-lock.full { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; padding: 24px;
+  background: rgb(8 10 8 / 94%); backdrop-filter: blur(6px); }
+.version-lock.full .vl-card { max-width: 420px; text-align: center; display: grid; gap: 12px; justify-items: center; }
+.version-lock.full .vl-card > svg { width: 56px; height: 56px; color: var(--amber); }
+.version-lock.banner { position: sticky; top: 0; z-index: 900; padding: 12px 16px; border-bottom: 2px solid var(--blood);
+  background: #2a0d0d; }
+.version-lock.banner .vl-card { display: grid; gap: 6px; max-width: 720px; margin: 0 auto; }
+.version-lock.banner .vl-card svg { width: 18px; height: 18px; vertical-align: -3px; color: var(--amber); }
+.version-lock .vl-why { color: var(--blood); font-size: 14px; }
+body.version-locked #tabbar { display: none; }
+body.version-locked:has(.version-lock.full) { overflow: hidden; }
+
+/* Developer log entries (admin page, remote view) */
+.dev-entry > summary { cursor: pointer; list-style: none; }
+.dev-entry > summary::-webkit-details-marker { display: none; }
+.dev-entry[open] { padding-bottom: 8px; border-bottom: 1px solid rgb(255 255 255 / 8%); }
+.dev-entry code { font-size: 12px; word-break: break-all; }
+.dev-raw { max-height: 200px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-all;
+  background: rgb(0 0 0 / 35%); padding: 8px; border-radius: 8px; margin: 0; }
+
+/* File inputs opened through a <label for>: kept in the layout (not display:none) so every
+   phone browser lets the label open the picker. */
+.file-offscreen { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip-path: inset(50%); }
+.captive-hint { margin: 0; }
+.captive-hint.bad { color: var(--amber); }
+.captive-hint code { user-select: all; -webkit-user-select: all; }
+.field:has(> .file-offscreen) { position: relative; }
+
+/* Admin: the one-line "what this section is for" under each section title */
+.admin-sec .sec-about { margin: -4px 0 12px; color: var(--ink); opacity: .85; font-size: 14px; line-height: 1.5;
+  border-left: 3px solid var(--toxic); padding-left: 10px; }
+.admin-links-note { grid-column: 1 / -1; margin: 0; }
+
+/* Admin: the folded "วิธีใช้" (how to use) under a section's about line */
+.sec-help { margin: -4px 0 14px; border: 1px solid var(--line); border-radius: 12px; background: rgb(255 255 255 / 3%); }
+.sec-help > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; padding: 8px 12px;
+  font-size: 14px; font-weight: 700; color: var(--toxic); }
+.sec-help > summary::-webkit-details-marker { display: none; }
+.sec-help > summary .ico { width: 16px; height: 16px; transition: transform .15s; }
+.sec-help[open] > summary .ico { transform: rotate(90deg); }
+.sec-help-body { padding: 0 14px 12px; font-size: 14px; line-height: 1.6; }
+.sec-help-body p { margin: 8px 0; }
+.sec-help-body ul, .sec-help-body ol { margin: 6px 0; padding-left: 20px; display: grid; gap: 4px; }
+
+/* History / players / my history: three tabs on one row, even on a small phone. */
+.history-tabs { flex-wrap: nowrap; margin-bottom: 14px; }
+.history-tabs .chip { flex: 1 1 0; justify-content: center; padding: 0 8px; white-space: nowrap; min-width: 0; }
+/* Today's board on the big screen has no links: lay its rows out like the linked ones. */
+.mini-board li:not(:has(> a)) { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--panel-2); }
+#start-why:empty { display: none; }

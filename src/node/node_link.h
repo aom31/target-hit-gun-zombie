@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 // Node side of the ESP-NOW link.
 //
 // Finds the hub by listening for its beacon (hopping channels if needed),
@@ -38,7 +40,10 @@ class NodeLink {
   bool everPaired() const { return paired_; }
   bool registered() const { return paired_ && helloAcked_; }  // the hub accepted our Hello
   const uint8_t* hubMac() const { return hubMac_; }           // the hub's access point (BSSID)
-  bool linkUp(uint32_t nowMs) const { return paired_ && (nowMs - lastBeaconMs_) < proto::kLinkTimeoutMs; }
+  // Signed: lastHeard() can be a moment newer than nowMs (set from the Wi-Fi task).
+  bool linkUp(uint32_t nowMs) const {
+    return paired_ && static_cast<int32_t>(nowMs - lastHeard()) < static_cast<int32_t>(proto::kLinkTimeoutMs);
+  }
   int8_t rssi() const { return rssi_; }
   uint8_t channel() const { return channel_; }
 
@@ -63,6 +68,11 @@ class NodeLink {
   static_assert(sizeof(proto::HelloMsg) <= sizeof(proto::HitMsg), "outbox slot too small for Hello");
 
   static void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int len);
+  // Wi-Fi task: the hub's radio acknowledged one of our unicast frames.
+  static void onSent(const esp_now_send_info_t* info, esp_now_send_status_t status);
+  // Last proof the hub is there: a beacon, any frame from it, or one of ours it acknowledged.
+  uint32_t lastHeard() const { return lastHeardMs_.load(); }
+  void heard(uint32_t nowMs) { lastHeardMs_.store(nowMs); }
   void handleFrame(const RxFrame& f, uint32_t nowMs);
   void pairWith(const uint8_t* mac);
   void setChannel(uint8_t ch);
@@ -84,7 +94,7 @@ class NodeLink {
   bool paired_ = false;
   bool helloAcked_ = false;
   uint8_t channel_ = kDefaultWifiChannel;
-  uint32_t lastBeaconMs_ = 0;
+  std::atomic<uint32_t> lastHeardMs_{0};  // written by the Wi-Fi task too (onSent)
   uint32_t lastHopMs_ = 0;
   uint32_t lastHeartbeatMs_ = 0;
   uint32_t searchStartedMs_ = 0;

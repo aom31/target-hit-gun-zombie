@@ -90,11 +90,46 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   };
   const fmtSeconds = (ms) => (ms ? t('{s} วิ', { s: (ms / 1000).toFixed(2) }) : '–');
+  // How good a mannequin's radio link is, from the hub's numbers (smoothed dBm, the last
+  // minute's range and longest silence, drops since the hub started), with what to do.
+  // Mannequin link stats come from the hub, or from the cloud for remote status, and go
+  // into HTML: keep the numeric fields numbers so nothing else can ride along.
+  const num = (v) => (v == null || v === '' ? v : Number.isFinite(Number(v)) ? Number(v) : null);
+  const NODE_NUMS = ['id', 'rssi', 'rssi_raw', 'rssi_min', 'rssi_max', 'gap_ms', 'drops'];
+  const cleanNodes = (list) =>
+    (Array.isArray(list) ? list : []).map((n) => {
+      const o = { ...n };
+      for (const k of NODE_NUMS) if (k in o) o[k] = num(o[k]);
+      return o;
+    });
+  const cleanRadio = (r) =>
+    r && Array.isArray(r.count)
+      ? { ...r, channel: num(r.channel), count: r.count.map(num), strongest: (r.strongest ?? []).map(num) }
+      : null;
+  function linkQuality(n) {
+    const rssi = n.rssi ?? 0;
+    const tooClose = rssi > -35;
+    const signal = !rssi ? '' : tooClose ? 'warn' : rssi >= -67 ? 'ok' : rssi >= -78 ? 'warn' : 'bad';
+    const label = !rssi ? '' : tooClose ? 'แรงเกินไป' : rssi >= -67 ? 'ดี' : rssi >= -78 ? 'พอใช้' : 'อ่อน';
+    const known = n.gap_ms != null;
+    const gapS = (n.gap_ms ?? 0) / 1000;
+    const stable = known && n.online ? gapS < 2 : null; // heartbeats every 0.5 s: a 2 s hole is 3 lost in a row
+    const stats = known
+      ? `1 นาทีล่าสุด: ${n.rssi_min || '-'} ถึง ${n.rssi_max || '-'} dBm · เงียบนานสุด ${gapS.toFixed(1)} วิ · หลุด ${n.drops} ครั้งตั้งแต่ hub เปิด`
+      : '';
+    const advice = [];
+    if (n.online && tooClose) advice.push('หุ่นอยู่ใกล้ hub เกินไป สัญญาณแรงเกินทำให้รับข้อมูลผิดพลาดได้ ควรห่างอย่างน้อย 1–2 เมตร');
+    if (n.online && rssi && rssi < -78) advice.push('สัญญาณอ่อน: ย้าย hub ให้ใกล้ขึ้นหรือสูงขึ้น อย่าให้มีโลหะหรือผนังบังระหว่าง hub กับหุ่น');
+    if (known && (gapS >= 2 || n.drops > 0) && rssi >= -67 && !tooClose) {
+      advice.push('สัญญาณแรงดีแต่ยังขาดเป็นช่วง: มักเกิดจาก WiFi อื่นในช่องเดียวกัน ดูหัวข้อ "ช่อง WiFi ของ hub" ด้านบน');
+    }
+    return { signal, label, stable, stats, advice };
+  }
   const fmtUptime = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} ชม. ${Math.floor((s % 3600) / 60)} น.` : `${Math.floor(s / 60)} น. ${s % 60} วิ`);
   const fmtDate = (ts) =>
     ts ? new Date(ts).toLocaleString(window.I18N.locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const modeName = (m) =>
-    m === 2 || m === 'duel' ? t('เล่น 2 คน') : m === IPSC || m === 'ipsc' ? 'IPSC test speed' : t('เล่นคนเดียว');
+    m === 2 || m === 'duel' ? t('ดวล 2 คน') : m === IPSC || m === 'ipsc' ? 'IPSC test speed' : t('เล่นคนเดียว');
   // IPSC times: seconds with hundredths, minutes added past one minute.
   const fmtStopwatch = (ms) => {
     const v = Math.max(0, ms || 0) / 1000;
@@ -120,9 +155,9 @@
   const ROLE_TONES = ['', 'tw:text-ice tw:border-ice/50', 'tw:text-toxic tw:border-toxic/50', 'tw:text-gold tw:border-gold/55'];
   const ROLE_SUMMARY = [
     '',
-    'รับชำระเงิน ค้นหาสมาชิก ดูสถานะหุ่น ทดสอบ crosstalk',
-    '+ ลบสมาชิก ตั้งจุดยิง แก้ threshold ทดสอบไฟและยิงจำลอง',
-    'ทุกอย่าง: ราคา กติกา ระบบ PIN ลบประวัติ และเล่นฟรีได้ทุกโหมด',
+    'รับเงินจากลูกค้า ค้นหาสมาชิก ดูว่าหุ่นพร้อมใช้ไหม',
+    'ทำได้เหมือนพนักงาน + ตั้ง PIN ใหม่/ลบสมาชิก เลือกจุดที่ให้ยิง ปรับความไวเซนเซอร์ ทดสอบไฟ',
+    'ทำได้ทุกอย่าง: ตั้งราคาและกติกา ตั้งค่าระบบ เปลี่ยน PIN ล้างข้อมูล และเล่นฟรีทุกโหมด',
   ];
   const roleBadge = (r) =>
     `<span class="tw:inline-flex tw:w-fit tw:items-center tw:gap-1.5 tw:rounded-full tw:border tw:px-3 tw:py-1 tw:text-lg tw:font-extrabold ${ROLE_TONES[r]}">${icon(
@@ -130,9 +165,9 @@
     )} ${ROLE_NAMES[r]}</span>`;
   const ROLE_HINTS = [
     '',
-    'รับชำระเงิน ค้นหาสมาชิก ดูสถานะหุ่น กระพริบไฟ/calibrate/รีสตาร์ทหุ่น ทดสอบ crosstalk',
-    'จัดการหน้าร้านและหุ่น: ลบสมาชิก ตั้งจุดยิง แก้ threshold ทดสอบไฟและยิงจำลอง',
-    'เข้าถึงทุกหัวข้อ: ราคา กติกา ระบบ PIN ลบประวัติ ล้างข้อมูล และเล่นฟรี',
+    'คุณทำได้: รับเงินจากลูกค้า ค้นหาสมาชิก ดูสถานะหุ่น สั่งหุ่นกระพริบไฟ/รีสตาร์ท และทดสอบเซนเซอร์',
+    'คุณทำได้: งานหน้าร้านและดูแลหุ่นทั้งหมด รวมถึงตั้ง PIN ใหม่/ลบสมาชิก เลือกจุดที่ให้ยิง ปรับความไวเซนเซอร์ ทดสอบไฟ',
+    'คุณทำได้ทุกอย่าง: ราคา กติกา ตั้งค่าระบบ PIN สำรอง/ล้างข้อมูล และเล่นฟรี',
   ];
   const baht = (n) => `${Number(n || 0).toLocaleString('th-TH')} ${t('บาท')}`;
   // Where a paying customer is: 1 choose, 2 pay, 3 play.
@@ -767,6 +802,7 @@
     pin: null,
     settings: null,
     nodesDetail: [],
+    radio: null, // the hub's boot-time Wi-Fi channel survey (with the "nodes" message)
     storage: null,      // flash + SD card status (admin only)
     ota: null,          // over-the-air update status (admin only)
     cloud: null,        // internet uplink status (admin only)
@@ -815,7 +851,114 @@
   // Tap-to-shoot on a lane: demo, admin with the toggle, or anyone while that mannequin is simulated.
   const canTap = (lane) => DEMO || (can(ROLE.manager) && S.simTap) || !!S.nodes.find((n) => n.id === lane + 1)?.sim;
   const gameActive = () => ['countdown', 'running', 'paused'].includes(S.game?.state);
-  const send = (obj) => hub?.send(obj);
+  // ------------------------------------------------------------------ version lock
+  // The web UI and the hub firmware are installed together, but a new hub firmware that
+  // fails its first minute is rolled back while the new web UI stays. The page would then
+  // send commands the old firmware does not know, or knows with other meanings. So the page
+  // compares its own build (build.txt, written by tools/build_web.py) with the firmware's
+  // (hello.build; firmware from before this check sends none = older) and locks itself:
+  // customers see a "waiting for the update" screen, the owner can still sign in and install.
+  const VersionLock = {
+    pageBuild: 0, // build.txt as it was when this page loaded (0 = unknown: never lock)
+    // Still usable while locked: signing in, and what fixes it.
+    ALLOWED: new Set(['time', 'auth', 'logout', 'ota_check', 'ota_install', 'reboot_hub', 'get_settings']),
+    lastToast: 0,
+    async fetchBuild() {
+      try {
+        const r = await fetch('build.txt', { cache: 'no-store' });
+        return r.ok ? parseInt(await r.text(), 10) || 0 : 0;
+      } catch {
+        return 0;
+      }
+    },
+    async load() {
+      if (DEMO || CLOUD) return;
+      for (let i = 0; i < 5 && !this.pageBuild; i++) {
+        this.pageBuild = await this.fetchBuild();
+        if (!this.pageBuild) await new Promise((r) => setTimeout(r, 2000));
+      }
+      this.sync();
+    },
+    hubBuild: () => S.hello?.build ?? 0,
+    active() {
+      return !DEMO && !CLOUD && this.pageBuild > 0 && !!S.hello && this.hubBuild() !== this.pageBuild;
+    },
+    async onHello() {
+      // A phone that kept this page open through an update holds the old page: reload it.
+      if (this.pageBuild && this.hubBuild() !== this.pageBuild) {
+        const now = await this.fetchBuild();
+        if (now && now !== this.pageBuild) return location.reload();
+      }
+      this.sync();
+    },
+    blocks(obj) {
+      if (!this.active() || this.ALLOWED.has(obj.t)) return false;
+      if (Date.now() - this.lastToast > 3000) {
+        this.lastToast = Date.now();
+        toast(t('ระบบรออัปเดตให้ครบก่อน ตอนนี้ยังใช้งานไม่ได้'), 'bad');
+      }
+      return true;
+    },
+    sync() {
+      const box = $('#version-lock');
+      if (!box) return;
+      const on = this.active();
+      document.body.classList.toggle('version-locked', on);
+      box.hidden = !on;
+      if (!on) {
+        box.innerHTML = '';
+        return;
+      }
+      const fw = this.hubBuild();
+      const o = S.ota;
+      const builds = `${t('หน้าเว็บ')} #${esc(this.pageBuild)} · ${t('เฟิร์มแวร์ hub')} ${fw ? `#${esc(fw)}` : t('รุ่นเก่า')}`;
+      const rolledBack = o?.rollback_build
+        ? `<p class="vl-why">${t('เฟิร์มแวร์ใหม่')} #${esc(o.rollback_build)} ${t('ถูกย้อนกลับอัตโนมัติ')}: ${esc(o.rollback_reason || '')}</p>`
+        : '';
+      if (route() !== 'admin') {
+        box.className = 'version-lock full';
+        box.innerHTML = `
+          <div class="vl-card" role="alertdialog" aria-labelledby="vl-title">
+            ${icon('lock')}
+            <h2 id="vl-title">${t('ระบบกำลังรออัปเดตให้ครบ')}</h2>
+            <p>${t('หน้าเว็บกับเฟิร์มแวร์ hub เป็นคนละเวอร์ชัน จึงปิดการใช้งานไว้ก่อน เพื่อไม่ให้เกมหรือการชำระเงินทำงานผิดพลาด')}</p>
+            <p class="muted small">${builds}</p>
+            <p><b>${t('กรุณาแจ้งเจ้าของร้าน')}</b></p>
+            <button class="btn ghost small" id="vl-admin">${t('สำหรับเจ้าของร้าน: ไปหน้าอัปเดต')}</button>
+          </div>`;
+        $('#vl-admin', box).addEventListener('click', () => go('admin'));
+        return;
+      }
+      // On the admin page: a banner, so the owner can sign in and reinstall.
+      const working = o?.phase === 'installing' || o?.phase === 'restarting';
+      const canInstall = can(ROLE.director) && o?.supported && o?.checked && o.latest > fw && o.phase === 'idle';
+      box.className = 'version-lock banner';
+      box.innerHTML = `
+        <div class="vl-card">
+          <b>${icon('lock')} ${t('เวอร์ชันไม่ตรงกัน ลูกค้าใช้งานไม่ได้จนกว่าจะอัปเดตครบ')}</b>
+          <p class="small">${builds}</p>
+          ${rolledBack}
+          <p class="small muted">${
+            !S.admin
+              ? t('เข้าสู่ระบบด้วย PIN เจ้าของด้านล่าง แล้วกดติดตั้งอีกครั้ง')
+              : working
+                ? `${esc(o.step || t('กำลังติดตั้ง'))}${o.percent ? ` ${o.percent}%` : ''}`
+                : t('หลัง hub รีสตาร์ท ปล่อยไว้อย่างน้อย 1 นาที ห้ามถอดปลั๊กหรือกดรีสตาร์ท ถ้าติดตั้งแล้วยังขึ้นแบบนี้ ให้ติดต่อผู้ติดตั้งระบบเพื่ออัปเดตผ่านสาย USB')
+          }</p>
+          ${S.admin ? `<div class="row">
+            <button class="btn danger small" id="vl-install" ${canInstall ? '' : 'disabled'}>${t('ติดตั้งเฟิร์มแวร์ hub อีกครั้ง')}</button>
+            <button class="btn ghost small" id="vl-check" ${working ? 'disabled' : ''}>${t('ตรวจเวอร์ชัน')}</button>
+          </div>` : ''}
+        </div>`;
+      $('#vl-install', box)?.addEventListener('click', () =>
+        Dialog.confirm(t('ติดตั้งเฟิร์มแวร์ hub อีกครั้ง?'), { text: t('hub จะรีสตาร์ท หลังจากนั้นปล่อยไว้ 1 นาที ห้ามปิดเครื่อง'), ok: t('ติดตั้ง') }).then(
+          (yes) => yes && send({ t: 'ota_install' }),
+        ),
+      );
+      $('#vl-check', box)?.addEventListener('click', () => send({ t: 'ota_check' }));
+    },
+  };
+  const send = (obj) => (VersionLock.blocks(obj) ? false : hub?.send(obj));
   const can = (level) => S.admin && S.role >= level;
   const myOrder = () => (S.myOrder ? S.orders.find((o) => o.id === S.myOrder.id) ?? null : null);
   const memberById = (id) => S.members.find((m) => m.id === id) ?? null;
@@ -980,6 +1123,7 @@
     switch (m.t) {
       case 'hello':
         S.hello = m;
+        VersionLock.onHello();
         send({ t: 'time', epoch_ms: Date.now() });
         if (S.pin) send({ t: 'auth', pin: S.pin });
         // Drop members whose token went stale (PIN reset, account deleted).
@@ -1005,7 +1149,8 @@
         onResult(m.game);
         break;
       case 'nodes':
-        S.nodesDetail = m.nodes;
+        S.nodesDetail = cleanNodes(m.nodes);
+        S.radio = cleanRadio(m.radio);
         if (route() === 'admin') Admin.updateNodes();
         break;
       case 'peaks':
@@ -1024,6 +1169,7 @@
       case 'ota':
         S.ota = m;
         if (route() === 'admin') Admin.updateOta();
+        VersionLock.sync();
         break;
       case 'storage':
         S.storage = m;
@@ -1048,6 +1194,7 @@
           toast(`เข้าสู่ระบบเป็น${ROLE_NAMES[S.role]}`, 'ok');
         }
         if (['admin', 'poster', 'setup', 'history', 'game', 'report'].includes(route())) render();
+        VersionLock.sync();
         break;
       }
       case 'error':
@@ -1307,6 +1454,7 @@
     document.body.dataset.route = name;
     Music.sync(); // stops when leaving the play screen
     $$('#tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === TABS[name]));
+    VersionLock.sync();
   }
 
   // ------------------------------------------------------------------ shared widgets
@@ -1400,6 +1548,11 @@
       });
       return r.isConfirmed ? String(r.value ?? '').trim() : null;
     },
+    // A message with one button.
+    async info(title, html) {
+      if (!window.Swal) return window.alert?.(`${title}\n${html.replace(/<[^>]+>/g, '')}`);
+      await this.swal({ title, html, icon: 'info', showCancelButton: false, confirmButtonText: t('เข้าใจแล้ว') });
+    },
     // Destructive: the person types a word to confirm, not just a tap.
     async typed(title, word, text = '') {
       const v = await this.prompt(title, {
@@ -1452,6 +1605,66 @@
 
   // A photo from the phone as a JPEG small enough for the hub (payment picture):
   // longest side at most maxSide, lowering the quality until it fits maxBytes.
+  // A phone joining the hub's Wi-Fi opens this page by itself in the OS "sign in to
+  // Wi-Fi" window (iOS Captive Network Assistant, Android captive portal login): the hub
+  // is a captive portal. That window cannot pick files, a tap on a file input does
+  // nothing at all, so uploads need a real browser. Detection is a best guess from the
+  // user agent (those windows are bare web views); the hint is shown either way.
+  const CAPTIVE_WINDOW = (() => {
+    const ua = navigator.userAgent;
+    const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    if (ios) return !/Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|Line\/|FBAN|FBAV|Instagram/.test(ua);
+    return /Android/.test(ua) && /; wv\)/.test(ua) && !/Line\/|FBAN|FBAV|Instagram/.test(ua);
+  })();
+  function captiveHint() {
+    const url = esc(DEMO ? location.host : '192.168.4.1');
+    return CAPTIVE_WINDOW
+      ? `<p class="small captive-hint bad">${t('หน้านี้เปิดอยู่ในหน้าต่างลงชื่อเข้าใช้ WiFi ซึ่งเลือกรูปหรือไฟล์ไม่ได้')} ${t('ให้ปิดหน้าต่างนี้ เปิด Safari หรือ Chrome แล้วพิมพ์')} <code>${url}</code></p>`
+      : `<p class="muted small captive-hint">${t('กดแล้วไม่มีหน้าต่างเลือกรูปหรือไฟล์? ให้เปิดหน้านี้ใน Safari หรือ Chrome ที่')} <code>${url}</code> ${t('(หน้าต่างลงชื่อเข้าใช้ WiFi เลือกไฟล์ไม่ได้)')}</p>`;
+  }
+
+  // "Add to Home Screen": an icon that opens this page like an app. Chrome/Edge offer a
+  // one-tap install only on https (the public site); on the hub (plain http) every
+  // browser can still make a shortcut from its own menu, so we say where that is.
+  const Install = {
+    prompt: null, // Chrome's beforeinstallprompt, when it offers one
+    standalone: () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true,
+    available() {
+      return !this.standalone() && !S.kiosk;
+    },
+    async run() {
+      if (this.prompt) {
+        const p = this.prompt;
+        this.prompt = null;
+        p.prompt();
+        const { outcome } = await p.userChoice;
+        if (outcome === 'accepted') toast(t('เพิ่มไอคอนแล้ว'), 'ok');
+        return;
+      }
+      if (CAPTIVE_WINDOW) {
+        return Dialog.info(t('เปิดใน Safari หรือ Chrome ก่อน'), `${t('หน้าต่างลงชื่อเข้าใช้ WiFi เพิ่มไอคอนไม่ได้ ให้เปิด Safari หรือ Chrome แล้วพิมพ์')} <b>${esc(location.host)}</b>`);
+      }
+      const ua = navigator.userAgent;
+      const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      const android = /Android/.test(ua);
+      const steps = ios
+        ? /CriOS|FxiOS|EdgiOS/.test(ua)
+          ? t('กดปุ่ม <b>แชร์</b> (สี่เหลี่ยมมีลูกศรขึ้น) ที่แถบที่อยู่ แล้วเลือก <b>เพิ่มไปยังหน้าจอโฮม</b>')
+          : t('ใน Safari กดปุ่ม <b>แชร์</b> (สี่เหลี่ยมมีลูกศรขึ้น) แล้วเลือก <b>เพิ่มไปยังหน้าจอโฮม</b> กด <b>เพิ่ม</b>')
+        : android
+          ? t('ใน Chrome กดเมนู <b>⋮</b> มุมขวาบน แล้วเลือก <b>เพิ่มลงในหน้าจอหลัก</b> (หรือ <b>ติดตั้งแอป</b>) กด <b>เพิ่ม</b>')
+          : t('Chrome / Edge: กดเมนู <b>⋮</b> หรือ <b>…</b> แล้วเลือก <b>แคสต์ บันทึก และแชร์ → สร้างทางลัด</b> (Edge: <b>แอป → ติดตั้งเว็บไซต์นี้เป็นแอป</b>) ติ๊ก <b>เปิดเป็นหน้าต่าง</b> · Safari บน Mac: เมนู <b>ไฟล์ → เพิ่มไปที่ Dock</b>');
+      const note = location.protocol === 'http:'
+        ? `<p class="small muted" style="margin-top:10px">${t('ไอคอนนี้เปิดหน้าเกมของสนาม เครื่องต้องต่อ WiFi ของสนามอยู่จึงจะใช้ได้')}</p>`
+        : '';
+      return Dialog.info(t('เพิ่มไอคอนลงหน้าจอ'), `<p>${steps}</p>${note}`);
+    },
+  };
+  window.addEventListener('beforeinstallprompt', (ev) => {
+    ev.preventDefault(); // ours is the button on the home page
+    Install.prompt = ev;
+  });
+
   async function shrinkToJpeg(file, maxSide, maxBytes) {
     const url = URL.createObjectURL(file);
     try {
@@ -1615,15 +1828,19 @@
           </button>
           <button class="mode ipsc" data-mode="${IPSC}" type="button">
             <span class="mode-badge">${icon('clock')}</span>
-            <span class="mode-text"><small>${t('โหมด IPSC · โหมดกีฬา')}</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ')}</span></span>
+            <span class="mode-text"><small>SPORT</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ')}</span></span>
             ${icon('chevron', 'go')}
           </button>
         </div>
         <p class="hint" id="node-hint"></p>
         <div id="home-record">${loading()}</div>
-        <div class="links"><a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a></div>`;
+        <div class="links">
+          ${Install.available() ? `<button class="btn ghost small" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
+          <a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a>
+        </div>`;
     },
     async mount(root) {
+      $('#install-icon', root)?.addEventListener('click', () => Install.run());
       $$('.mode', root).forEach((b) =>
         b.addEventListener('click', () => {
           S.setup.mode = Number(b.dataset.mode);
@@ -1808,7 +2025,7 @@
               ? `<div class="panel stack price-panel">
             <h2>${t('สรุปราคา')}</h2>
             <div id="price-lines"></div>
-            <p class="muted small">${t('กดปุ่มด้านล่างเพื่อไปหน้าชำระเงิน จ่ายแล้วรอพนักงานยืนยัน จึงกด START ได้')}</p>
+            <p class="muted small">${t('จ่ายเงินที่หน้าถัดไป เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นให้กด')}</p>
           </div>`
               : ''
           }
@@ -1984,7 +2201,7 @@
       )
       .join('')}</ul><div class="price-total"><span>${t('รวม')}</span><b class="num">${baht(q.total)}</b></div>`;
     const btn = $('#start-btn', root);
-    if (btn) btn.textContent = `${t('ไปหน้าชำระเงิน')} · ${baht(q.total)}`;
+    if (btn) btn.textContent = t('ไปหน้าชำระเงิน');
   };
 
   // Shows the customer which field is missing: scroll to it and shake it.
@@ -2664,7 +2881,7 @@
             <b>${t('สแกนรับการ์ดผลการเล่น')}</b>
             <span class="muted small">${
               CardLink.publicBase()
-                ? t('สแกนด้วยมือถือที่มีอินเทอร์เน็ต (เน็ตมือถือ) จะได้รูปสรุปผลไว้เก็บหรือแชร์ · มือถือที่ต่อ WiFi สนามอยู่จะเปิดไม่ได้ ให้ปิด WiFi ก่อนสแกน หรือกด "เปิดการ์ดในเครื่องนี้"')
+                ? t('ปิด WiFi สนามแล้วสแกนด้วยเน็ตมือถือ จะได้รูปสรุปผลไว้เก็บหรือแชร์ · หรือกด "เปิดการ์ดในเครื่องนี้"')
                 : t('ใช้มือถือที่ต่อ WiFi สนามสแกน QR นี้ จะได้รูปสรุปผลเกมนี้ไว้เก็บหรือแชร์')
             }</span>
             <a class="btn small open-here" href="#card/${g.id}">${t('เปิดการ์ดในเครื่องนี้')}</a>
@@ -2960,7 +3177,7 @@
     html() {
       return `
         <h1 class="page-title">${t('ท้าทาย')}</h1>
-        <p class="muted">${t('เลือกสถิติที่อยากล้ม แล้วระบบจะตั้งกติกาให้ตรงกัน ระหว่างเล่นจะมีแถบบอกว่าเหลืออีกกี่แต้ม (IPSC: ต้องทำเวลาให้เร็วกว่า)')}</p>
+        <p class="muted">${t('เลือกสถิติที่อยากล้ม ระบบจะตั้งโหมด ความยาก และเวลาให้เหมือนรอบนั้น ระหว่างเล่นมีแถบบอกว่ายังขาดอีกกี่แต้ม (IPSC บอกเวลาที่ต้องทำให้ได้)')}</p>
         <div id="challenges" class="stack">${loading()}</div>`;
     },
     async mount(root) {
@@ -2979,14 +3196,14 @@
           const picks = [0, 2, 9].filter((i) => board[i]);
           return `
             <div class="panel challenge-cat">
-              <div class="row"><b>${Stats.categoryLabel(cat)}</b><span class="spacer"></span><span class="muted small">${t('{n} ครั้ง', { n: board.length })}</span></div>
+              <div class="row"><b>${Stats.categoryLabel(cat)}</b><span class="spacer"></span><span class="muted small">${t('{n} เกม', { n: board.length })}</span></div>
               <div class="record-holder">${rankChip(1)}<span class="nm">${esc(board[0].name)}</span><span class="pts num">${Stats.value(board[0])}</span>${
                 Stats.timed(cat) ? '' : gradeBadge(Stats.grade(board[0]), 'sm')
               }</div>
               <div class="row">${picks
                 .map((i) => {
                   targets.push(board[i]);
-                  return `<button class="btn ${i === 0 ? 'primary' : ''} small" type="button" data-target="${targets.length - 1}">${t('ล้มอันดับ {n} ({score})', { n: i + 1, score: Stats.valueText(board[i]) })}</button>`;
+                  return `<button class="btn ${i === 0 ? 'primary' : ''} small" type="button" data-target="${targets.length - 1}">${t('ท้าชิงอันดับ {n} · {score}', { n: i + 1, score: Stats.valueText(board[i]) })}</button>`;
                 })
                 .join('')}</div>
             </div>`;
@@ -3002,7 +3219,7 @@
   // ------------------------------------------------------------------ views: history and players
 
   const historyTabs = (active) => `
-    <div class="chips" style="margin-bottom:14px">
+    <div class="chips compact history-tabs">
       <a class="chip" href="#history" aria-pressed="${active === 'history'}">${t('เกมล่าสุด')}</a>
       <a class="chip" href="#players" aria-pressed="${active === 'players'}">${t('ผู้เล่นทั้งหมด')}</a>
       <a class="chip" href="#me" aria-pressed="${active === 'me'}">⭐ ${t('ประวัติของฉัน')}</a>
@@ -3096,7 +3313,7 @@
     modes: [
       ['all', 'ทั้งหมด'],
       ['solo', 'เล่นคนเดียว'],
-      ['duel', 'เล่น 2 คน'],
+      ['duel', 'ดวล 2 คน'],
     ],
     html(f, idPrefix) {
       return `<div class="panel stack filter-panel">
@@ -4104,6 +4321,128 @@
 
   // ------------------------------------------------------------------ views: admin
 
+  // "วิธีใช้" under each admin section: the long explanation, folded away (the one-line
+  // `about` says what the section is for; this says how to use it and what happens).
+  // "วิธีใช้" under each admin section: only what the section does not already say on
+  // screen (the order of steps, why, what to do when it goes wrong). Field labels and the
+  // notes beside the buttons carry the rest, so nothing is written twice.
+  const ADMIN_HELP = {
+    orders: `
+      <ol>
+        <li>ลูกค้าเลือกเกมที่มือถือแล้วกด "ไปหน้าชำระเงิน" รายการจะขึ้นที่นี่พร้อมยอดเงินและชื่อผู้เล่น</li>
+        <li>ลูกค้าโอน สแกน QR หรือจ่ายเงินสดที่เคาน์เตอร์</li>
+        <li>กด <b>ได้รับเงินโอนแล้ว</b> หรือ <b>ได้รับเงินสดแล้ว</b> ให้ตรงกับที่ลูกค้าจ่าย</li>
+        <li>ลูกค้ากด START ที่มือถือ เริ่มเล่นได้ทันที</li>
+      </ol>
+      <ul>
+        <li>รายการที่ยังไม่จ่ายจะหายเองใน 15 นาที · รายการที่จ่ายแล้วไม่หมดอายุ รอเล่นได้</li>
+        <li>ลูกค้าเปลี่ยนใจหรือกดผิด: กดยกเลิกที่รายการนั้น</li>
+        <li>รายงานยอดขายแยกเงินโอนกับเงินสดตามปุ่มที่กด ถ้ากดผิดช่องทาง ยอดจะแยกผิด</li>
+      </ul>`,
+    members: `
+      <ul>
+        <li>ลูกค้าสมัครเองที่หน้าเลือกเกม: ใส่ชื่อ ตั้ง PIN และ 4 หลักท้ายเบอร์มือถือ (ไม่บังคับ ใช้ยืนยันตัวตนตอนลืม PIN)</li>
+        <li>สมาชิกเข้าระบบด้วยชื่อและ PIN แล้วเกมจะเก็บในประวัติของตัวเองทุกครั้งที่มาเล่น</li>
+        <li><b>ลบ</b> (ผู้จัดการขึ้นไป): ลบบัญชีเมื่อลูกค้าขอ ย้อนกลับไม่ได้ ลูกค้าลบเองได้ที่หน้าประวัติของฉัน</li>
+      </ul>`,
+    nodes: `
+      <ul>
+        <li><b>ขาดการเชื่อมต่อ</b>: เริ่มเกมไม่ได้ ถ้าหลุดกลางเกม เกมจะพักรอจนหุ่นกลับมา</li>
+        <li><b>สัญญาณ (dBm)</b>: ยิ่งใกล้ 0 ยิ่งแรง · ดี = −67 ขึ้นไป · พอใช้ = −67 ถึง −78 · อ่อน = ต่ำกว่า −78 · แรงเกินไป = สูงกว่า −35 (หุ่นอยู่ใกล้ hub เกินไป ควรห่าง 1–2 เมตร)</li>
+        <li><b>เชื่อมต่อไม่นิ่ง</b>: ใน 1 นาทีล่าสุดหุ่นเงียบเกิน 2 วินาที ไฟเหลือง/เขียวที่ hub จะสลับไปมา มักเกิดจาก WiFi อื่นในช่องเดียวกัน ให้เปลี่ยนช่องตามที่แนะนำ</li>
+        <li><b>กระพริบไฟ</b>: ดูว่าหุ่นตัวไหนคือหมายเลขนี้</li>
+        <li><b>Calibrate</b>: หุ่นวัดค่าตอนเงียบใหม่ (จุดอ้างอิงของเซนเซอร์) ใช้เมื่อนับเพี้ยนหรือหลังย้ายหุ่น อย่าแตะหุ่น 2–3 วินาที</li>
+        <li><b>รีสตาร์ท</b>: ใช้เมื่อหุ่นค้าง</li>
+      </ul>
+      <p><b>หุ่นขาดการเชื่อมต่อ ทำอย่างไร:</b> ตรวจว่าเสียบไฟ → ดูไฟที่หุ่น ถ้าโซน 1 กระพริบสีฟ้าแปลว่ากำลังหา hub รอสักครู่ → ถ้าไม่หาย ถอดปลั๊กหุ่นแล้วเสียบใหม่</p>`,
+    zones: `
+      <ul>
+        <li>กดที่ชื่อจุดเพื่อเปิดหรือปิด (สีเขียว = เปิดให้ยิง) แล้วกด <b>บันทึกหุ่น 1</b> หรือ <b>บันทึกหุ่น 2</b> · ต้องเปิดอย่างน้อย 1 จุด</li>
+        <li>จุดที่ปิด: ไฟไม่ติด เกมไม่สุ่มเป้าที่จุดนั้น ยิงโดนก็ไม่ได้และไม่เสียคะแนน</li>
+        <li>โหมดดวล 2 คน: ควรเปิดจุดให้เหมือนกันทั้ง 2 หุ่น ไม่อย่างนั้นสองฝั่งยิงคนละจุด อาจไม่ยุติธรรม</li>
+      </ul>`,
+    tune: `
+      <p><b>หุ่นรู้ได้อย่างไรว่าโดนจุดไหน:</b> หุ่นมีเซนเซอร์ 5 ตัวหลังแผ่นเป้า 5 จุด วัด "แรงสั่น" ที่ลูกกระทบ ลูกโดนจุดเดียว แต่แรงสั่นวิ่งไปทั้งตัวหุ่น เซนเซอร์จุดอื่นจึงรับแรงด้วยแต่เบากว่า ระบบให้คะแนนจุดที่แรงที่สุด (เทียบกับค่าความไวของจุดนั้น)</p>
+      <p><b>ค่าความไว (threshold):</b> แรงต้องเกินค่านี้จึงนับว่ามีการยิง</p>
+      <ul>
+        <li><b>ต่ำไป (ไวเกิน)</b>: แรงสั่นเล็กๆ ก็นับ เช่น คนชนหุ่น หรือยิงจุดข้างๆ → ได้คะแนนผีหรือนับผิดจุด</li>
+        <li><b>สูงไป (ไวน้อย)</b>: ยิงโดนเบาๆ แล้วไม่นับ → ลูกค้าบอก "ยิงโดนแล้วไม่ขึ้น"</li>
+        <li><b>พอดี</b>: สูงกว่าแรงสั่นรบกวน แต่ต่ำกว่านัดที่เบาที่สุดที่ยิงโดนจริง</li>
+      </ul>
+      <p><b>Crosstalk:</b> แรงสั่นที่รั่วไปจุดข้างเคียง เช่น ยิงหัวแต่เซนเซอร์อกสั่นแรงด้วย ถ้ารั่วมากระบบอาจนับเป็นอก ขึ้นกับการประกอบจริง (แผ่นเป้ายึดแน่นแค่ไหน มีวัสดุกันสั่นไหม) หุ่นแต่ละตัวจึงไม่เหมือนกัน</p>
+      <p><b>ทดสอบ crosstalk ทีละขั้น:</b></p>
+      <ol>
+        <li>เลือกหุ่นและจำนวนนัดต่อจุด (แนะนำ 5) แล้วกด <b>เริ่มทดสอบ</b> · ระหว่างทดสอบเล่นเกมไม่ได้</li>
+        <li>ไฟสีฟ้าติดทีละจุด ยิงจุดที่ไฟติดตามจำนวนนัด จนครบ 5 จุด</li>
+        <li>ระบบแสดงตาราง "แยกได้กี่เท่า" (แรงจุดที่ยิง ÷ แรงจุดข้างเคียงที่รั่วมากที่สุด) · <b>3 เท่าขึ้นไป = ดี</b> · ต่ำกว่า 3 เท่า = สีแดง รั่วมากเกินไป</li>
+        <li>กด <b>ใช้ค่าที่แนะนำ</b> เพื่อบันทึกและส่งไปที่หุ่นทันที · หรือกดยกเลิก ค่าเดิมไม่เปลี่ยน</li>
+      </ol>
+      <p><b>ถ้ามีสีแดง:</b> ปรับค่าความไวช่วยได้ไม่มาก ควรแก้ที่ตัวหุ่นก่อน: ยึดแผ่นเป้าให้แน่น เพิ่มยางหรือโฟมกันสั่นระหว่างแผ่นกับโครง แล้วทดสอบใหม่</p>
+      <p><b>ควรทำเมื่อ:</b> ประกอบหรือย้ายหุ่น · ลูกค้าบอกยิงโดนแล้วไม่ขึ้นหรือขึ้นผิดจุด · เปลี่ยนแผ่นเป้าหรือเซนเซอร์ · ทำเสร็จแล้วดาวน์โหลดไฟล์สำรองเก็บค่าไว้</p>`,
+    ledtest: `
+      <ul>
+        <li>ใช้หลังเดินสายหรือเปลี่ยนไฟ: ทุกจุดต้องติด ติดตรงตำแหน่ง และเป็นสีเขียว · ถ้าเป็นสีอื่น ให้แก้ "ลำดับสีของไฟ LED" ที่หัวข้อฮาร์ดแวร์</li>
+        <li><b>ยิงด้วยการแตะ</b> กับ <b>จำลองหุ่น</b> ต่างกันอย่างไร: แตะ = เฉพาะเครื่องนี้ ใช้กับหุ่นจริงที่ออนไลน์อยู่ · จำลอง = hub ทำเหมือนมีหุ่นที่ยังไม่ได้เสียบไฟ และทุกเครื่องแตะยิงได้ เมื่อเสียบหุ่นจริง hub ใช้หุ่นจริงแทนเอง</li>
+      </ul>`,
+    price: `
+      <ol>
+        <li>ติ๊ก <b>เปิดระบบราคา</b> แล้วใส่เวลาเล่นที่ให้เลือก</li>
+        <li>กด <b>+ เพิ่มปืน</b> ตั้งชื่อ แล้วใส่ราคาของแต่ละเวลาเล่น</li>
+        <li>เปิดช่องทางรับเงินอย่างน้อย 1 ช่องทาง เปิดหลายช่องทางได้ ลูกค้าเลือกเอง</li>
+        <li>กด <b>บันทึกราคา</b> มีผลกับรายการใหม่ทันที (รายการที่จ่ายแล้วคิดตามราคาตอนจ่าย)</li>
+      </ol>
+      <ul>
+        <li>เจ้าของเล่นฟรีได้: เข้าระบบด้วย PIN เจ้าของ แล้วติ๊ก "เล่นฟรี" ที่หน้าเลือกเกม (บันทึกในประวัติว่าเล่นฟรี)</li>
+      </ul>`,
+    rules: `
+      <ul>
+        <li><b>ระดับความยาก</b>: "เป้าต่อนาที" = ไฟขึ้นกี่ครั้งต่อนาที · "ไฟติดนาน" = ต้องยิงให้ทันภายในเวลานี้ · เช่น 20 เป้า/นาที ไฟติด 2000 = ไฟขึ้นทุก 3 วินาที ติดนาน 2 วินาที</li>
+        <li>เป้าต่อนาทีมากขึ้นหรือไฟติดสั้นลง = ยากขึ้น</li>
+        <li>กด <b>บันทึกกติกา</b> มีผลกับเกมถัดไป · อันดับเก่ายังอยู่ ถ้าเปลี่ยนคะแนนมาก อันดับเก่ากับใหม่อาจเทียบกันไม่ได้</li>
+      </ul>`,
+    wifi: `
+      <ul>
+        <li>หลังเปลี่ยนช่องสัญญาณ หุ่นจะหา hub ในช่องใหม่เอง · ถ้าเปิดอินเทอร์เน็ตอยู่ ช่องจะตาม WiFi ร้านอัตโนมัติ (ตั้งเองไม่ได้)</li>
+        <li>เปลี่ยน PIN: ใส่เฉพาะช่องที่ต้องการเปลี่ยน ช่องที่เว้นว่างใช้ PIN เดิม</li>
+        <li><b>ลืม PIN เจ้าของ</b>: ต้องให้ผู้ติดตั้งระบบรีเซ็ตเป็นค่าโรงงาน จดเก็บไว้ในที่ปลอดภัย</li>
+      </ul>`,
+    data: `
+      <p><b>เลือกใช้อะไรเมื่อไร:</b></p>
+      <ul>
+        <li>เปลี่ยนบอร์ดใหม่: ดาวน์โหลดไฟล์สำรองจากบอร์ดเก่า แล้วกู้คืนที่บอร์ดใหม่</li>
+        <li>อยากเริ่มนับยอดขายใหม่: ล้างประวัติเกมและยอดขายในบอร์ด</li>
+        <li>ยกเครื่องให้ร้านอื่น: รีเซ็ตทั้งเครื่อง (ต้องพิมพ์คำยืนยันก่อน)</li>
+        <li>ต้องการทุกเกมไปทำบัญชี: ดาวน์โหลด CSV จาก SD card (บอร์ดเก็บแค่ 300 เกมล่าสุด)</li>
+      </ul>`,
+    ota: `
+      <ol>
+        <li>เปิดหัวข้อ "อินเทอร์เน็ต" ไว้ก่อน (hub ต้องต่อ WiFi ร้านได้)</li>
+        <li>hub ตรวจเวอร์ชันใหม่เองเป็นระยะ หรือกด <b>ตรวจเวอร์ชันตอนนี้</b></li>
+        <li>ถ้ามีเวอร์ชันใหม่ กด <b>ติดตั้งเวอร์ชันใหม่</b></li>
+        <li>hub อัปเดตหุ่นทีละตัว (ไฟหุ่นเป็นสีม่วง) แล้วอัปเดตตัวเองและรีสตาร์ท</li>
+        <li>หลังรีสตาร์ท ปล่อย hub ไว้อย่างน้อย 1 นาที ระบบจะตรวจว่าเวอร์ชันใหม่ทำงานปกติ ถ้ามีปัญหาจะกลับไปใช้เวอร์ชันเดิมเอง</li>
+      </ol>
+      <ul>
+        <li>หุ่นที่ไม่ออนไลน์ตอนติดตั้งจะถูกข้าม กดติดตั้งอีกครั้งเมื่อหุ่นออนไลน์</li>
+        <li>ถ้าหน้าจอขึ้นว่า "ระบบกำลังรออัปเดตให้ครบ" แปลว่า hub กับหน้าเว็บคนละเวอร์ชัน เจ้าของต้องกดติดตั้งอีกครั้ง</li>
+      </ul>`,
+    cloud: `
+      <ul>
+        <li><b>ได้อะไรอีก</b>: QR บนการ์ดผลเกมเปิดได้แม้ออกจากร้านแล้ว · ผู้ดูแลดูสถานะจากระยะไกลได้</li>
+        <li><b>ต้องมี</b>: WiFi ร้านแบบ 2.4 GHz และบัญชี hub (อีเมลและรหัสผ่าน ได้จากผู้ติดตั้งระบบ)</li>
+        <li><b>ตั้งค่า</b>: ติ๊กเปิดใช้ ใส่ชื่อ/รหัส WiFi ร้าน และบัญชี hub → บันทึก → รีสตาร์ท hub</li>
+        <li><b>สถานะ</b>: "WiFi ร้าน" = ต่อเราเตอร์ได้ไหม · "Firebase login แล้ว" = บัญชีถูกต้อง · "ส่งล่าสุด" = ส่งข้อมูลขึ้นเว็บล่าสุดเมื่อไร</li>
+        <li>เมื่อเปิดใช้ WiFi ของสนามจะย้ายไปช่องเดียวกับ WiFi ร้าน ถ้าเราเตอร์เปลี่ยนช่อง ให้รีสตาร์ท hub</li>
+        <li>เน็ตหลุด สนามก็ยังเล่นได้ปกติ ข้อมูลจะส่งขึ้นเว็บเมื่อเน็ตกลับมา</li>
+      </ul>`,
+    hardware: `
+      <ul>
+        <li><b>เวลาพักหลังยิงโดน</b> (ค่าเริ่มต้น 60): ถ้านัดเดียวนับ 2 ครั้ง ให้เพิ่ม · ถ้ายิงรัวแล้วนัดหลังหาย ให้ลด</li>
+        <li><b>เวลาตัดสินว่าโดนจุดไหน</b> (ค่าเริ่มต้น 8): มากขึ้น = ตัดสินจุดแม่นขึ้นเล็กน้อยแต่ไฟตอบสนองช้าลง</li>
+        <li>กด <b>บันทึกและส่งไปที่หุ่น</b> มีผลทันทีทั้ง 2 หุ่น</li>
+      </ul>`,
+  };
+
   const Admin = {
     html() {
       if (CLOUD) return this.cloudHtml();
@@ -4123,7 +4462,7 @@
                 </div>`,
               )
               .join('')}</div>
-            <p class="muted small">ระบบรู้ระดับจาก PIN ที่ใส่ · เปลี่ยน PIN ได้โดยเจ้าของเท่านั้น</p>
+            <p class="muted small">ระบบรู้เองว่าคุณเป็นพนักงาน ผู้จัดการ หรือเจ้าของ จาก PIN ที่ใส่ · ลืม PIN ให้ถามเจ้าของร้าน (เจ้าของเท่านั้นที่เปลี่ยน PIN ได้)</p>
           </form>
           <div class="links"><a class="btn ghost" href="#home">หน้าแรก</a></div>`;
       }
@@ -4134,9 +4473,13 @@
       const tab = tabs.some(([k]) => k === this.tab) ? this.tab : tabs[0][0];
       this.tab = tab;
       const lockTag = `<span class="tag tw:ml-2 tw:align-middle">${icon('lock')} ดูอย่างเดียว</span>`;
-      const sec = (key, title, body, { id = '', open = false, locked = false } = {}) =>
+      // about: one plain sentence under the title: what this section is for, so anyone can tell.
+      // help: a key of ADMIN_HELP, shown behind a "วิธีใช้" toggle under the about line.
+      const sec = (key, title, body, { id = '', open = false, locked = false, about = '', help = '' } = {}) =>
         `<details class="card admin-sec" data-tab="${key}"${id ? ` id="${id}"` : ''}${open ? ' open' : ''}${key === tab ? '' : ' hidden'}>
-          <summary>${title}${locked ? lockTag : ''}</summary>${body}
+          <summary>${title}${locked ? lockTag : ''}</summary>${about ? `<p class="sec-about">${about}</p>` : ''}${
+            ADMIN_HELP[help] ? `<details class="sec-help"><summary>${icon('chevron-right')} วิธีใช้</summary><div class="sec-help-body">${ADMIN_HELP[help]}</div></details>` : ''
+          }${body}
         </details>`;
       const nodeChips = [1, 2]
         .map((id) => `<button class="chip" type="button" data-node="${id}" aria-pressed="${S.tuneNode === id}">หุ่น ${id}</button>`)
@@ -4169,26 +4512,26 @@
             ${can(ROLE.director) ? `<a class="btn" href="#report">${icon('history')} รายงานยอดขาย</a>` : ''}
             <a class="btn" href="#screen">${icon('trophy')} จอกลางสนาม</a>
             <a class="btn" href="#poster">${icon('target')} ป้าย QR</a>
+            <p class="muted small admin-links-note">จอกลางสนาม: เปิดบนทีวีหรือจอใหญ่ แสดงเกมสดและอันดับ · ป้าย QR: พิมพ์ติดหน้าร้าน ให้ลูกค้าสแกนต่อ WiFi แล้วเข้าเกม</p>
           </div>
           ${sec('shop', 'รายการชำระเงิน', `
             <div id="orders-admin" class="stack"></div>
-            <p class="muted small">ลูกค้ากด "ไปหน้าชำระเงิน" แล้วรายการจะขึ้นที่นี่ เมื่อได้รับเงินแล้วกด "ได้รับเงินโอนแล้ว" หรือ "ได้รับเงินสดแล้ว" ลูกค้าจึงกด START ได้</p>
-          `, { open: true })}
+            <p class="muted small">ตรวจให้แน่ใจว่าเงินเข้าแล้ว (ดูยอดในแอปธนาคาร หรือรับเงินสดในมือ) ก่อนกดยืนยันทุกครั้ง · กดแล้วลูกค้าจะกด START เล่นได้ทันที</p>
+          `, { open: true, help: 'orders', about: 'ลูกค้าที่เลือกเกมและกดไปหน้าชำระเงินจะขึ้นที่นี่ เมื่อได้รับเงินแล้วกด "ได้รับเงินโอนแล้ว" หรือ "ได้รับเงินสดแล้ว" เพื่อให้ลูกค้าเริ่มเล่นได้' })}
           ${sec('shop', 'สมาชิก', `
             <div class="stack">
               <div class="row"><input type="search" id="member-q" placeholder="ค้นหาชื่อสมาชิก" autocomplete="off">
                 <button class="btn small" type="button" id="member-search">ค้นหา</button></div>
               <div id="member-list" class="stack"></div>
-              ${can(ROLE.manager) ? '<p class="muted small">ลูกค้าลืม PIN: ถาม 4 หลักท้ายเบอร์ให้ตรงกับที่เห็นก่อน แล้วกด "ตั้ง PIN ใหม่"</p>' : '<p class="muted small">ลบสมาชิกหรือตั้ง PIN ใหม่ให้ลูกค้า: แจ้งผู้จัดการ</p>'}
+              ${can(ROLE.manager) ? '<p class="muted small">ลูกค้าลืม PIN: ให้ลูกค้าบอก 4 หลักท้ายเบอร์โทร ถ้าตรงกับ "เบอร์ลงท้าย" ในรายการ จึงกด "ตั้ง PIN ใหม่" (กันคนอื่นแอบใช้ชื่อลูกค้า) · ถ้าขึ้นว่าไม่ได้ใส่เบอร์ ให้ยืนยันตัวตนด้วยวิธีอื่นก่อน</p>' : '<p class="muted small">ลูกค้าลืม PIN หรืออยากลบบัญชี: แจ้งผู้จัดการหรือเจ้าของร้าน</p>'}
             </div>
-          `, { id: 'members-card', open: true })}
+          `, { id: 'members-card', open: true, help: 'members', about: 'สมาชิกคือลูกค้าที่สมัครด้วยชื่อและ PIN ทุกครั้งที่มาเล่นจะเก็บประวัติและอันดับไว้ให้ดูย้อนหลัง พิมพ์ชื่อเพื่อค้นหา' })}
 
           ${sec('nodes', 'สถานะหุ่น', `
             <div class="stack" id="nodes-detail"></div>
-          `, { open: true })}
+          `, { open: true, help: 'nodes', about: 'ดูว่าหุ่นแต่ละตัวต่อกับ hub อยู่ไหม สัญญาณดีแค่ไหน และสั่งหุ่นทีละตัวได้' })}
           ${sec('nodes', 'จุดที่ให้ยิงของแต่ละหุ่น', `
             <div class="stack">
-              <p class="muted small">เลือกจุดที่ต่อ piezo ไว้และต้องการให้ยิง หุ่นแต่ละตัวตั้งได้ไม่เหมือนกัน อย่างน้อย 1 จุด เกมจะสุ่มไฟเฉพาะจุดที่เลือก จุดที่ไม่ได้เลือกจะไม่นับคะแนนและไม่หักคะแนน</p>
               ${Array.from({ length: LANES }, (_, l) => l + 1)
                 .map(
                   (id) => `<div data-zone-node="${id}">
@@ -4200,25 +4543,26 @@
                   </div>`,
                 )
                 .join('')}
-              <p class="small" id="zone-duel-note" hidden>หมายเหตุ: หุ่นสองตัวตั้งจุดไม่เหมือนกัน โหมดดวลยังเล่นได้ แต่สองฝั่งจะยิงคนละจุด คะแนนอาจไม่เท่ากัน</p>
+              <p class="small" id="zone-duel-note" hidden>หมายเหตุ: หุ่นสองตัวเปิดจุดไม่เหมือนกัน โหมดดวลยังเล่นได้ แต่สองฝั่งยิงคนละจุด อาจไม่ยุติธรรม ควรเปิดให้เหมือนกัน</p>
               <p class="muted small">เปลี่ยนได้เฉพาะตอนไม่มีเกม</p>
             </div>
-          `, { id: 'zones-card', locked: !canZones })}
+          `, { id: 'zones-card', locked: !canZones, help: 'zones', about: 'เลือกว่าหุ่นแต่ละตัวจะให้ยิงจุดไหนบ้าง เช่น ถ้าเซนเซอร์จุดไหนเสีย ให้ปิดจุดนั้นไว้ก่อน เกมยังเล่นได้ด้วยจุดที่เหลือ' })}
           ${sec('nodes', 'จูนเซนเซอร์', `
             <div class="stack">
               <div class="chips" id="tune-node">${nodeChips}</div>
-              <p class="muted small">ยิงหรือเคาะแผ่นโซน แท่งจะแสดงสัญญาณล่าสุดทั้ง 5 ช่อง เส้นแดงคือ threshold แท่งสีเขียวคือโซนที่ระบบตัดสินว่าโดน</p>
+              <p class="muted small">เลือกหุ่น แล้วยิงหรือเคาะที่แผ่นเป้า แท่งกราฟแสดงแรงที่เซนเซอร์ทั้ง 5 จุดรับได้ · เส้นแดง = ค่าความไว (threshold) แรงต้องเกินเส้นนี้จึงนับว่าโดน · แท่งสีเขียว = จุดที่ระบบนับว่าโดน</p>
               <div class="bars" id="bars"></div>
-              <label class="toggle"><input type="checkbox" id="tune-live"> โหมดจูน (ไวขึ้น แสดงสัญญาณอ่อน ๆ ด้วย)</label>
+              <label class="toggle"><input type="checkbox" id="tune-live"> โหมดจูน: แสดงแรงที่เบามากด้วย ใช้ตอนปรับค่า · ระหว่างเปิด หุ่นตัวนี้จะไม่นับคะแนนในเกม ปิดทุกครั้งเมื่อปรับเสร็จ</label>
               <form id="thr-form" class="stack"><fieldset class="stack tw:m-0 tw:min-w-0 tw:border-0 tw:p-0 tw:disabled:opacity-60" ${canTune ? '' : 'disabled'}>
                 <div>
+                  <span class="mini-label" style="text-align:left">ค่าความไวของแต่ละจุด (ตัวเลขน้อย = ไวขึ้น เคาะเบาก็นับ · ตัวเลขมาก = ไวน้อยลง กันนับผิดจากแรงสั่นของจุดข้างๆ)</span>
                   <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="10" max="4095" id="thr-${i}" required></label>`).join('')}</div>
                 </div>
-                ${canTune ? '<button class="btn primary" type="submit">บันทึก threshold</button>' : '<p class="muted small">ค่า threshold ปัจจุบัน (ผู้จัดการขึ้นไปจึงแก้ได้)</p>'}
+                ${canTune ? '<button class="btn primary" type="submit">บันทึกค่าความไว</button>' : '<p class="muted small">ค่าความไวปัจจุบัน (ผู้จัดการขึ้นไปจึงแก้ได้)</p>'}
               </fieldset></form>
               <div class="card stack" style="background:var(--surface-2)">
-                <h3>ทดสอบ crosstalk (แนะนำทำทุกครั้งหลังประกอบ)</h3>
-                <p class="muted small">ระบบจะเปิดไฟสีฟ้าทีละโซน ยิงโซนที่ไฟติดตามจำนวนนัด ครบ 5 โซนแล้วระบบจะเสนอ threshold ให้${canTune ? '' : ' (ผู้จัดการขึ้นไปกดใช้ค่าที่แนะนำได้)'}</p>
+                <h3>ทดสอบการนับผิดจุด (crosstalk) · แนะนำทำทุกครั้งหลังประกอบหรือย้ายหุ่น</h3>
+                <p class="muted small">ยิงตามไฟสีฟ้าทีละจุดจนครบ 5 จุด ระบบจะเสนอค่าความไวที่เหมาะให้${canTune ? ' กด "ใช้ค่าที่แนะนำ" เพื่อบันทึก' : ' (ผู้จัดการขึ้นไปกดใช้ค่าที่แนะนำได้)'}</p>
                 <div class="row">
                   <select id="xt-shots" style="max-width:140px">${[3, 5, 8, 10].map((n) => `<option value="${n}" ${n === 5 ? 'selected' : ''}>${n} นัด/โซน</option>`).join('')}</select>
                   <button class="btn primary small" type="button" id="xt-start">เริ่มทดสอบ</button>
@@ -4228,7 +4572,7 @@
                 <div id="xt-report"></div>
               </div>
             </div>
-          `, { locked: !canTune })}
+          `, { locked: !canTune, help: 'tune', about: 'ปรับความไวของเซนเซอร์ ใช้เมื่อยิงโดนแล้วไม่นับ หรือยิงจุดหนึ่งแต่ไปนับอีกจุด' })}
           ${can(ROLE.manager) ? sec('nodes', 'ทดสอบไฟและยิงจำลอง', `
             <div class="stack">
               ${[1, 2]
@@ -4238,68 +4582,69 @@
                   ).join('')}</div></div>`,
                 )
                 .join('')}
-              <label class="toggle"><input type="checkbox" id="sim-tap" ${S.simTap ? 'checked' : ''}> แตะโซนบนหน้าเกมเพื่อจำลองการยิง (ใช้ทดสอบโดยไม่ต้องยิงจริง)</label>
-              <label class="toggle"><input type="checkbox" id="sim-nodes" ${anySim() ? 'checked' : ''}> โหมดทดสอบ: จำลองหุ่นที่ยังไม่ได้ต่อ (เริ่มเกมได้ และทุกเครื่องแตะโซนเพื่อยิงได้ ปิดเองเมื่อรีสตาร์ท hub)</label>
+              <label class="toggle"><input type="checkbox" id="sim-tap" ${S.simTap ? 'checked' : ''}> ยิงด้วยการแตะ: แตะจุดบนรูปหุ่นในหน้าเกมแทนการยิงจริง (เฉพาะเครื่องนี้)</label>
+              <label class="toggle"><input type="checkbox" id="sim-nodes" ${anySim() ? 'checked' : ''}> จำลองหุ่นที่ยังไม่ได้ต่อ: เริ่มเกมได้แม้หุ่นยังไม่เสียบไฟ ทุกเครื่องแตะยิงได้ · ปิดเองเมื่อรีสตาร์ท hub · อย่าเปิดทิ้งไว้ตอนลูกค้าเล่นจริง</label>
             </div>
-          `) : ''}
+          `, { help: 'ledtest', about: 'กดชื่อจุดเพื่อให้ไฟจุดนั้นติดสีเขียวครู่หนึ่ง ใช้ตรวจว่าไฟทุกจุดทำงานและติดตรงตำแหน่ง (ทำได้เฉพาะตอนไม่มีเกม)' }) : ''}
 
           ${can(ROLE.director) ? `
           ${sec('shopset', 'ราคา ปืน และการรับเงิน', `
             <form id="price-form" class="stack">
-              <label class="toggle"><input type="checkbox" id="price-on"> เปิดระบบราคา: แสดงราคาก่อนเล่น และต้องใส่ PIN พนักงาน (ยืนยันว่ารับเงินแล้ว) จึงเริ่มเกมได้</label>
-              <label class="field">เวลาเล่นที่ให้เลือก (วินาที คั่นด้วยจุลภาค สูงสุด 6 แบบ)<input type="text" id="price-durations" inputmode="numeric" placeholder="30, 60, 90, 120"></label>
+              <label class="toggle"><input type="checkbox" id="price-on"> เปิดระบบราคา: ลูกค้าเห็นราคาก่อนเล่น และเริ่มเกมได้หลังพนักงานยืนยันว่ารับเงินแล้ว · ปิด = ทุกคนเล่นฟรี</label>
+              <label class="field">เวลาเล่นที่ให้ลูกค้าเลือก (วินาที) พิมพ์คั่นด้วยจุลภาค เช่น 30, 60, 90 ได้สูงสุด 6 แบบ<input type="text" id="price-durations" inputmode="numeric" placeholder="30, 60, 90, 120"></label>
               <div class="grid-2">
-                <label class="field">ทดลองเล่น (วินาที)<input type="number" min="10" max="600" id="trial-s" required></label>
-                <label class="field">ราคาทดลองเล่น (บาท/คน)<input type="number" min="0" max="100000" id="trial-price" required></label>
+                <label class="field">รอบทดลองเล่น: นานกี่วินาที<input type="number" min="10" max="600" id="trial-s" required></label>
+                <label class="field">รอบทดลองเล่น: ราคา (บาท/คน ราคาเดียวทุกปืน)<input type="number" min="0" max="100000" id="trial-price" required></label>
               </div>
-              <label class="field">ราคาโหมด IPSC test speed (บาท/คน/รอบ ไม่ขึ้นกับปืน)<input type="number" min="0" max="100000" id="ipsc-price" required></label>
-              <label class="field">พร้อมเพย์รับเงิน (เบอร์มือถือ 10 หลัก, เลขบัตร/ภาษี 13 หลัก หรือ e-wallet 15 หลัก)<input type="text" id="pp-id" inputmode="numeric" maxlength="20" placeholder="เว้นว่าง = ไม่แสดง QR"></label>
-              <label class="field">ชื่อผู้รับเงิน (แสดงใต้ QR ให้ลูกค้าตรวจ)<input type="text" id="pp-name" maxlength="30"></label>
-              <div class="field">รูปรับเงิน (QR ของร้าน, เลขบัญชี): ลูกค้าเห็นรูปนี้ที่หน้าชำระเงิน
+              <label class="field">ราคาโหมด IPSC test speed (บาท/คน/รอบ ราคาเดียวไม่ขึ้นกับปืนและเวลา)<input type="number" min="0" max="100000" id="ipsc-price" required></label>
+              <label class="field">พร้อมเพย์สำหรับรับเงิน: ระบบสร้าง QR พร้อมยอดเงินให้ลูกค้าสแกนจ่าย ใส่เบอร์มือถือ (10 หลัก) เลขบัตรประชาชน/เลขภาษี (13 หลัก) หรือ e-wallet (15 หลัก)<input type="text" id="pp-id" inputmode="numeric" maxlength="20" placeholder="เว้นว่าง = ไม่ใช้พร้อมเพย์"></label>
+              <label class="field">ชื่อผู้รับเงิน: แสดงใต้ QR ให้ลูกค้าตรวจก่อนโอนว่าโอนถูกร้าน<input type="text" id="pp-name" maxlength="30"></label>
+              <div class="field">รูปรับเงิน (ไม่บังคับ): เช่น รูป QR ของร้าน หรือรูปเลขบัญชีธนาคาร ลูกค้าจะเห็นรูปนี้ที่หน้าชำระเงิน
                 <div id="pay-image-box" class="stack" style="margin-top:6px"></div>
-                <input type="file" id="pay-image-file" accept="image/*" hidden>
+                <input type="file" id="pay-image-file" class="file-offscreen" accept="image/*">
               </div>
-              <label class="toggle"><input type="checkbox" id="price-cash"> รับเงินสด: ลูกค้าเลือก "เงินสด" ที่หน้าชำระเงินได้ (พนักงานกด "ได้รับเงินสดแล้ว")</label>
-              <p class="muted small">ลูกค้าเลือกจ่ายได้ทุกแบบที่ตั้งไว้ · พนักงานยืนยันว่ารับเป็นเงินโอนหรือเงินสด แล้วรายงานยอดขายจะแยกให้</p>
+              <label class="toggle"><input type="checkbox" id="price-cash"> รับเงินสด: ลูกค้าเลือก "เงินสด" แล้วมาจ่ายที่เคาน์เตอร์ พนักงานกด "ได้รับเงินสดแล้ว"</label>
               <div id="gun-table" class="stack"></div>
               <button class="btn small" type="button" id="gun-add">+ เพิ่มปืน</button>
-              <p class="muted small">ราคาเป็นบาทต่อผู้เล่น 1 คน · ดวล 2 คนคิดราคาปืนของแต่ละคนรวมกัน · ปืนไม่มีผลกับเวลาและคะแนน ใช้คิดราคาและบันทึกในประวัติ</p>
+              <p class="muted small">ปืนแต่ละแบบตั้งราคาตามเวลาเล่นได้ ราคาเป็นบาทต่อผู้เล่น 1 คน · ดวล 2 คนคิดราคาปืนของแต่ละคนรวมกัน · ปืนไม่มีผลกับเวลาและคะแนน ใช้คิดราคาและบันทึกในประวัติเท่านั้น</p>
               <button class="btn primary" type="submit">บันทึกราคา</button>
             </form>
-          `, { open: true })}
+          `, { open: true, help: 'price', about: 'ตั้งราคา เวลาเล่น ปืน และช่องทางรับเงิน (พร้อมเพย์ รูป QR เงินสด) สิ่งที่ตั้งที่นี่คือสิ่งที่ลูกค้าเห็นตอนเลือกเกมและจ่ายเงิน' })}
           ${sec('shopset', 'กติกาเกม', `
             <form id="game-form" class="stack">
               <div><span class="mini-label" style="text-align:left">คะแนนต่อโซน</span>
                 <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="0" max="100" id="pts-${i}" required></label>`).join('')}</div>
               </div>
-              <label class="field">คะแนนที่หักเมื่อยิงผิดจุด<input type="number" min="0" max="100" id="penalty" required></label>
-              <label class="field">ช่วงผ่อนผันหลังไฟดับ (ms)<input type="number" min="0" max="1000" id="grace" required></label>
+              <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
+              <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
               ${DIFFICULTY.map(
-                (d, i) => `<div><span class="mini-label" style="text-align:left">${d}: เป้าต่อนาที · ไฟติด (ms)</span>
+                (d, i) => `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที · ไฟแต่ละเป้าติดนานกี่มิลลิวินาที</span>
                   <div class="grid-2">
                     <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
                     <input type="number" min="300" max="20000" id="act-${i}" required>
                   </div>
                   <p class="muted small" id="pace-${i}"></p></div>`,
               ).join('')}
-              <p class="muted small">จำนวนเป้าต่อเกมขึ้นกับระดับและเวลาเล่นเท่านั้น ยิงเร็วหรือช้าก็ได้เท่ากัน (ดวล: คนละเท่านี้ · คนเดียว: รวมทุกหุ่น)
-                ลูกค้าเห็นจำนวนเป้าก่อนจ่ายเงิน และใบสั่งที่จ่ายแล้วจะเล่นตามจำนวนตอนจ่าย
-                ไฟต้องดับก่อนเป้าถัดไปอย่างน้อย ${MIN_GAP_MS / 1000} วินาที: ไฟติดได้ไม่เกิน 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} ms</p>
+              <p class="muted small">จำนวนเป้าในเกมขึ้นกับระดับและเวลาเล่นเท่านั้น ยิงเร็วหรือช้าก็ได้จำนวนเป้าเท่ากัน (ดวล: คนละเท่านี้ · คนเดียว: รวมทั้ง 2 หุ่น)
+                · ลูกค้าเห็นจำนวนเป้าก่อนจ่ายเงิน และรายการที่จ่ายแล้วจะเล่นตามกติกาตอนจ่าย
+                · ระหว่างเป้าแต่ละลูกต้องมีช่วงไฟดับอย่างน้อย ${MIN_GAP_MS / 1000} วินาที ไฟจึงติดได้นานสุด 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} มิลลิวินาที</p>
               <button class="btn primary" type="submit">บันทึกกติกา</button>
             </form>
-          `)}
+          `, { help: 'rules', about: 'ตั้งคะแนนของแต่ละจุดบนหุ่น และความเร็วของเป้าในแต่ละระดับความยาก มีผลกับเกมถัดไป ไม่กระทบเกมที่เล่นอยู่' })}
 
           ${sec('system', 'WiFi, PIN และระบบ', `
             <div class="stack">
               <form id="wifi-form" class="stack">
+                <h3>WiFi ของสนาม</h3>
+                <p class="muted small">WiFi ที่ลูกค้าและพนักงานต่อเพื่อเข้าเกม (ไม่มีอินเทอร์เน็ต) · บันทึกแล้วต้องรีสตาร์ท hub ทุกเครื่องต้องต่อ WiFi ใหม่ และต้องพิมพ์ป้าย QR ใหม่</p>
                 <label class="field">ชื่อ WiFi<input type="text" id="wifi-ssid" maxlength="31" required></label>
-                <label class="field">รหัส WiFi (8 ตัวขึ้นไป)<input type="password" id="wifi-pass" minlength="8" maxlength="63" required></label>
-                <label class="field">ช่อง (1–13)<input type="number" min="1" max="13" id="wifi-ch" required></label>
+                <label class="field">รหัส WiFi (อย่างน้อย 8 ตัว)<input type="password" id="wifi-pass" minlength="8" maxlength="63" required></label>
+                <label class="field">ช่องสัญญาณ (1–13) ปกติใช้ 1, 6 หรือ 11 · ถ้าหุ่นหลุดบ่อย ให้เปลี่ยนตามที่หัวข้อ "สถานะหุ่น" แนะนำ<input type="number" min="1" max="13" id="wifi-ch" required></label>
                 <button class="btn" type="submit">บันทึก WiFi</button>
               </form>
               <form id="pin-change" class="stack">
                 <h3>PIN ของแต่ละระดับ</h3>
-                <p class="muted small">เว้นช่องว่าง = ใช้ PIN เดิม · ตัวเลข 4–8 หลัก ทั้งสามต้องไม่ซ้ำกัน · เครื่องที่เข้าระบบด้วย PIN ที่เปลี่ยนจะถูกออกจากระบบ</p>
+                <p class="muted small">PIN ใช้เข้าหน้าผู้ดูแล แต่ละระดับทำได้ไม่เท่ากัน · เว้นว่าง = ไม่เปลี่ยน · ตัวเลข 4–8 หลัก ทั้งสามระดับต้องไม่ซ้ำกัน · เครื่องที่ใช้ PIN เดิมอยู่จะถูกออกจากระบบ ต้องใส่ PIN ใหม่</p>
                 <div class="tw:grid tw:gap-2.5 tw:sm:grid-cols-3">
                   <label class="field small">เจ้าของ<input type="password" id="pin-director" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
                   <label class="field small">ผู้จัดการ<input type="password" id="pin-manager" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
@@ -4308,28 +4653,34 @@
                 <button class="btn" type="submit">บันทึก PIN</button>
               </form>
               <button class="btn danger" type="button" id="reboot-hub">รีสตาร์ท hub</button>
+              <p class="muted small">รีสตาร์ท hub: ใช้เมื่อระบบค้าง หรือหลังเปลี่ยน WiFi · เกมที่เล่นอยู่จะหยุด ทุกเครื่องหลุดไปครู่หนึ่ง (ไม่เกินประมาณ 30 วินาที) แล้วกลับมาใช้ได้เอง</p>
             </div>
-          `, { open: true })}
+          `, { open: true, help: 'wifi', about: 'ตั้งชื่อและรหัส WiFi ของสนาม เปลี่ยน PIN ของพนักงาน ผู้จัดการ และเจ้าของ และรีสตาร์ท hub' })}
           ${sec('system', 'ข้อมูล สำรอง และ SD card', `
             <div class="stack">
               <div id="storage-status" class="stack"></div>
               <div class="card stack" style="background:var(--surface-2)">
                 <h3>สำรองข้อมูล</h3>
-                <p class="muted small">ไฟล์เดียวมีประวัติเกมในบอร์ดทั้งหมดและค่าตั้งทุกอย่าง (รวมรหัส WiFi และ PIN) ควรสำรองหลังจูนเสร็จ และก่อนเปลี่ยนบอร์ด เก็บไฟล์ไว้ในที่ปลอดภัย</p>
+                <p class="muted small">ดาวน์โหลดไฟล์เดียวที่มีประวัติเกมในบอร์ดและค่าตั้งทุกอย่าง ใช้กู้คืนเมื่อบอร์ดเสียหรือเปลี่ยนบอร์ด · ควรดาวน์โหลดหลังตั้งค่าหรือจูนเสร็จทุกครั้ง · ในไฟล์มีรหัส WiFi และ PIN เก็บไว้ในที่ปลอดภัย · "ประวัติ CSV" เปิดดูด้วย Excel ได้</p>
                 <div class="row">
                   <button class="btn primary small" type="button" id="backup-btn">${icon('download')} ดาวน์โหลดไฟล์สำรอง</button>
                   ${DEMO ? '' : '<a class="btn small" href="/export.csv" download>ประวัติ CSV</a>'}
                 </div>
               </div>
-              <div class="card stack" style="background:var(--surface-2)">
+              <div class="card stack" style="background:var(--surface-2);position:relative">
                 <h3>กู้คืนจากไฟล์สำรอง</h3>
-                <p class="muted small">ข้อมูลประวัติและค่าตั้งปัจจุบันจะถูกเขียนทับ แล้ว hub จะรีสตาร์ทเอง ทำได้เฉพาะตอนไม่มีเกม</p>
-                <input type="file" id="restore-file" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
+                <p class="muted small">เลือกไฟล์สำรองที่เคยดาวน์โหลดไว้ แล้วกด "กู้คืน" · ประวัติและค่าตั้งปัจจุบันจะถูกแทนที่ด้วยข้อมูลในไฟล์ แล้ว hub จะรีสตาร์ทเอง · ทำได้เฉพาะตอนไม่มีเกม</p>
+                <input type="file" id="restore-file" class="file-offscreen" accept=".jsonl,.json,.txt,application/x-ndjson,application/json,text/plain">
+                <div class="row">
+                  <label class="btn small" for="restore-file" role="button" tabindex="0">เลือกไฟล์สำรอง</label>
+                  <span class="muted small" id="restore-name">ยังไม่ได้เลือกไฟล์</span>
+                </div>
+                ${captiveHint()}
                 <button class="btn danger small" type="button" id="restore-btn" disabled>กู้คืน</button>
               </div>
               <div class="card stack" style="background:var(--surface-2)">
                 <h3>คลังถาวรใน SD card</h3>
-                <p class="muted small">ทุกเกมถูกบันทึกลงการ์ดด้วยและไม่ถูกลบ (ในบอร์ดเก็บแค่ล่าสุด) ถ้าถอดการ์ดไป เกมที่เล่นระหว่างนั้นจะถูกคัดลอกตามไปเมื่อใส่การ์ดกลับ</p>
+                <p class="muted small">ทุกเกมถูกบันทึกลง SD card ไว้ถาวร ไม่ถูกลบ (ในบอร์ดเก็บได้แค่เกมล่าสุดจำนวนหนึ่ง) · ถ้าถอดการ์ดออก เกมที่เล่นระหว่างนั้นจะถูกคัดลอกลงการ์ดเมื่อใส่กลับ · ดาวน์โหลดทั้งหมดเป็น CSV (เปิดด้วย Excel) ได้</p>
                 <div id="sd-status" class="stack"></div>
                 ${DEMO ? '' : `<div class="row">
                   <a class="btn small" href="/api/archive.csv" download>คลังทั้งหมด CSV</a>
@@ -4338,55 +4689,56 @@
               </div>
               <div class="card stack" style="background:var(--surface-2)">
                 <h3>ล้างข้อมูล</h3>
-                <p class="muted small">ควรดาวน์โหลดไฟล์สำรองก่อน ทำได้เฉพาะตอนไม่มีเกม SD card ไม่ถูกลบ และเลขเกมจะนับต่อ ไม่ย้อนกลับไปใช้ซ้ำ</p>
+                <p class="muted small">ย้อนกลับไม่ได้ ควรดาวน์โหลดไฟล์สำรองก่อน · ทำได้เฉพาะตอนไม่มีเกม · SD card ไม่ถูกลบ · เลขเกมนับต่อ ไม่ย้อนกลับไปใช้ซ้ำ</p>
                 <button class="btn danger small" type="button" data-wipe="clear_history">ล้างประวัติเกมและยอดขายในบอร์ด</button>
+                <p class="muted small">ล้างประวัติ: ลบเฉพาะประวัติเกมและยอดขายในบอร์ด ส่วนราคา ค่าจูน WiFi PIN และสมาชิกยังอยู่ครบ</p>
                 <button class="btn danger small" type="button" data-wipe="factory_reset">รีเซ็ตทั้งเครื่องเป็นค่าโรงงาน</button>
-                <p class="muted small">รีเซ็ตทั้งเครื่อง: ลบประวัติ สมาชิก และค่าตั้งทั้งหมด (ราคา ค่าจูน WiFi PIN และบัญชีอินเทอร์เน็ต) แล้วรีสตาร์ท กลับมาเป็น WiFi <b>TARGET-RANGE</b> รหัส <b>targetrange</b> PIN เจ้าของ <b>1922</b> ผู้จัดการ <b>1212</b> พนักงาน <b>1111</b></p>
+                <p class="muted small">รีเซ็ตทั้งเครื่อง: ลบทุกอย่าง ทั้งประวัติ สมาชิก และค่าตั้ง (ราคา ค่าจูน WiFi PIN บัญชีอินเทอร์เน็ต) แล้วรีสตาร์ท ใช้เมื่อจะยกเครื่องให้ร้านอื่นหรือเริ่มใหม่หมด · หลังรีเซ็ตจะกลับเป็น WiFi <b>TARGET-RANGE</b> รหัส <b>targetrange</b> PIN เจ้าของ <b>1922</b> ผู้จัดการ <b>1212</b> พนักงาน <b>1111</b></p>
                 <h3>ข้อมูลบนเว็บ (cloud)</h3>
-                <p class="muted small">hub ลบให้ผ่านเน็ตร้าน (ต้องเปิดหัวข้อดูสดผ่านเว็บไว้) ข้อมูลในบอร์ดและ SD card ไม่ถูกลบ</p>
+                <p class="muted small">ลบประวัติเกมที่ขึ้นบนหน้าดูสดทางอินเทอร์เน็ต (ต้องเปิดหัวข้อ "อินเทอร์เน็ต" ไว้) · ข้อมูลในบอร์ดและ SD card ไม่ถูกลบ · "log คำสั่ง" คือบันทึกคำสั่งที่ผู้ดูแลสั่งจากระยะไกล ใช้ตรวจปัญหา</p>
                 <button class="btn danger small" type="button" data-wipe="cloud_games">ล้างประวัติเกมบน cloud</button>
                 <button class="btn small ghost" type="button" data-wipe="cloud_log">ล้าง log คำสั่งบน cloud</button>
               </div>
             </div>
-          `)}
+          `, { help: 'data', about: 'ดูพื้นที่เก็บข้อมูล ดาวน์โหลดไฟล์สำรองเก็บไว้ กู้คืนจากไฟล์สำรอง และล้างข้อมูล' })}
           ${sec('system', 'อัปเดตเฟิร์มแวร์ (ไร้สาย)', `
             <div class="stack">
-              <p class="muted small">ทุกครั้งที่ deploy main ระบบจะ build เวอร์ชันใหม่ให้ hub ตรวจผ่าน WiFi ร้าน (ต้องเปิดหัวข้ออินเทอร์เน็ตด้านล่าง) กดติดตั้งได้เฉพาะตอนไม่มีเกม hub จะอัปเดตหุ่นทีละตัวก่อน แล้วอัปเดตตัวเองและรีสตาร์ท ใช้เวลาราว 2–5 นาที ห้ามปิดเครื่องระหว่างนั้น</p>
+              <p class="muted small">กดติดตั้งได้เฉพาะตอนไม่มีเกม · ใช้เวลาราว 2–5 นาที ระหว่างนั้นเล่นเกมไม่ได้ ห้ามปิดเครื่องหรือถอดปลั๊ก</p>
               <div id="ota-status" class="stack-sm"></div>
               <div class="row">
                 <button class="btn small" type="button" id="ota-check">ตรวจเวอร์ชันตอนนี้</button>
                 <button class="btn primary small" type="button" id="ota-install" disabled>ติดตั้งเวอร์ชันใหม่</button>
               </div>
             </div>
-          `)}
+          `, { help: 'ota', about: 'ติดตั้งระบบเวอร์ชันใหม่ (hub หน้าเว็บ และหุ่น) ผ่านอินเทอร์เน็ต ไม่ต้องเสียบสาย ป้ายเขียว = ล่าสุดแล้ว ป้ายเหลือง = มีเวอร์ชันใหม่' })}
           ${sec('system', 'อินเทอร์เน็ต (ดูสดผ่านเว็บ)', `
             <div class="stack">
               <div id="cloud-status" class="stack-sm"></div>
               <form id="cloud-form" class="stack">
-                <label class="toggle"><input type="checkbox" id="cloud-on"> เปิดใช้: hub ต่อ WiFi ร้านแล้วส่งเกมขึ้นเว็บ</label>
-                <label class="field">ชื่อ WiFi ร้าน (2.4 GHz)<input type="text" id="cloud-ssid" maxlength="32" autocomplete="off"></label>
+                <label class="toggle"><input type="checkbox" id="cloud-on"> เปิดใช้อินเทอร์เน็ต</label>
+                <label class="field">ชื่อ WiFi ร้าน (ต้องเป็น 2.4 GHz · 5 GHz ใช้ไม่ได้)<input type="text" id="cloud-ssid" maxlength="32" autocomplete="off"></label>
                 <label class="field">รหัส WiFi ร้าน<input type="password" id="cloud-pass" maxlength="63" autocomplete="new-password"></label>
-                <label class="field">อีเมลบัญชี hub ใน Firebase<input type="email" id="cloud-email" maxlength="96" autocomplete="off"></label>
+                <label class="field">อีเมลบัญชี hub (ได้จากผู้ติดตั้งระบบ)<input type="email" id="cloud-email" maxlength="96" autocomplete="off"></label>
                 <label class="field">รหัสผ่านบัญชี hub<input type="password" id="cloud-secret" maxlength="96" autocomplete="new-password"></label>
-                <p class="muted small">ช่องรหัสที่เว้นว่างจะใช้รหัสเดิม · บันทึกแล้วต้องรีสตาร์ท hub · hub จะย้ายไปใช้ช่องสัญญาณเดียวกับ WiFi ร้าน</p>
+                <p class="muted small">ช่องรหัสที่เว้นว่าง = ใช้รหัสเดิม · บันทึกแล้วต้องรีสตาร์ท hub</p>
                 <button class="btn" type="submit">บันทึก</button>
               </form>
             </div>
-          `)}
+          `, { help: 'cloud', about: 'ให้ hub ต่อ WiFi ร้านที่มีอินเทอร์เน็ต เพื่อส่งผลเกมขึ้นเว็บ ลูกค้าดูเกมสดและประวัติจากมือถือได้ทุกที่ และใช้รับอัปเดตระบบ' })}
           ${sec('system', 'ฮาร์ดแวร์ไฟและเซนเซอร์', `
             <form id="hw-form" class="stack">
-              <label class="field">Lockout หลังยิงโดน (ms) <input type="number" min="20" max="1000" id="hw-lock" required></label>
-              <label class="field">หน้าต่างตัดสินโซน (ms) <input type="number" min="2" max="30" id="hw-arb" required></label>
-              <label class="field">ความสว่างไฟ (10–255) <input type="number" min="10" max="255" id="hw-bri" required></label>
-              <label class="field">ลำดับสีของโมดูลไฟ
+              <label class="field">เวลาพักหลังยิงโดน (มิลลิวินาที): ช่วงนี้ไม่นับซ้ำ กันนัดเดียวนับเป็น 2 ครั้ง <input type="number" min="20" max="1000" id="hw-lock" required></label>
+              <label class="field">เวลาตัดสินว่าโดนจุดไหน (มิลลิวินาที): ถ้าเซนเซอร์หลายจุดรับแรงพร้อมกัน ระบบรอเท่านี้แล้วเลือกจุดที่แรงที่สุด <input type="number" min="2" max="30" id="hw-arb" required></label>
+              <label class="field">ความสว่างไฟ (10–255 ยิ่งมากยิ่งสว่าง) <input type="number" min="10" max="255" id="hw-bri" required></label>
+              <label class="field">ลำดับสีของไฟ LED: ถ้าทดสอบไฟสีเขียวแต่ติดเป็นสีอื่น ให้เปลี่ยนค่านี้
                 <select id="hw-order">${COLOR_ORDERS.map((o) => `<option>${o}</option>`).join('')}</select>
               </label>
               <label class="field">ความเร็วสัญญาณไฟ
-                <select id="hw-khz"><option value="800">800 kHz (ปกติ)</option><option value="400">400 kHz (รุ่นเก่า)</option></select>
+                <select id="hw-khz"><option value="800">800 kHz (ปกติ)</option><option value="400">400 kHz (ไฟรุ่นเก่าที่ระบุ 400 kHz เท่านั้น)</option></select>
               </label>
               <button class="btn primary" type="submit">บันทึกและส่งไปที่หุ่น</button>
             </form>
-          `)}` : ''}
+          `, { help: 'hardware', about: 'ค่าของไฟ LED และเซนเซอร์ที่ส่งไปที่หุ่น ผู้ติดตั้งตั้งไว้ให้แล้ว ปกติไม่ต้องแก้ ถ้าไม่แน่ใจอย่าเปลี่ยน' })}` : ''}
         </div>
         <div class="links"><a class="btn ghost" href="#home">หน้าแรก</a></div>`;
     },
@@ -4531,7 +4883,6 @@
       });
       $('#pay-image-box', root)?.addEventListener('click', (ev) => {
         const act = ev.target.closest('[data-pay-image]')?.dataset.payImage;
-        if (act === 'pick') $('#pay-image-file', root).click();
         if (act === 'delete') {
           Dialog.confirm('ลบรูปรับเงิน?', { text: 'ลูกค้าจะไม่เห็นรูปนี้ที่หน้าชำระเงิน', ok: 'ลบรูป', danger: true }).then(
             (yes) => yes && send({ t: 'pay_image_delete' }),
@@ -4607,7 +4958,11 @@
         $$('#pin-change input').forEach((i) => (i.value = ''));
       });
       $('#backup-btn', root)?.addEventListener('click', () => DataIO.backup());
-      $('#restore-file', root)?.addEventListener('change', (ev) => ($('#restore-btn').disabled = !ev.target.files?.length));
+      $('#restore-file', root)?.addEventListener('change', (ev) => {
+        const f = ev.target.files?.[0];
+        $('#restore-btn').disabled = !f;
+        $('#restore-name').textContent = f ? f.name : 'ยังไม่ได้เลือกไฟล์';
+      });
       $('#restore-btn', root)?.addEventListener('click', () => DataIO.restore($('#restore-file').files?.[0]));
       // Destructive: the admin types a word to confirm, not just a tap on OK.
       $$('[data-wipe]', root).forEach((b) =>
@@ -4787,7 +5142,13 @@
             </div>
           </details>
           <details class="card" open>
+            <summary>ปัญหาล่าสุดที่สนาม</summary>
+            <p class="muted small">error ที่ hub ตอบกลับมือถือในร้าน (ลูกค้าและพนักงาน) · 12 รายการล่าสุดนับตั้งแต่ hub เปิดเครื่อง</p>
+            <div id="dev-problems" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
+          </details>
+          <details class="card" open>
             <summary>คำสั่งล่าสุด</summary>
+            <p class="muted small">คำสั่งที่สั่งจากหน้านี้ กดแต่ละรายการเพื่อดูรายละเอียด</p>
             <div id="dev-log" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
             <button class="btn small ghost" type="button" data-wipe="log">ล้าง log คำสั่ง</button>
           </details>
@@ -4911,7 +5272,7 @@
       try {
         const [status, log, queue] = await Promise.all([
           CloudAuth.db('admin/status'),
-          CloudAuth.db('admin/log', {}, '&orderBy=%22$key%22&limitToLast=15'),
+          CloudAuth.db('admin/log', {}, '&orderBy=%22$key%22&limitToLast=30'),
           CloudAuth.db('admin/q'),
         ]);
         if (route() !== 'admin' || !$('#dev-sys')) return;
@@ -4919,13 +5280,15 @@
         if (status) {
           S.ota = status.ota ?? null;
           S.cloud = status.cloud ?? null;
-          S.nodesDetail = status.nodes?.nodes ?? [];
+          S.nodesDetail = cleanNodes(status.nodes?.nodes);
+          S.radio = cleanRadio(status.nodes?.radio);
         }
         this.updateOta();
         this.updateCloud();
         this.updateNodes();
         this.drawDevSys(status, Object.keys(queue ?? {}).filter((k) => k !== '_now').length);
         this.drawDevLog(log);
+        this.drawDevProblems(status);
       } catch (err) {
         const box = $('#dev-sys');
         if (box) box.innerHTML = `<span class="small" style="color:var(--blood)">อ่านสถานะไม่ได้ (${esc(err.message)}) ตรวจว่า publish rules ล่าสุดแล้ว</span>`;
@@ -4945,13 +5308,26 @@
       box.innerHTML = `
         <div class="row">
           ${tag(age < 90, `สถานะเมื่อ ${age < 60 ? `${age} วิ` : fmtUptime(age)} ที่แล้ว`)}
-          <span class="tag">fw ${esc(y.fw)} #${y.build}</span>
+          <span class="tag">fw ${esc(y.fw)} #${esc(y.build)}</span>
           ${tag(y.storage_ok, y.storage_ok ? 'หน่วยความจำ OK' : 'หน่วยความจำมีปัญหา')}
           ${tag(y.radio_ok, y.radio_ok ? 'วิทยุ OK' : 'วิทยุมีปัญหา')}
           ${pending ? `<span class="tag warn">รอ hub รับ ${pending} คำสั่ง</span>` : ''}
         </div>
-        <span class="muted small num">เปิดมา ${fmtUptime(y.uptime_s)} · รีสตาร์ทล่าสุดเพราะ ${esc(y.reset)} · RAM ว่าง ${kb(y.heap)} (ต่ำสุด ${kb(y.heap_min)}, ก้อนใหญ่สุด ${kb(y.heap_block)}) · PSRAM ${kb(y.psram)} · ผู้ดูแลที่สนาม ${y.admins} เครื่อง</span>
+        <span class="muted small num">เปิดมา ${fmtUptime(y.uptime_s)} · รีสตาร์ทล่าสุดเพราะ ${esc(y.reset)} · RAM ว่าง ${kb(y.heap)} (ต่ำสุด ${kb(y.heap_min)}, ก้อนใหญ่สุด ${kb(y.heap_block)}) · PSRAM ${kb(y.psram)} · ผู้ดูแลที่สนาม ${esc(y.admins)} เครื่อง</span>
         ${st.storage ? `<span class="muted small">ประวัติในเครื่อง ${st.storage.flash?.games ?? '-'} เกม · SD ${st.storage.sd?.mounted ? 'พร้อมใช้' : 'ไม่พบ'}</span>` : ''}`;
+    },
+    // Shared by the command log and the problem list: what the hub was doing then.
+    devCtx(c) {
+      if (!c) return '';
+      const parts = [
+        c.build != null && `fw #${c.build}`,
+        c.up_s != null && `เปิดมา ${fmtUptime(c.up_s)}`,
+        c.heap != null && `RAM ว่าง ${Math.round(c.heap / 1024)} KB`,
+        c.game && `เกม ${c.game}`,
+        c.busy && `ไม่ว่าง: ${c.busy}`,
+        c.admins != null && `ผู้ดูแลที่สนาม ${c.admins}`,
+      ].filter(Boolean);
+      return parts.length ? `<span class="muted small num">${esc(parts.join(' · '))}</span>` : '';
     },
     drawDevLog(log) {
       const box = $('#dev-log');
@@ -4961,14 +5337,73 @@
         box.innerHTML = '<span class="muted small">ยังไม่มีคำสั่ง</span>';
         return;
       }
+      const open = new Set($$('details[data-log]', box).filter((d) => d.open).map((d) => d.dataset.log));
       const text = (r) => r?.msg ?? (r?.t === 'ota' ? `OTA: ${r.step || r.phase}${r.error ? ` · ${r.error}` : ''}` : r?.t ?? '');
+      const time = (ms) => (ms ? new Date(ms).toLocaleTimeString('th-TH') : '');
       box.innerHTML = rows
-        .map(([, e]) => {
-          const when = e.done ? new Date(e.done).toLocaleTimeString('th-TH') : '';
-          const replies = (e.replies ?? []).map(text).filter(Boolean).join(' · ');
-          return `<div class="row"><span class="tag ${e.ok ? 'ok' : 'bad'}">${esc(e.t)}</span><span class="small">${esc(replies || (e.ok ? 'ทำแล้ว' : 'ไม่สำเร็จ'))}</span><span class="spacer"></span><span class="muted small">${when}</span></div>`;
+        .map(([id, e]) => {
+          const replies = e.replies ?? [];
+          const summary = replies.map(text).filter(Boolean).join(' · ');
+          const errors = replies.filter((r) => r?.t === 'error');
+          const wait = e.at && e.done ? Math.max(0, Math.round((e.done - e.at) / 1000)) : null;
+          return `<details class="dev-entry" data-log="${esc(id)}" ${open.has(id) ? 'open' : ''}>
+            <summary class="row">
+              <span class="tag ${e.ok ? 'ok' : 'bad'}">${esc(e.t)}</span>
+              <span class="small">${esc(summary || (e.ok ? 'ทำแล้ว' : 'ไม่สำเร็จ'))}</span>
+              <span class="spacer"></span>
+              <span class="muted small">${time(e.done)}</span>
+            </summary>
+            <div class="stack-sm">
+              <span class="small">ส่ง ${esc(time(e.at) || '-')}${wait != null ? ` · hub รับและทำเสร็จใน ${wait} วิ` : ''}${e.by ? ` · โดย ${esc(e.by)}` : ''}</span>
+              ${e.args ? `<span class="small">ค่าที่ส่ง <code>${esc(e.args)}</code></span>` : ''}
+              ${errors.map((r) => `<span class="small" style="color:var(--blood)">error <code>${esc(r.code ?? '?')}</code> ${esc(r.msg ?? '')}</span>`).join('')}
+              ${this.devCtx(e.ctx)}
+              ${!e.ctx ? '<span class="muted small">(hub เฟิร์มแวร์เก่า ไม่ได้ส่งรายละเอียดตอนทำคำสั่ง)</span>' : ''}
+              <pre class="dev-raw">${esc(JSON.stringify(e, null, 1))}</pre>
+            </div>
+          </details>`;
         })
         .join('');
+    },
+    drawDevProblems(st) {
+      const box = $('#dev-problems');
+      if (!box) return;
+      if (!st?.sys) {
+        box.innerHTML = '<span class="muted small">ยังไม่มีสถานะจาก hub</span>';
+        return;
+      }
+      if (!('problems' in st)) {
+        box.innerHTML = '<span class="muted small">hub เฟิร์มแวร์นี้ยังไม่ส่งรายการปัญหา (ต้องอัปเดตก่อน)</span>';
+        return;
+      }
+      const list = [...(st.problems ?? [])].reverse();
+      const total = st.problems_total ?? list.length;
+      if (!list.length) {
+        box.innerHTML = '<span class="tag ok">ไม่มี error ตั้งแต่ hub เปิดเครื่อง</span>';
+        return;
+      }
+      // "Since" is from uptime when the hub has no wall clock (no phone has told it the time yet).
+      const nowUp = st.sys.uptime_s ?? 0;
+      const when = (p) => (p.at ? new Date(p.at).toLocaleString('th-TH') : `${fmtUptime(Math.max(0, nowUp - p.up_s))} ก่อนสถานะนี้`);
+      box.innerHTML = `
+        ${total > list.length ? `<span class="muted small">ทั้งหมด ${esc(total)} ครั้ง แสดง ${list.length} ครั้งล่าสุด</span>` : ''}
+        ${list
+          .map(
+            (p) => `<details class="dev-entry">
+              <summary class="row">
+                <span class="tag bad">${esc(p.cmd)}</span>
+                <span class="small">${esc(p.msg || p.code)}</span>
+                <span class="spacer"></span>
+                <span class="muted small">${esc(p.role)}</span>
+              </summary>
+              <div class="stack-sm">
+                <span class="small">${esc(when(p))} · error <code>${esc(p.code)}</code></span>
+                ${p.args ? `<span class="small">ค่าที่ส่ง <code>${esc(p.args)}</code></span>` : ''}
+                ${this.devCtx({ up_s: p.up_s, heap: p.heap, game: p.game })}
+              </div>
+            </details>`,
+          )
+          .join('')}`;
     },
 
     // One line per thing that can stop the range: mannequins, SD card, cloud, payments.
@@ -5069,12 +5504,15 @@
       const box = $('#pay-image-box');
       const p = S.settings?.pricing;
       if (!box || !p) return;
-      box.innerHTML = p.pay_image
-        ? `<img class="pay-img admin" src="${esc(payImageUrl(p))}" alt="รูปรับเงิน">
-           <div class="row"><button class="btn small" type="button" data-pay-image="pick">เปลี่ยนรูป</button>
-             <button class="btn ghost small" type="button" data-pay-image="delete">ลบรูป</button></div>`
-        : `<div class="row"><button class="btn small" type="button" data-pay-image="pick">อัปโหลดรูป</button>
-             <span class="muted small">ยังไม่มีรูป</span></div>`;
+      // A label, not a scripted click: some phone browsers ignore input.click() on a hidden input.
+      const pick = (text) => `<label class="btn small" for="pay-image-file" role="button" tabindex="0">${text}</label>`;
+      box.innerHTML = `${
+        p.pay_image
+          ? `<img class="pay-img admin" src="${esc(payImageUrl(p))}" alt="รูปรับเงิน">
+             <div class="row">${pick('เปลี่ยนรูป')}
+               <button class="btn ghost small" type="button" data-pay-image="delete">ลบรูป</button></div>`
+          : `<div class="row">${pick('อัปโหลดรูป')}<span class="muted small">ยังไม่มีรูป</span></div>`
+      }${captiveHint()}`;
     },
     async uploadPayImage(file) {
       let blob;
@@ -5272,6 +5710,7 @@
              <span class="muted small">${needs ? 'มีเวอร์ชันใหม่ให้ติดตั้ง' : 'เป็นเวอร์ชันล่าสุดแล้ว'} · ตรวจเมื่อ ${o.checked_ago_s < 60 ? 'เมื่อสักครู่' : `${Math.round(o.checked_ago_s / 60)} นาทีที่แล้ว`}</span>`
           : `<span class="muted small">${o.wifi ? (o.phase === 'checking' ? 'กำลังตรวจ…' : 'ยังไม่ได้ตรวจเวอร์ชัน') : 'hub ยังไม่ได้ต่อ WiFi ร้าน ตรวจเวอร์ชันไม่ได้'}</span>`}
         ${o.step ? `<div class="stack-sm"><b class="small">${esc(o.step)}${working && o.percent ? ` ${o.percent}%` : ''}</b>${working ? `<div class="progress"><i style="width:${o.percent}%"></i></div>` : ''}</div>` : ''}
+        ${o.rollback_build ? `<span class="small" style="color:var(--blood)">เฟิร์มแวร์ #${o.rollback_build} ถูกย้อนกลับอัตโนมัติ: ${esc(o.rollback_reason || '')}</span>` : ''}
         ${o.notice ? `<span class="small" style="color:var(--amber)">${esc(o.notice)}</span>` : ''}
         ${o.error ? `<span class="small" style="color:var(--blood)">${esc(o.error)}</span>` : ''}`;
       if (install) install.disabled = !o.supported || !needs || working || o.phase === 'checking' || gameActive();
@@ -5305,7 +5744,7 @@
       if (!box) return;
       const simBox = $('#sim-nodes');
       if (simBox) simBox.checked = S.nodesDetail.some((x) => x.sim);
-      box.innerHTML = [1, 2]
+      box.innerHTML = this.radioHtml() + [1, 2]
         .map((id) => {
           const n = S.nodesDetail.find((x) => x.id === id);
           if (n?.sim) {
@@ -5316,15 +5755,18 @@
             return `<div class="node-row"><div class="node-head"><b>หุ่น ${id}</b><span class="tag bad">ยังไม่เคยเชื่อมต่อ</span></div>
               <span class="muted small">เสียบไฟหุ่น แล้วดูว่าไฟโซน 1 กระพริบสีฟ้า (กำลังหา hub)</span></div>`;
           }
-          const signal = n.rssi > -60 ? 'ok' : n.rssi > -75 ? 'warn' : 'bad';
+          const q = linkQuality(n);
           return `<div class="node-row">
             <div class="node-head">
               <b>หุ่น ${id}</b>
               <span class="tag ${n.online ? 'ok' : 'bad'}">${n.online ? 'ออนไลน์' : 'ขาดการเชื่อมต่อ'}</span>
-              <span class="tag ${signal}">สัญญาณ ${n.rssi} dBm</span>
+              ${n.online ? `<span class="tag ${q.signal}">สัญญาณ ${n.rssi} dBm · ${q.label}</span>` : ''}
+              ${q.stable === null ? '' : `<span class="tag ${q.stable ? 'ok' : 'warn'}">${q.stable ? 'เชื่อมต่อนิ่ง' : 'เชื่อมต่อไม่นิ่ง'}</span>`}
               ${n.calibrated ? '' : '<span class="tag warn">ยังไม่ calibrate</span>'}
               ${n.tuning ? '<span class="tag warn">โหมดจูน</span>' : ''}
             </div>
+            ${q.stats ? `<span class="muted small num">${q.stats}</span>` : ''}
+            ${q.advice.map((a) => `<span class="small" style="color:var(--amber)">${a}</span>`).join('')}
             <span class="muted small">เปิดมา ${fmtUptime(n.uptime_s)} · firmware ${esc(n.fw)} · ตรวจจับได้ ${n.hits} ครั้ง</span>
             <span class="muted small num">noise: ${n.noise.join(' / ')} · baseline: ${n.baseline.join(' / ')}</span>
             <div class="row">
@@ -5338,6 +5780,39 @@
       const live = $('#tune-live');
       const n = S.nodesDetail.find((x) => x.id === S.tuneNode);
       if (live && n) live.checked = n.tuning;
+    },
+
+    // The hub's channel and how crowded it is, from its boot-time scan.
+    radioHtml() {
+      const r = S.radio;
+      if (!r?.count) return '';
+      const ch = r.channel;
+      // A channel overlaps the two either side of it: count those networks too.
+      const near = (c) => {
+        let n = 0;
+        let top = 0;
+        for (let k = Math.max(1, c - 2); k <= Math.min(13, c + 2); k++) {
+          n += r.count[k - 1] ?? 0;
+          const sdb = r.strongest[k - 1] ?? 0;
+          if (sdb && (!top || sdb > top)) top = sdb;
+        }
+        return { n, top };
+      };
+      const here = near(ch);
+      const best = [1, 6, 11].map((c) => ({ c, ...near(c) })).sort((a, b) => a.n - b.n || (a.top || -100) - (b.top || -100))[0];
+      const busy = here.n >= 4 || (here.top && here.top > -60);
+      const better = best.c !== ch && best.n + 2 <= here.n;
+      return `<div class="node-row">
+        <div class="node-head"><b>ช่อง WiFi ของ hub: ${ch}</b>
+          <span class="tag ${busy ? 'warn' : 'ok'}">${here.n ? `WiFi อื่นในช่องนี้และช่องติดกัน ${here.n} เครือข่าย${here.top ? ` (แรงสุด ${here.top} dBm)` : ''}` : 'ไม่มี WiFi อื่นรบกวน'}</span>
+        </div>
+        ${better
+          ? r.forced
+            ? `<span class="small" style="color:var(--amber)">ช่องนี้ตามเราเตอร์ร้าน (เปิดอินเทอร์เน็ตอยู่) ถ้าหุ่นหลุดบ่อย ให้ตั้งเราเตอร์ร้านไปช่อง ${best.c} (มี ${best.n} เครือข่าย) แล้วรีสตาร์ท hub</span>`
+            : `<span class="small" style="color:var(--amber)">แนะนำเปลี่ยนเป็นช่อง ${best.c} (มี WiFi อื่น ${best.n} เครือข่าย) ที่หัวข้อ "WiFi, PIN และระบบ" แล้วรีสตาร์ท hub หุ่นจะหา hub ในช่องใหม่เอง</span>`
+          : ''}
+        <span class="muted small">สแกนตอน hub เปิดเครื่อง · ช่อง 1: ${near(1).n} · ช่อง 6: ${near(6).n} · ช่อง 11: ${near(11).n} เครือข่าย</span>
+      </div>`;
     },
 
     updateBars() {
@@ -5390,7 +5865,7 @@
               <tr><th>แนะนำ threshold</th>${x.suggested.map((v) => `<td><b>${v}</b></td>`).join('')}<td></td></tr>
             </tbody></table></div>
           <p class="muted small">อัตราส่วน = สัญญาณโซนที่ยิง ÷ สัญญาณสูงสุดของโซนข้าง ๆ ควร ≥ 3× ถ้าต่ำกว่านั้น (สีแดง) ให้ตรวจยางกันสั่นและขอบแผ่นที่อาจชนกัน</p>
-          ${can(ROLE.manager) ? '<button class="btn primary" type="button" id="xt-apply">ใช้ค่า threshold ที่แนะนำ</button>' : '<p class="muted small">ให้ผู้จัดการกด "ใช้ค่า threshold ที่แนะนำ"</p>'}`;
+          ${can(ROLE.manager) ? '<button class="btn primary" type="button" id="xt-apply">ใช้ค่าที่แนะนำ</button>' : '<p class="muted small">ให้ผู้จัดการหรือเจ้าของกด "ใช้ค่าที่แนะนำ"</p>'}`;
       } else {
         status.textContent = 'ยกเลิกการทดสอบแล้ว';
         report.innerHTML = '';
@@ -5453,5 +5928,6 @@
   } else {
     hub = new HubSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     boot();
+    VersionLock.load();
   }
 })();

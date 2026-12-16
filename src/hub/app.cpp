@@ -113,6 +113,11 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   h.onHello = [this](uint8_t node, const proto::HelloMsg& m) { onHello(node, m); };
   h.onHit = [this](uint8_t node, const proto::HitMsg& m, uint32_t nowMs) { onHit(node, m, nowMs); };
   h.onHeartbeat = [this](uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi) { onHeartbeat(node, m, rssi); };
+  h.onSeen = [this](uint8_t node) {
+    const bool wasOnline = registry_.node(node).online;
+    registry_.touch(node, millis());
+    if (!wasOnline) ++nodesRev_;
+  };
   h.onPeaks = [this](uint8_t node, const proto::PeaksMsg& m) { onPeaks(node, m); };
   h.onOtaStatus = [this](uint8_t node, const proto::OtaStatusMsg& m) { ota_.onNodeStatus(node, m); };
   // Both callbacks run on other tasks and must never block them.
@@ -188,7 +193,10 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
         reply(e.clientId, msg::error("bad_json", "รูปแบบคำสั่งไม่ถูกต้อง"));
         break;
       }
-      onCommand(e.clientId, doc.as<JsonObjectConst>(), nowMs);
+      const JsonObjectConst cmd = doc.as<JsonObjectConst>();
+      phoneCmd_ = &cmd;
+      onCommand(e.clientId, cmd, nowMs);
+      phoneCmd_ = nullptr;
       break;
     }
   }
@@ -273,7 +281,7 @@ const char* App::busyReason() const {
 }
 
 void App::tickOta(uint32_t nowMs) {
-  ota_.confirmBoot(storageOk_ && radioOk_, nowMs);
+  ota_.confirmBoot(storageOk_, radioOk_, nowMs);
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     const NodeStatus& n = registry_.node(node);
     ota_.setNode(node, n.online && !n.simulated, n.build);
@@ -343,6 +351,7 @@ void App::reply(uint32_t client, const String& m) {
   if (client == kCloudClient) {
     if (cloudReplies_.size() < 8) cloudReplies_.push_back(m);
   } else {
+    if (m.startsWith("{\"t\":\"error\"")) noteProblem(client, m);
     web_.sendTo(client, m);
   }
 }
@@ -360,6 +369,40 @@ bool cloudAllowed(const char* type) {
     if (strcmp(type, t) == 0) return true;
   }
   return false;
+}
+
+// A command's arguments for the developer log: secrets masked, kept short.
+String logArgs(JsonObjectConst cmd) {
+  static const char* const kSkip[] = {"t", "by", "at", "epoch_ms"};
+  // Whole objects that hold passwords, and fields that identify a customer (last4 is
+  // what staff check before resetting a member PIN; q may be a phone number).
+  static const char* const kHidden[] = {"wifi", "cloud", "last4", "q"};
+  // Any key containing these is a secret, whatever the command calls it (pin, new_pin, ap_password...).
+  static const char* const kSecretPart[] = {"pin", "pass", "secret", "token", "key"};
+  JsonDocument out;
+  for (JsonPairConst kv : cmd) {
+    const char* k = kv.key().c_str();
+    bool skip = false, secret = false;
+    for (const char* x : kSkip) skip = skip || strcmp(k, x) == 0;
+    for (const char* x : kHidden) secret = secret || strcmp(k, x) == 0;
+    for (const char* x : kSecretPart) secret = secret || strstr(k, x) != nullptr;
+    if (skip) continue;
+    if (secret) {
+      out[k] = "***";
+    } else {
+      out[k] = kv.value();
+    }
+  }
+  if (out.isNull()) return "";
+  String s;
+  serializeJson(out, s);
+  if (s.length() > 200) {
+    // Cut on a character boundary: half a Thai letter is invalid UTF-8 and the cloud rejects the write.
+    unsigned cut = 197;
+    while (cut > 0 && (static_cast<uint8_t>(s[cut]) & 0xC0) == 0x80) --cut;
+    s = s.substring(0, cut) + "...";
+  }
+  return s;
 }
 
 const char* resetReason() {
@@ -397,16 +440,58 @@ void App::runCloudCommands(uint32_t nowMs) {
     adminStatusDue_ = true;
     if (strcmp(type, "status") == 0) continue;  // just wakes up the dev session: no log entry
 
-    String log = String("{\"t\":\"") + (parsed && cloudAllowed(type) ? type : "?") + "\",\"done\":{\".sv\":\"timestamp\"},\"replies\":[";
-    for (size_t r = 0; r < cloudReplies_.size(); ++r) {
-      if (r > 0) log += ",";
-      log += cloudReplies_[r];
-      if (cloudReplies_[r].startsWith("{\"t\":\"error\"")) ok = false;
+    JsonDocument entry;
+    entry["t"] = type;  // a refused one too: the developer needs to see what was tried
+    entry["done"][".sv"] = "timestamp";
+    if (parsed) {
+      if (doc["at"].is<double>()) entry["at"] = doc["at"];  // when it was sent: done - at = waiting time
+      if (doc["by"].is<const char*>()) entry["by"] = doc["by"];
+      const String args = logArgs(doc.as<JsonObjectConst>());
+      if (args.length()) entry["args"] = args;
     }
-    log += String("],\"ok\":") + (ok ? "true" : "false") + "}";
+    addContext(entry["ctx"].to<JsonObject>(), nowMs);
+    JsonArray replies = entry["replies"].to<JsonArray>();
+    for (const String& r : cloudReplies_) {
+      replies.add(serialized(r));
+      if (r.startsWith("{\"t\":\"error\"")) ok = false;
+    }
+    entry["ok"] = ok;
+    String log;
+    serializeJson(entry, log);
     cloud_.publishLog(c.id, log);
     cloudReplies_.clear();
   }
+}
+
+void App::addContext(JsonObject o, uint32_t nowMs) const {
+  o["build"] = kFirmwareBuild;
+  o["up_s"] = nowMs / 1000;
+  o["heap"] = ESP.getFreeHeap();
+  o["game"] = toString(engine_.state());
+  if (const char* busy = busyReason()) o["busy"] = busy;
+  o["admins"] = admins_.size();
+}
+
+void App::noteProblem(uint32_t client, const String& reply) {
+  const uint32_t nowMs = millis();
+  ++problemsTotal_;
+  if (problems_.size() >= kMaxProblems) problems_.erase(problems_.begin());
+  Problem p;
+  p.epochMs = epochNow(nowMs);
+  p.upS = nowMs / 1000;
+  p.cmd = phoneCmd_ ? String((*phoneCmd_)["t"] | "?") : String("-");
+  if (phoneCmd_) p.args = logArgs(*phoneCmd_);
+  const Role r = roleOf(client);
+  p.role = r == Role::None ? "ลูกค้า" : roleName(r);
+  JsonDocument d;
+  if (deserializeJson(d, reply) == DeserializationError::Ok) {
+    p.code = d["code"] | "";
+    p.msg = d["msg"] | "";
+  }
+  p.game = toString(engine_.state());
+  p.heap = ESP.getFreeHeap();
+  problems_.push_back(std::move(p));
+  if (cloud_.devSession()) adminStatusDue_ = true;  // a developer is watching: show it now
 }
 
 // Hub health for developers at /admin/status (admins only): the same messages the
@@ -441,6 +526,25 @@ void App::publishAdminStatus(uint32_t nowMs) {
   s += ",\"cloud\":" + msg::cloudStatus(cloud_.status());
   s += ",\"storage\":" +
        msg::storageStatus(storage::dataUsage(), history_.count(), HistoryStore::kKeep, archive_.status());
+  {
+    JsonDocument pd;
+    JsonArray arr = pd.to<JsonArray>();
+    for (const Problem& p : problems_) {
+      JsonObject o = arr.add<JsonObject>();
+      if (p.epochMs) o["at"] = p.epochMs;
+      o["up_s"] = p.upS;
+      o["cmd"] = p.cmd;
+      if (p.args.length()) o["args"] = p.args;
+      o["role"] = p.role;
+      o["code"] = p.code;
+      o["msg"] = p.msg;
+      o["game"] = p.game;
+      o["heap"] = p.heap;
+    }
+    String pj;
+    serializeJson(pd, pj);
+    s += ",\"problems\":" + pj + ",\"problems_total\":" + String(problemsTotal_);
+  }
   s += "}";
   cloud_.publishAdminStatus(s);
 }

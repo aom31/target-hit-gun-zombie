@@ -1,5 +1,6 @@
 #include "messages.h"
 
+#include "channel_survey.h"
 #include "cloud_config.h"
 
 namespace tr::hub::msg {
@@ -62,6 +63,9 @@ String hello(const HubSettings& s, bool admin) {
   JsonDocument doc;
   doc["t"] = "hello";
   doc["fw"] = kFirmwareVersion;
+  // The page compares this with its own build.txt and locks itself when they differ
+  // (a hub firmware rolled back under a new web UI). Hubs before this send none.
+  doc["build"] = kFirmwareBuild;
   doc["admin"] = admin;
   doc["zones"] = kZoneCount;
   doc["lanes"] = kLaneCount;
@@ -306,6 +310,11 @@ String nodesDetail(const NodeRegistry& nodes, const HubSettings& s) {
     o["sim"] = n.simulated;
     o["seen"] = n.everSeen;
     o["rssi"] = n.rssi;
+    o["rssi_raw"] = n.rssiRaw;
+    o["rssi_min"] = NodeRegistry::recentRssiMin(n);
+    o["rssi_max"] = NodeRegistry::recentRssiMax(n);
+    o["gap_ms"] = NodeRegistry::recentGapMs(n);
+    o["drops"] = n.drops;
     o["uptime_s"] = n.uptimeS;
     o["hits"] = n.hitCount;
     o["fw"] = String(n.fw[0]) + "." + n.fw[1] + "." + n.fw[2];
@@ -316,6 +325,19 @@ String nodesDetail(const NodeRegistry& nodes, const HubSettings& s) {
     array5(o, "noise", n.noise);
     array5(o, "threshold", s.nodes[nodeIdToLane(id)].threshold);
     o["zones_enabled"] = s.nodes[nodeIdToLane(id)].zonesEnabled;
+  }
+  // The radio's surroundings (channel_survey.h): why links drop with no wall in the way.
+  const ChannelSurvey& cs = channelSurvey();
+  if (cs.done) {
+    JsonObject radio = doc["radio"].to<JsonObject>();
+    radio["channel"] = cs.current;
+    radio["forced"] = cs.forced;
+    JsonArray count = radio["count"].to<JsonArray>();
+    JsonArray strongest = radio["strongest"].to<JsonArray>();
+    for (uint8_t ch = 1; ch <= 13; ++ch) {
+      count.add(cs.count[ch]);
+      strongest.add(cs.strongest[ch]);
+    }
   }
   return serialize(doc);
 }
@@ -377,6 +399,8 @@ String ota(const OtaManager::Status& s) {
   doc["percent"] = s.percent;
   doc["error"] = s.error;
   doc["notice"] = s.notice;
+  doc["rollback_build"] = s.rollbackBuild;
+  doc["rollback_reason"] = s.rollbackReason;
   JsonArray nodes = doc["nodes"].to<JsonArray>();
   for (uint8_t i = 0; i < kLaneCount; ++i) {
     JsonObject o = nodes.add<JsonObject>();
