@@ -425,6 +425,10 @@
     'จาก #{a} เป็น #{b}': 'from #{a} to #{b}',
     'เอาคืน': 'Take it back',
     'ไปที่สนามแล้วเอาอันดับคืนมา!': 'Come to the range and take your place back!',
+    // Fair boards: members only, names a guest can't take over
+    'เฉพาะสมาชิก': 'Members only',
+    'อันดับนี้นับเฉพาะสมาชิก ชื่อที่แขกพิมพ์เองจึงแอบอ้างไม่ได้ สมัครสมาชิกฟรีที่หน้าเลือกโหมด': 'This board counts members only, so nobody can type someone else\'s name onto it. Sign up free on the game setup page.',
+    'ชื่อนี้เป็นของสมาชิก ⭐ ถ้าเป็นคุณ กด "เข้าสู่ระบบสมาชิก" เกมนี้จะได้นับในอันดับและประวัติของคุณ ถ้าเล่นแบบแขก จะขึ้นเป็นคนละคน': 'A member ⭐ uses this name. If it\'s you, tap "Member sign in" so this game counts on your ranking and history. Played as a guest, it shows as someone else.',
     'เล่นจบ 1 เกม = 10 แต้ม · เกรด S +15 · A +10 · B +6 · C +3 · ชนะดวล +5 · IPSC เคลียร์ครบ = 20': 'Each finished game = 10 points · grade S +15 · A +10 · B +6 · C +3 · duel win +5 · IPSC run cleared = 20',
     'ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด': 'Be the first and your name goes to the top',
     'เลือกสถิติที่อยากล้ม ระบบจะตั้งโหมด ความยาก และเวลาให้เหมือนรอบนั้น ระหว่างเล่นมีแถบบอกว่ายังขาดอีกกี่แต้ม (IPSC บอกเวลาที่ต้องทำให้ได้)': 'Pick a record to beat and the game uses the same rules. A bar shows how many points you still need (IPSC: beat the time).',

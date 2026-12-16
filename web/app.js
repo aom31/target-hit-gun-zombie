@@ -214,6 +214,8 @@
   };
   const zoneName = (z) => t(ZONES[z] ?? '');
   const nameOf = (p) => esc(playerName(p?.name ?? ''));
+  // On boards: members carry a star, so a guest using the same name is told apart.
+  const starName = (p) => `${p?.member ? '⭐ ' : ''}${nameOf(p)}`;
 
   const saved = {
     get(key, fallback) {
@@ -1154,14 +1156,14 @@
       if (p.hits === 0) return 'D';
       return value >= 0.9 ? 'S' : value >= 0.78 ? 'A' : value >= 0.62 ? 'B' : value >= 0.45 ? 'C' : 'D';
     },
-    personalBest(name, category, exceptId) {
-      const mine = this.board(category).filter((r) => r.name === name && r.id !== exceptId);
+    personalBest(row, category, exceptId) {
+      const mine = this.board(category).filter((r) => this.who(r) === this.who(row) && r.id !== exceptId);
       return mine[0] ?? null;
     },
     players() {
       const by = new Map();
       for (const r of this.entries()) {
-        const p = by.get(r.name) ?? { name: r.name, games: 0, best: null, hits: 0, shots: 0, wins: 0, last: 0 };
+        const p = by.get(this.who(r)) ?? { name: r.name, member: r.member, games: 0, best: null, hits: 0, shots: 0, wins: 0, last: 0 };
         p.games += 1;
         p.hits += r.hits;
         p.shots += r.hits + r.wrong;
@@ -1171,7 +1173,7 @@
         if (!p.best || (p.best.time_ms != null && r.time_ms == null) || ((p.best.time_ms == null) === (r.time_ms == null) && this.beats(r, p.best))) {
           p.best = r;
         }
-        by.set(r.name, p);
+        by.set(this.who(r), p);
       }
       return [...by.values()].sort((a, b) => (a.best.time_ms != null) - (b.best.time_ms != null) || this.compare(a.best, b.best));
     },
@@ -1189,8 +1191,14 @@
     inPeriod(r, period) {
       return !period || period === 'all' || (Boolean(r.ts) && r.ts >= this.periodStart(period));
     },
-    // Who a row belongs to: one line per person on a board.
-    who: (r) => `n:${String(r.name ?? '').trim().toLowerCase()}`,
+    // Who a row belongs to: one line per person on a board. A member is their account,
+    // whatever name a guest types; guests are told apart by name only.
+    nameKey: (r) => `n:${String(r.name ?? '').trim().toLowerCase()}`,
+    who(r) {
+      return r.member ? `m:${r.member}` : this.nameKey(r);
+    },
+    // Board filter "members only": prize boards a guest can't sneak onto with a name.
+    membersOnly: (rows, on) => (on ? rows.filter((r) => r.member) : rows),
     // Each person's best row (rows sorted best first).
     bestEach(rows) {
       const seen = new Set();
@@ -1966,7 +1974,7 @@
     const board = Stats.board(category);
     const rank = Stats.rankFor(board, p, game.id);
     const others = board.filter((r) => r.id !== game.id || r.player !== playerIndex);
-    const pb = Stats.personalBest(p.name, category, game.id);
+    const pb = Stats.personalBest(p, category, game.id);
     return { p, category, rank, total: others.length + 1, record: rank === 1 && others.length > 0, pb, grade: Stats.grade(p) };
   }
 
@@ -2350,6 +2358,7 @@
                <button class="btn ghost small" type="button" data-act="guest" data-slot="${i}">${t('เปลี่ยน')}</button></div>`
           : `<input type="text" id="name-${i}" class="name-input" data-slot="${i}" maxlength="16" autocomplete="off"
                value="${esc(st.names[i] ?? '')}" placeholder="${t('ชื่อผู้เล่น (บังคับ ขึ้นในตารางอันดับ)')}">
+             <p class="small name-taken" id="name-taken-${i}" hidden></p>
              ${
                others.length
                  ? `<div class="chips compact">${others
@@ -2473,8 +2482,11 @@
       });
       const panel = $('#players-panel', root);
       panel.addEventListener('input', (ev) => {
-        if (ev.target.classList.contains('name-input')) S.setup.names[Number(ev.target.dataset.slot)] = ev.target.value;
+        if (!ev.target.classList.contains('name-input')) return;
+        S.setup.names[Number(ev.target.dataset.slot)] = ev.target.value;
+        this.checkName(ev.target);
       });
+      $$('.name-input', root).forEach((el) => this.checkName(el));
       panel.addEventListener('click', (ev) => this.onMemberClick(ev, root));
       $('#challenge-box', root).addEventListener('click', (ev) => {
         if (ev.target.id !== 'drop-challenge') return;
@@ -2484,7 +2496,10 @@
       updateStartAvailability();
       this.refreshPrice(root);
       this.showTargets(root);
-      Stats.load().then(refresh);
+      Stats.load().then(() => {
+        refresh();
+        $$('.name-input', root).forEach((el) => this.checkName(el));
+      });
     },
     onMemberClick(ev, root) {
       const btn = ev.target.closest('[data-act]');
@@ -2553,6 +2568,19 @@
                <button class="btn ghost small" type="button" id="drop-challenge">${t('ยกเลิกการท้าทาย')}</button></div>`
           : '';
     },
+  };
+
+  // A guest typing a member's name: still allowed (it is only a name), but say that this
+  // game will count as a guest's, and that signing in is how it counts for the member.
+  Views.setup.checkName = function (input) {
+    const out = $(`#name-taken-${input.dataset.slot}`);
+    if (!out) return;
+    const key = Stats.nameKey({ name: input.value });
+    const taken = Boolean(input.value.trim()) && Stats.entries().some((r) => r.member && Stats.nameKey(r) === key);
+    out.hidden = !taken;
+    out.textContent = taken
+      ? t('ชื่อนี้เป็นของสมาชิก ⭐ ถ้าเป็นคุณ กด "เข้าสู่ระบบสมาชิก" เกมนี้จะได้นับในอันดับและประวัติของคุณ ถ้าเล่นแบบแขก จะขึ้นเป็นคนละคน')
+      : '';
   };
 
   // What the setup screen would cost, per player and in total (the hub prices it again).
@@ -2964,7 +2992,8 @@
     climb(p) {
       const g = S.game;
       const score = p.score;
-      const board = Stats.periodBoard(Stats.categoryOf(g), 'week').filter((r) => Stats.who(r) !== Stats.who(p));
+      // The live state has names only (no member id): leave out rows with this name.
+      const board = Stats.periodBoard(Stats.categoryOf(g), 'week').filter((r) => Stats.nameKey(r) !== Stats.nameKey(p));
       if (!board.length) return { rank: 1, text: t('อันดับ 1 สัปดาห์นี้') };
       const rank = Stats.rankFor(board, { score });
       if (rank === 1) return { rank, text: score > board[0].score ? t('นำอันดับ 1 สัปดาห์นี้!') : t('เสมออันดับ 1') };
@@ -3580,6 +3609,7 @@
             (p) => `<button class="chip" type="button" data-v="${p}" aria-pressed="${p === f.period}">${periodName(p)}</button>`,
           ).join('')}</div>
           ${chips('mode', [[POINTS, `${icon('trophy')} ${t('แต้มสะสม')}`], [1, t('เล่นคนเดียว')], [2, t('ดวล 2 คน')], [IPSC, 'IPSC']], f.mode)}
+          <div class="chips compact" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
           ${
             f.mode === POINTS
               ? ''
@@ -3602,7 +3632,7 @@
         if (chip.dataset.period) f.period = chip.dataset.period;
         else {
           const group = chip.closest('[data-group]').dataset.group;
-          f[group] = group === 'period' ? chip.dataset.v : Number(chip.dataset.v);
+          f[group] = group === 'period' ? chip.dataset.v : group === 'members' ? chip.dataset.v === '1' : Number(chip.dataset.v);
         }
         S.ranking = f;
         saved.set('ranking', f);
@@ -3616,8 +3646,8 @@
       const box = $('#board', root);
       if (f.mode === POINTS) return this.drawPoints(box, f);
       const category = this.category(f);
-      const board = Stats.periodBoard(category, f.period);
-      const allTime = f.period === 'all' ? null : Stats.board(category)[0];
+      const board = Stats.membersOnly(Stats.periodBoard(category, f.period), f.members);
+      const allTime = f.period === 'all' ? null : Stats.membersOnly(Stats.board(category), f.members)[0];
       if (!board.length) {
         box.innerHTML = `<div class="panel stack-sm"><b>${
           allTime ? t('{period} ยังไม่มีใครเล่นโหมดนี้', { period: periodName(f.period) }) : t('ยังไม่มีใครเล่นโหมดนี้')
@@ -3641,12 +3671,18 @@
         <ol class="board-list">${board
           .slice(0, 50)
           .map(
-            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}<small>${whenNo(r)}</small></span>
+            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${starName(r)}<small>${whenNo(r)}</small></span>
               ${r.time_ms != null ? '' : gradeBadge(Stats.grade(r), 'sm')}<span class="num pts">${Stats.value(r)}</span></a></li>`,
           )
           .join('')}</ol>
-        <p class="muted small">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>`;
+        <p class="muted small">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>${this.membersNote(f)}`;
       $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
+    },
+    // Members only: why, and how a guest gets on the board.
+    membersNote(f) {
+      return f.members
+        ? `<p class="muted small">⭐ ${t('อันดับนี้นับเฉพาะสมาชิก ชื่อที่แขกพิมพ์เองจึงแอบอ้างไม่ได้ สมัครสมาชิกฟรีที่หน้าเลือกโหมด')}</p>`
+        : '';
     },
     // Second, first, third: the usual podium order.
     podium(board, href, value, unit) {
@@ -3654,7 +3690,7 @@
         .map((r, i) =>
           r
             ? `<a class="podium-step step-${[2, 1, 3][i]}" href="${href(r)}">
-                 <span class="medal m${[2, 1, 3][i]}">${icon(i === 1 ? 'crown' : 'trophy')}<em>${[2, 1, 3][i]}</em></span><b class="nm">${nameOf(r)}</b>
+                 <span class="medal m${[2, 1, 3][i]}">${icon(i === 1 ? 'crown' : 'trophy')}<em>${[2, 1, 3][i]}</em></span><b class="nm">${starName(r)}</b>
                  <span class="pts num">${value(r)}</span><span class="muted small">${unit(r)}</span></a>`
             : '<span class="podium-step empty"></span>',
         )
@@ -3662,8 +3698,8 @@
     },
     // Season points: every mode on one board, for the period.
     drawPoints(box, f) {
-      const board = Stats.pointsBoard(f.period);
-      const rules = `<p class="muted small">${t(POINT_RULES)}</p>`;
+      const board = Stats.membersOnly(Stats.pointsBoard(f.period), f.members);
+      const rules = `<p class="muted small">${t(POINT_RULES)}</p>${this.membersNote(f)}`;
       if (!board.length) {
         box.innerHTML = `<div class="panel stack-sm"><b>${t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) })}</b>${rules}
           <a class="btn primary" href="#home">${t('เล่นเลย')}</a></div>`;
@@ -3675,7 +3711,7 @@
         <ol class="board-list">${board
           .slice(0, 50)
           .map(
-            (p, i) => `<li><a href="#game/${p.last.id}">${rankChip(i + 1)}<span class="nm">${nameOf(p)}<small>${t('{n} เกม', { n: p.games })}</small></span>
+            (p, i) => `<li><a href="#game/${p.last.id}">${rankChip(i + 1)}<span class="nm">${starName(p)}<small>${t('{n} เกม', { n: p.games })}</small></span>
               <span class="num pts">${p.points}</span></a></li>`,
           )
           .join('')}</ol>
@@ -4256,7 +4292,7 @@
         ? `<ol class="board-list">${players
             .map(
               (p, i) => `<li><a href="#game/${p.best.id}">${rankChip(i + 1)}
-                <span class="nm">${nameOf(p)}<small>${t('{n} เกม', { n: p.games })} · ${t('แม่น {n}%', { n: p.shots ? Math.round((p.hits / p.shots) * 100) : 0 })}${p.wins ? ` · ${t('ชนะ {n}', { n: p.wins })}` : ''}</small></span>
+                <span class="nm">${starName(p)}<small>${t('{n} เกม', { n: p.games })} · ${t('แม่น {n}%', { n: p.shots ? Math.round((p.hits / p.shots) * 100) : 0 })}${p.wins ? ` · ${t('ชนะ {n}', { n: p.wins })}` : ''}</small></span>
                 <span class="num pts">${Stats.value(p.best)}</span></a></li>`,
             )
             .join('')}</ol>

@@ -933,3 +933,6 @@ body.version-locked:has(.version-lock.full) { overflow: hidden; }
 .screen-dots { display: flex; justify-content: center; gap: 8px; }
 .screen-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--line); }
 .screen-dots i.on { background: var(--toxic); border-color: var(--toxic); }
+
+/* Setup: a guest typing a member's name. */
+.name-taken { margin: 0; color: var(--amber); }
