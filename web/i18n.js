@@ -59,7 +59,7 @@
     '🏆 สถิติโหมดนี้: <b>{score}</b> โดย {name}': '🏆 Record for this mode: <b>{score}</b> by {name}',
     'ท้าชิงอันดับ 1 · {score}': 'Beat #1 · {score}',
     'กติกา': 'Rules',
-    'กด START แล้วรอสัญญาณ ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลา': 'Press START and wait for the beep: every target in play lights at once and the clock starts',
+    'กด START แล้วฟังคำสั่ง Shooter → Are you ready → Stand by จากนั้นเสียงบี๊บยาว ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลาทันที': 'Press START and listen for the calls Shooter, Are you ready, Stand by, then the long beep: every target in play lights at once and the clock starts right away',
     'ยิงโดน 2 นัดในเป้าเดียวกัน ไฟเป้านั้นจึงดับ': 'Hit a target twice to put its light out',
     'จบเมื่อเป้าสุดท้ายดับ แล้วสรุปเวลารวม และเวลาห่างของแต่ละนัด แต่ละเป้า': 'The run ends when the last target goes out, then shows the total time and the split of every shot and target',
     '{n} เป้า · {shots} นัด · หุ่น {ids}': '{n} targets · {shots} shots · targets {ids}',
