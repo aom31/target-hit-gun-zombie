@@ -118,6 +118,11 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
     registry_.touch(node, millis());
     if (!wasOnline) ++nodesRev_;
   };
+  h.onAdopt = [this](uint8_t node) {
+    registry_.node(node).simulated = false;
+    registry_.touch(node, millis());
+    welcome(node);
+  };
   h.onPeaks = [this](uint8_t node, const proto::PeaksMsg& m) { onPeaks(node, m); };
   h.onOtaStatus = [this](uint8_t node, const proto::OtaStatusMsg& m) { ota_.onNodeStatus(node, m); };
   // Both callbacks run on other tasks and must never block them.
@@ -1313,6 +1318,11 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
 void App::onHello(uint8_t node, const proto::HelloMsg& m) {
   const uint32_t nowMs = millis();
   registry_.onHello(node, m, nowMs);
+  welcome(node);
+}
+
+// A node that (re)joined: give it its settings and the lights it should show.
+void App::welcome(uint8_t node) {
   ++nodesRev_;
   pushConfig(node);
   pushDesiredLeds(node, kAllZonesMask);

@@ -17,6 +17,7 @@ constexpr uint8_t kRxQueueDepth = 16;
 constexpr uint32_t kSearchAfterLossMs = 5000;  // stay on the known channel this long before hopping
 constexpr uint32_t kHopDwellMs = 650;           // > beacon interval, so one dwell hears a beacon
 constexpr uint8_t kMaxChannel = 13;
+constexpr uint32_t kHubRestartSlackMs = 3000;  // beacons can arrive out of order by a little
 }  // namespace
 
 bool NodeLink::begin(uint8_t nodeId, Handlers handlers) {
@@ -104,6 +105,16 @@ void NodeLink::handleFrame(const RxFrame& f, uint32_t nowMs) {
     if (!paired_ || std::memcmp(hubMac_, f.mac, 6) != 0) pairWith(f.mac);
     heard(nowMs);
     rssi_ = f.rssi;
+    BeaconMsg b;
+    if (decode(f.data, f.len, b)) {
+      // The hub's clock went back: it restarted and has forgotten us. Say Hello again,
+      // or the hub only knows us from heartbeats (no firmware details).
+      if (helloAcked_ && b.hubTimeMs + kHubRestartSlackMs < lastHubTimeMs_) {
+        helloAcked_ = false;
+        inbound_.reset();
+      }
+      lastHubTimeMs_ = b.hubTimeMs;
+    }
     return;
   }
   if (!paired_ || std::memcmp(hubMac_, f.mac, 6) != 0) return;  // only obey our hub
@@ -170,6 +181,7 @@ void NodeLink::pairWith(const uint8_t* mac) {
 
   paired_ = true;
   helloAcked_ = false;
+  lastHubTimeMs_ = 0;
   inbound_.reset();
   for (Pending& p : outbox_) p.active = false;
 }

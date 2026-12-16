@@ -572,28 +572,57 @@
       this.url = url;
       this.ws = null;
       this.delay = 500;
+      this.lastMsg = 0;
     }
     connect(onMessage, onStatus) {
+      // The hub sends the game state at least once a second. A socket that stays quiet
+      // longer is dead even if the browser never noticed (Wi-Fi dropped and came back,
+      // phone slept): drop it and connect again instead of showing a frozen screen.
+      // close() on a dead socket can take a minute to fire onclose, so we don't wait for it.
+      const STALE_MS = 5000;
+      let retry = null;
+      const reconnect = (ws) => {
+        if (ws !== this.ws) return; // an old socket, already replaced
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+        try {
+          ws.close();
+        } catch {
+          /* already closed */
+        }
+        this.ws = null;
+        onStatus(false);
+        clearTimeout(retry);
+        retry = setTimeout(open, this.delay);
+        this.delay = Math.min(this.delay * 2, 4000);
+      };
+      const check = () => {
+        const ws = this.ws;
+        if (!ws) return;
+        const quiet = Date.now() - this.lastMsg > STALE_MS;
+        // OPEN but silent, or a connect that never completes (half-joined Wi-Fi).
+        if (quiet && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) reconnect(ws);
+      };
+      setInterval(check, 1000);
+      document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());
       const open = () => {
         const ws = new WebSocket(this.url);
         this.ws = ws;
+        this.lastMsg = Date.now(); // the connect itself gets STALE_MS too
         ws.onopen = () => {
           this.delay = 500;
+          this.lastMsg = Date.now();
           onStatus(true);
         };
         ws.onmessage = (ev) => {
+          this.lastMsg = Date.now();
           try {
             onMessage(JSON.parse(ev.data));
           } catch (err) {
             console.warn('bad message', err);
           }
         };
-        ws.onclose = () => {
-          onStatus(false);
-          setTimeout(open, this.delay);
-          this.delay = Math.min(this.delay * 2, 4000);
-        };
-        ws.onerror = () => ws.close();
+        ws.onclose = () => reconnect(ws);
+        ws.onerror = () => reconnect(ws);
       };
       open();
     }

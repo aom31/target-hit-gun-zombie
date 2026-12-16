@@ -95,6 +95,7 @@ class App : public game::GameListener {
 
   // Node traffic.
   void onHello(uint8_t node, const proto::HelloMsg& m);
+  void welcome(uint8_t node);
   void onHit(uint8_t node, const proto::HitMsg& m, uint32_t nowMs);
   void onHeartbeat(uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi);
   void onPeaks(uint8_t node, const proto::PeaksMsg& m);

@@ -34,6 +34,9 @@ class HubLink {
     std::function<void(uint8_t node, const proto::HeartbeatMsg&, int8_t rssi)> onHeartbeat;
     // Any frame from a known node (hit, ack, peaks...): it is alive, whatever it says.
     std::function<void(uint8_t node)> onSeen;
+    // A node the hub does not know (it restarted) sent a heartbeat: it is taken in as if
+    // it had said Hello, without its firmware details.
+    std::function<void(uint8_t node)> onAdopt;
     std::function<void(uint8_t node, const proto::PeaksMsg&)> onPeaks;
     std::function<void(uint8_t node, const proto::OtaStatusMsg&)> onOtaStatus;
   };
