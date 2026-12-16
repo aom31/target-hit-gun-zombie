@@ -74,6 +74,17 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
     return;
   }
 
+  if (!peer.known && h.type == MsgType::Heartbeat) {
+    // The hub restarted (update, power cut) but the mannequin did not: it said Hello to
+    // the hub before the restart and, on firmware before the beacon check in NodeLink,
+    // never says it again. Without this it stayed offline until someone unplugged it.
+    std::memcpy(peer.mac, f.mac, 6);
+    addPeer(f.mac);
+    peer.known = true;
+    peer.inbound.reset();
+    forget(h.nodeId);
+    if (handlers_.onAdopt) handlers_.onAdopt(h.nodeId);
+  }
   if (!peer.known || std::memcmp(peer.mac, f.mac, 6) != 0) return;  // unknown sender: wait for its Hello
   if (h.type != MsgType::Heartbeat && handlers_.onSeen) handlers_.onSeen(h.nodeId);
 

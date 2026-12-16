@@ -74,7 +74,7 @@ void MemberStore::toJson(JsonArray out) const {
   }
 }
 
-bool MemberStore::replaceFrom(JsonArrayConst in) {
+bool MemberStore::replaceFrom(JsonArrayConst in, uint32_t nextId) {
   if (in.isNull()) return false;
   std::vector<game::Member> list;
   for (JsonObjectConst o : in) {
@@ -90,7 +90,7 @@ bool MemberStore::replaceFrom(JsonArrayConst in) {
     if (m.id == 0 || m.name.empty() || m.pinHash.empty()) continue;  // damaged entry
     list.push_back(m);
   }
-  book_.load(std::move(list));
+  book_.load(std::move(list), nextId);
   return true;
 }
 
@@ -101,11 +101,13 @@ bool MemberStore::load() {
   const DeserializationError err = deserializeJson(doc, f);
   f.close();
   if (err) return false;
-  return replaceFrom(doc["members"].as<JsonArrayConst>());
+  return replaceFrom(doc["members"].as<JsonArrayConst>(), doc["next"] | 0UL);
 }
 
 bool MemberStore::save() const {
   JsonDocument doc;
+  // The counter, so a deleted member's running number is never given to someone new.
+  doc["next"] = book_.nextId();
   toJson(doc["members"].to<JsonArray>());
   // Write to a temp file then rename, so a power cut never leaves a half-written file.
   File f = storage::data().open(kTempPath, "w");

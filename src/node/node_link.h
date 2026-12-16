@@ -98,6 +98,7 @@ class NodeLink {
   uint32_t lastHopMs_ = 0;
   uint32_t lastHeartbeatMs_ = 0;
   uint32_t searchStartedMs_ = 0;
+  uint32_t lastHubTimeMs_ = 0;  // the last beacon's hub clock: going back = the hub restarted
   int8_t rssi_ = 0;
   uint16_t seq_ = 0;
   proto::SeqWindow inbound_;

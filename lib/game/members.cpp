@@ -48,6 +48,27 @@ bool validPin(const std::string& pin) { return pin.size() == 4 && allDigits(pin)
 
 bool validLast4(const std::string& s) { return s.empty() || (s.size() == 4 && allDigits(s)); }
 
+std::string memberNo(uint32_t id) {
+  std::string digits = std::to_string(id);
+  if (digits.size() < 5) digits.insert(0, 5 - digits.size(), '0');
+  return "M" + digits;
+}
+
+uint32_t parseMemberNo(const std::string& text) {
+  size_t a = 0;
+  size_t b = text.size();
+  while (a < b && isSpace(text[a])) ++a;
+  while (b > a && isSpace(text[b - 1])) --b;
+  if (a < b && (text[a] == 'M' || text[a] == 'm' || text[a] == '#')) ++a;
+  if (a == b || b - a > 9) return 0;  // 9 digits fit in uint32_t
+  uint32_t id = 0;
+  for (size_t i = a; i < b; ++i) {
+    if (text[i] < '0' || text[i] > '9') return 0;
+    id = id * 10 + static_cast<uint32_t>(text[i] - '0');
+  }
+  return id;
+}
+
 MemberError MemberBook::add(const std::string& name, const std::string& pin, const std::string& last4,
                             const std::string& salt, const std::string& key, uint64_t createdTs, uint32_t& newId) {
   const std::string clean = cleanMemberName(name);
@@ -114,17 +135,19 @@ const Member* MemberBook::findByName(const std::string& name) const {
 
 std::vector<const Member*> MemberBook::search(const std::string& query, size_t limit) const {
   std::vector<const Member*> out;
+  const Member* byNo = find(parseMemberNo(query));
+  if (byNo != nullptr && limit > 0) out.push_back(byNo);
   const std::string q = nameKey(query);
   for (const Member& m : members_) {
     if (out.size() >= limit) break;
-    if (q.empty() || nameKey(m.name).find(q) != std::string::npos) out.push_back(&m);
+    if (&m != byNo && (q.empty() || nameKey(m.name).find(q) != std::string::npos)) out.push_back(&m);
   }
   return out;
 }
 
-void MemberBook::load(std::vector<Member> members) {
+void MemberBook::load(std::vector<Member> members, uint32_t nextId) {
   members_ = std::move(members);
-  nextId_ = 1;
+  nextId_ = std::max<uint32_t>(nextId, 1);
   for (const Member& m : members_) nextId_ = std::max(nextId_, m.id + 1);
 }
 

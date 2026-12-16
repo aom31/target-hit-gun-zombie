@@ -17,6 +17,10 @@
   // Game mode "IPSC test speed": every zone lights at once, two hits put one out, the
   // run ends when all are out. Sold, saved and ranked like the others, by fastest time.
   const IPSC = 3;
+  // Ranking page: the season-points board (every mode together) in place of a game mode.
+  const POINTS = 0;
+  const PERIODS = ['day', 'week', 'month', 'all'];
+  const POINT_RULES = 'เล่นจบ 1 เกม = 10 แต้ม · เกรด S +15 · A +10 · B +6 · C +3 · ชนะดวล +5 · IPSC เคลียร์ครบ = 20';
   // Targets a game shows (per player in a duel): the level's pace times the play
   // time, whatever the shooting speed. Same formula as targetCount() in lib/game/game_types.h.
   const targetCount = (level, seconds) => {
@@ -29,6 +33,9 @@
   const LANES = 2;
   const QUERY = new URLSearchParams(location.search);
   const DEMO = QUERY.has('demo');
+  // ?demo=shop: the simulated hub with the real range's settings and games, opened by a
+  // developer from the public site to play through what customers do (see boot below).
+  const SHOP_SIM = DEMO && QUERY.get('demo') === 'shop';
   // Live view over the internet (phase 1, read only): GitHub Pages, or ?cloud anywhere.
   // Live view over the internet (phase 1, read only): on the public site (the domain in
   // web/cloud-config.js publicUrl, or any github.io address), or ?cloud anywhere.
@@ -45,10 +52,11 @@
     const parts = host.split('.');
     return parts.length === 3 && parts[1] === 'github' && parts[2] === 'io';
   };
-  const CLOUD =
-    !DEMO &&
+  // The public site (or ?cloud): the live view, and there the simulator is for developers only.
+  const PUBLIC_SITE =
     Boolean(window.TR_CLOUD) &&
     (QUERY.has('cloud') || location.hostname === PUBLIC_HOST || isAllowedGithubIoHost(location.hostname));
+  const CLOUD = !DEMO && PUBLIC_SITE;
   const FEED_LENGTH = 6;
   const FLASH_MS = { hit: 350, wrong: 250, tap: 150 };
   const HOLD_TO_STOP_MS = 900;
@@ -130,6 +138,7 @@
     ts ? new Date(ts).toLocaleString(window.I18N.locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const modeName = (m) =>
     m === 2 || m === 'duel' ? t('ดวล 2 คน') : m === IPSC || m === 'ipsc' ? 'IPSC test speed' : t('เล่นคนเดียว');
+  const periodName = (p) => t({ day: 'วันนี้', week: 'สัปดาห์นี้', month: 'เดือนนี้', all: 'ตลอดกาล' }[p] ?? 'ตลอดกาล');
   // IPSC times: seconds with hundredths, minutes added past one minute.
   const fmtStopwatch = (ms) => {
     const v = Math.max(0, ms || 0) / 1000;
@@ -209,11 +218,16 @@
   };
   const zoneName = (z) => t(ZONES[z] ?? '');
   const nameOf = (p) => esc(playerName(p?.name ?? ''));
+  // On boards: members carry a star, so a guest using the same name is told apart.
+  const starName = (p) => `${p?.member ? '⭐ ' : ''}${nameOf(p)}`;
 
+  // The demo keeps its own copy: on the public site it shares the browser's storage with
+  // the live view, and a test member or rival list must not replace the real ones.
+  const STORE = DEMO ? 'tr.demo.' : 'tr.';
   const saved = {
     get(key, fallback) {
       try {
-        const v = localStorage.getItem(`tr.${key}`);
+        const v = localStorage.getItem(`${STORE}${key}`);
         return v == null ? fallback : JSON.parse(v);
       } catch {
         return fallback;
@@ -221,7 +235,7 @@
     },
     set(key, value) {
       try {
-        localStorage.setItem(`tr.${key}`, JSON.stringify(value));
+        localStorage.setItem(`${STORE}${key}`, JSON.stringify(value));
       } catch {
         /* private mode: settings just won't be remembered */
       }
@@ -248,7 +262,7 @@
       } catch {
         this.ctx = null;
       }
-      Speech.unlock();
+      IpscStart.primeOnce(); // screens that watch IPSC (not only the START phone) play the file too
     },
     beep(freq, ms, volume = 0.25) {
       if (!this.ctx || !S.soundOn) return;
@@ -272,24 +286,8 @@
       setTimeout(() => this.beep(880, 160), 220);
       setTimeout(() => this.beep(1320, 420), 440);
     },
-    // IPSC is a sport, so it gets range sounds instead of the zombie ones: the shot
-    // timer's start beep and the ring of a steel plate.
-    // A long, steady tone (not the fading blip of beep()), like a real shot timer.
-    shotTimer() {
-      if (!this.ctx || !S.soundOn) return;
-      const t = this.ctx.currentTime;
-      const len = 0.8;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.value = 2400;
-      gain.gain.setValueAtTime(0.3, t);
-      gain.gain.setValueAtTime(0.3, t + len - 0.03);
-      gain.gain.linearRampToValueAtTime(0.0001, t + len);
-      osc.connect(gain).connect(this.ctx.destination);
-      osc.start(t);
-      osc.stop(t + len);
-    },
+    // IPSC is a sport, so it gets range sounds instead of the zombie ones: the ring of a
+    // steel plate on a hit. Its start signal is a file (IpscStart).
     steel(cleared) {
       if (!this.ctx || !S.soundOn) return;
       const ctx = this.ctx;
@@ -313,58 +311,16 @@
     },
   };
 
-  // IPSC range commands, called out like a Range Officer before the start signal:
-  // "Shooter", "Are you ready", "Stand by", about 1 s of silence, then the long beep
-  // (the hub's countdown ends, the game starts and the clock runs). Each call is placed
-  // by how long before the end of the hub's countdown it is said: "Stand by" takes
-  // about 0.7 s to say, so at 1.7 s it leaves about 1 s before the beep.
+  // IPSC range commands, shown on screen like a Range Officer's calls before the start
+  // signal: "Shooter", "Are you ready", "Stand by", about 1 s, then the long beep (the
+  // hub's countdown ends, the game starts and the clock runs). Each is shown this long
+  // before the end of the countdown. All IPSC start sound is web/sounds/ipsc-start.mp3
+  // (IpscStart), whose recorded calls start about these times before its beep.
   const RANGE_CALLS = [
     { text: 'Shooter', before: 4500 },
     { text: 'Are you ready', before: 3200 },
     { text: 'Stand by', before: 1700 },
   ];
-
-  // Spoken words through the browser's speech synthesis (no sound files needed).
-  // Like other audio, it must first be started from a tap: Sound.unlock() does that.
-  const Speech = {
-    unlocked: false,
-    unlock() {
-      if (this.unlocked || !window.speechSynthesis) return;
-      try {
-        const u = new SpeechSynthesisUtterance(' ');
-        u.volume = 0;
-        speechSynthesis.speak(u);
-        this.unlocked = true;
-      } catch {
-        /* no speech on this browser */
-      }
-    },
-    voice() {
-      const voices = speechSynthesis.getVoices();
-      return voices.find((v) => v.lang === 'en-US') ?? voices.find((v) => v.lang?.startsWith('en')) ?? null;
-    },
-    say(text) {
-      if (!S.soundOn || !window.speechSynthesis) return;
-      try {
-        speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = 'en-US';
-        u.voice = this.voice();
-        u.rate = 1;
-        u.volume = 1;
-        speechSynthesis.speak(u);
-      } catch {
-        /* no speech on this browser */
-      }
-    },
-    stop() {
-      try {
-        window.speechSynthesis?.cancel();
-      } catch {
-        /* nothing to stop */
-      }
-    },
-  };
 
   const vibrate = (ms) => {
     try {
@@ -417,6 +373,7 @@
           el.muted = false;
           return (this.ready = false);
         });
+      IpscStart.prime(); // same tap: the IPSC start signal is a file too
     },
     async start(offsetMs) {
       if (!S.soundOn || !(await (this.primed ?? Promise.resolve(false)))) return;
@@ -428,6 +385,74 @@
       }
     },
     stop() {
+      this.ready = false;
+      try {
+        this.el?.pause();
+        if (this.el) this.el.currentTime = 0;
+      } catch {
+        /* nothing playing */
+      }
+    },
+  };
+
+  // IPSC start sound, the only one IPSC has: web/sounds/ipsc-start.mp3
+  // (tools/make_ipsc_start.py, or a recording with the range commands), its long beep
+  // IPSC_BEEP_AT_S into the file. Played like countdown.mp3 through an <audio> element
+  // primed by a tap, because a media element still plays where Web Audio stays silent
+  // (iPhone silent switch, the Wi-Fi sign-in window). Started so the beep lands when the
+  // hub's countdown ends.
+  // Where the start beep begins in the recorded file (measured: the beep's attack). If the
+  // file is replaced, measure again: a wrong value shifts every IPSC time by the error.
+  const IPSC_BEEP_AT_S = 5.385;
+  const IpscStart = {
+    el: null,
+    primed: null,
+    ready: false,
+    timer: 0,
+    // The first tap anywhere: so a phone or big screen that only watches can play it too.
+    primeOnce() {
+      if (!this.primed) this.prime();
+    },
+    prime() {
+      this.el ??= $('#ipsc-audio');
+      this.ready = false;
+      const el = this.el;
+      if (!el) {
+        this.primed = Promise.resolve(false);
+        return;
+      }
+      el.muted = true;
+      this.primed = Promise.resolve(el.play())
+        .then(() => {
+          el.pause();
+          el.currentTime = 0;
+          el.muted = false;
+          return (this.ready = true);
+        })
+        .catch(() => {
+          el.muted = false;
+          return (this.ready = false);
+        });
+    },
+    // remainingMs: until the hub's countdown ends (the beep's moment).
+    async start(remainingMs) {
+      if (!S.soundOn || !(await (this.primed ?? Promise.resolve(false)))) return;
+      const at = IPSC_BEEP_AT_S - remainingMs / 1000;
+      const play = (from) => {
+        try {
+          this.el.currentTime = Math.max(0, from);
+          this.el.play().catch(() => (this.ready = false));
+        } catch {
+          this.ready = false;
+        }
+      };
+      clearTimeout(this.timer);
+      // A countdown longer than the file's lead-in: wait, then play from the start.
+      if (at < 0) this.timer = setTimeout(() => play(0), -at * 1000);
+      else play(at);
+    },
+    stop() {
+      clearTimeout(this.timer);
       this.ready = false;
       try {
         this.el?.pause();
@@ -554,28 +579,57 @@
       this.url = url;
       this.ws = null;
       this.delay = 500;
+      this.lastMsg = 0;
     }
     connect(onMessage, onStatus) {
+      // The hub sends the game state at least once a second. A socket that stays quiet
+      // longer is dead even if the browser never noticed (Wi-Fi dropped and came back,
+      // phone slept): drop it and connect again instead of showing a frozen screen.
+      // close() on a dead socket can take a minute to fire onclose, so we don't wait for it.
+      const STALE_MS = 5000;
+      let retry = null;
+      const reconnect = (ws) => {
+        if (ws !== this.ws) return; // an old socket, already replaced
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+        try {
+          ws.close();
+        } catch {
+          /* already closed */
+        }
+        this.ws = null;
+        onStatus(false);
+        clearTimeout(retry);
+        retry = setTimeout(open, this.delay);
+        this.delay = Math.min(this.delay * 2, 4000);
+      };
+      const check = () => {
+        const ws = this.ws;
+        if (!ws) return;
+        const quiet = Date.now() - this.lastMsg > STALE_MS;
+        // OPEN but silent, or a connect that never completes (half-joined Wi-Fi).
+        if (quiet && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) reconnect(ws);
+      };
+      setInterval(check, 1000);
+      document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());
       const open = () => {
         const ws = new WebSocket(this.url);
         this.ws = ws;
+        this.lastMsg = Date.now(); // the connect itself gets STALE_MS too
         ws.onopen = () => {
           this.delay = 500;
+          this.lastMsg = Date.now();
           onStatus(true);
         };
         ws.onmessage = (ev) => {
+          this.lastMsg = Date.now();
           try {
             onMessage(JSON.parse(ev.data));
           } catch (err) {
             console.warn('bad message', err);
           }
         };
-        ws.onclose = () => {
-          onStatus(false);
-          setTimeout(open, this.delay);
-          this.delay = Math.min(this.delay * 2, 4000);
-        };
-        ws.onerror = () => ws.close();
+        ws.onclose = () => reconnect(ws);
+        ws.onerror = () => reconnect(ws);
       };
       open();
     }
@@ -1031,10 +1085,14 @@
   const can = (level) => S.admin && S.role >= level;
   const myOrder = () => (S.myOrder ? S.orders.find((o) => o.id === S.myOrder.id) ?? null : null);
   const memberById = (id) => S.members.find((m) => m.id === id) ?? null;
+  // A member's running number as they see it ("M00012"): from the hub, or worked out the
+  // same way as game::memberNo for members remembered before the hub sent it.
+  const memberNo = (m) => m?.no ?? (m?.id ? `M${String(m.id).padStart(5, '0')}` : '');
   function saveMembers() {
-    saved.set('members', S.members.map(({ id, name, token, key }) => ({ id, name, token, key })));
+    saved.set('members', S.members.map(({ id, no, name, token, key }) => ({ id, no, name, token, key })));
   }
   function onMember(m) {
+    S.lastMember = m; // a sign-up's "ok" that follows shows this member's number
     const i = S.members.findIndex((x) => x.id === m.id);
     if (i >= 0) S.members[i] = m;
     else S.members.push(m);
@@ -1149,14 +1207,14 @@
       if (p.hits === 0) return 'D';
       return value >= 0.9 ? 'S' : value >= 0.78 ? 'A' : value >= 0.62 ? 'B' : value >= 0.45 ? 'C' : 'D';
     },
-    personalBest(name, category, exceptId) {
-      const mine = this.board(category).filter((r) => r.name === name && r.id !== exceptId);
+    personalBest(row, category, exceptId) {
+      const mine = this.board(category).filter((r) => this.who(r) === this.who(row) && r.id !== exceptId);
       return mine[0] ?? null;
     },
     players() {
       const by = new Map();
       for (const r of this.entries()) {
-        const p = by.get(r.name) ?? { name: r.name, games: 0, best: null, hits: 0, shots: 0, wins: 0, last: 0 };
+        const p = by.get(this.who(r)) ?? { name: r.name, member: r.member, games: 0, best: null, hits: 0, shots: 0, wins: 0, last: 0 };
         p.games += 1;
         p.hits += r.hits;
         p.shots += r.hits + r.wrong;
@@ -1166,9 +1224,59 @@
         if (!p.best || (p.best.time_ms != null && r.time_ms == null) || ((p.best.time_ms == null) === (r.time_ms == null) && this.beats(r, p.best))) {
           p.best = r;
         }
-        by.set(r.name, p);
+        by.set(this.who(r), p);
       }
       return [...by.values()].sort((a, b) => (a.best.time_ms != null) - (b.best.time_ms != null) || this.compare(a.best, b.best));
+    },
+    // Boards by period, so a newcomer has a board they can top: today, this week (from
+    // Monday), this month, or all time. By the game's local date; games with no clock
+    // (ts 0) only count all time.
+    periodStart(period, now = Date.now()) {
+      const d = new Date(now);
+      d.setHours(0, 0, 0, 0);
+      if (period === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+      else if (period === 'month') d.setDate(1);
+      else if (period !== 'day') return 0;
+      return d.getTime();
+    },
+    inPeriod(r, period) {
+      return !period || period === 'all' || (Boolean(r.ts) && r.ts >= this.periodStart(period));
+    },
+    // Who a row belongs to: one line per person on a board. A member is their account,
+    // whatever name a guest types; guests are told apart by name only.
+    nameKey: (r) => `n:${String(r.name ?? '').trim().toLowerCase()}`,
+    who(r) {
+      return r.member ? `m:${r.member}` : this.nameKey(r);
+    },
+    // Board filter "members only": prize boards a guest can't sneak onto with a name.
+    membersOnly: (rows, on) => (on ? rows.filter((r) => r.member) : rows),
+    // Each person's best row (rows sorted best first).
+    bestEach(rows) {
+      const seen = new Set();
+      return rows.filter((r) => !seen.has(this.who(r)) && seen.add(this.who(r)));
+    },
+    periodBoard(category, period, history) {
+      return this.bestEach(this.board(category, history).filter((r) => this.inPeriod(r, period)));
+    },
+    // Season points: one board for every mode. Playing earns them, playing well earns
+    // more (POINT_RULES says the same in words on the ranking page).
+    points(r) {
+      if (r.category && this.timed(r.category)) return 20; // an IPSC run is only saved as finished when every target is out
+      const bonus = { S: 15, A: 10, B: 6, C: 3, D: 0 }[this.grade(r)] ?? 0;
+      return 10 + bonus + (r.won ? 5 : 0);
+    },
+    pointsBoard(period, history) {
+      const by = new Map();
+      for (const r of this.entries(history)) {
+        if (!this.inPeriod(r, period)) continue;
+        const k = this.who(r);
+        const p = by.get(k) ?? { name: r.name, member: r.member, points: 0, games: 0, last: r };
+        p.points += this.points(r);
+        p.games += 1;
+        if (r.id > p.last.id) p.last = r;
+        by.set(k, p);
+      }
+      return [...by.values()].sort((a, b) => b.points - a.points || b.games - a.games || a.last.id - b.last.id);
     },
     categories() {
       const counts = new Map();
@@ -1278,6 +1386,17 @@
         toast(tHub(m.msg) || m.code, 'bad');
         break;
       case 'ok':
+        if (m.what === 'member_register' && S.lastMember) {
+          // Their running number, big, so they can note it down (staff find them by it).
+          const no = memberNo(S.lastMember);
+          Dialog.info(
+            t('สมัครสมาชิกสำเร็จ'),
+            `<p>${t('ยินดีต้อนรับ {name}', { name: esc(S.lastMember.name) })}</p>
+             <p class="member-no-big num">${esc(no)}</p>
+             <p class="muted small">${t('นี่คือรหัสสมาชิกของคุณ แจ้งรหัสนี้กับพนักงานได้เมื่อลืม PIN หรือให้ช่วยค้นหาบัญชี')}</p>`,
+          );
+          break;
+        }
         if (m.msg) toast(tHub(m.msg), 'ok');
         break;
       case 'games_deleted':
@@ -1364,10 +1483,12 @@
       }
       if (now === 'idle' && route() === 'play') go('home');
       const ipsc = m.game.mode === IPSC;
-      // IPSC: the range commands (Play.frame), then the shot timer's long beep on every
-      // screen showing the game, at the moment the hub starts the clock.
-      if (now === 'running' && prev === 'countdown' && ipsc && route() === 'play') Sound.shotTimer();
-      if (prev === 'countdown' && now !== 'countdown') Speech.stop();
+      // IPSC: the only start sound is web/sounds/ipsc-start.mp3, on every screen showing
+      // the game, started so its long beep lands when the hub starts the clock (the
+      // range commands show as text, Play.frame).
+      if (now === 'countdown' && ipsc && (S.startedHere || route() === 'play')) IpscStart.start(m.game.countdown_ends_at - hubNow());
+      if (now === 'running' && prev === 'countdown' && ipsc) S.startedHere = false; // the file keeps playing its beep
+      if (prev === 'countdown' && now !== 'countdown' && now !== 'running') IpscStart.stop();
       if (now === 'countdown' && S.startedHere && !ipsc) {
         const total = S.hello?.game?.countdown_ms ?? 5000;
         Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
@@ -1445,7 +1566,7 @@
   function updateChrome() {
     const pill = $('#conn-pill');
     if (DEMO) {
-      pill.textContent = t('โหมดทดลอง');
+      pill.textContent = t(SHOP_SIM ? 'ทดสอบสนาม' : 'โหมดทดลอง');
       pill.className = 'pill ok';
     } else if (CLOUD) {
       pill.textContent = S.connected ? t('ดูสด') : t('สนามออฟไลน์');
@@ -1508,7 +1629,7 @@
 
   const TABS = {
     home: 'home', setup: 'home', pay: 'home', result: 'home', ranking: 'ranking', challenge: 'challenge',
-    history: 'history', players: 'history', me: 'history', game: 'history', card: 'history', report: 'history',
+    history: 'history', players: 'history', me: 'history', game: 'history', card: 'history', report: 'history', dare: 'challenge',
   };
 
   const Views = {};
@@ -1828,6 +1949,68 @@
       return base ? `${base}#r/${this.encode(g)}` : `${location.href.split('#')[0]}#card/${g.id}`;
     },
   };
+  // "I scored 1240, beat that": a link a player sends a friend (LINE, any chat). Like the
+  // card QR, the result rides in the link (#dare/<data>), so it opens on the public site
+  // over mobile data; at the range (hub Wi-Fi) the same link sets up the challenge.
+  const Dare = {
+    encode(row) {
+      const d = { v: 1, c: row.category, n: row.name, s: row.score ?? 0, ...(row.time_ms != null ? { x: row.time_ms } : {}), i: row.id ?? 0 };
+      let bin = '';
+      new TextEncoder().encode(JSON.stringify(d)).forEach((b) => (bin += String.fromCharCode(b)));
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    },
+    decode(s) {
+      try {
+        const bin = atob(String(s).replace(/-/g, '+').replace(/_/g, '/'));
+        const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+        if (d.v !== 1 || typeof d.c !== 'string' || !/^(solo|duel)\|(easy|normal|hard)\|\d+$|^ipsc\|\d+$/.test(d.c)) return null;
+        return { category: d.c, name: String(d.n ?? '').slice(0, 32), score: Number(d.s) || 0, ...(d.x != null ? { time_ms: Number(d.x) || 0 } : {}), id: Number(d.i) || 0 };
+      } catch {
+        return null;
+      }
+    },
+    url(row) {
+      const base = CardLink.publicBase() || location.href.split('#')[0];
+      return `${base}#dare/${this.encode(row)}`;
+    },
+    // The row to send from a finished game: the winner of a duel, else the player.
+    rowOf(g) {
+      if (g.ended !== 'finished' || g.test || !g.id) return null;
+      const i = g.winner >= 0 ? g.winner : g.players.reduce((b, p, k) => (Stats.compare(Stats.rowOf(g, p), Stats.rowOf(g, g.players[b])) < 0 ? k : b), 0);
+      return { ...Stats.rowOf(g, g.players[i]), name: g.players[i].name, category: Stats.categoryOf(g), id: g.id };
+    },
+    text(row) {
+      return t('{name} ท้าคุณ! ทำได้ {score} ใน {mode} ที่ ZOMBIE BLASTER กล้ารับคำท้าไหม?', {
+        name: playerName(row.name),
+        score: Stats.valueText(row),
+        mode: Stats.categoryLabel(row.category),
+      });
+    },
+    // The phone's share sheet (LINE, Messenger…); without one, LINE or copy the link.
+    async share(row) {
+      const url = this.url(row);
+      const text = this.text(row);
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: 'ZOMBIE BLASTER', text, url });
+          return;
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
+        }
+      }
+      const line = `https://line.me/R/share?text=${encodeURIComponent(`${text} ${url}`)}`;
+      Dialog.info(
+        t('ส่งคำท้าให้เพื่อน'),
+        `<p>${esc(text)}</p><p><a class="btn primary" href="${esc(line)}" target="_blank" rel="noopener">${t('ส่งทาง LINE')}</a></p>
+         <input class="swal-app-input" readonly value="${esc(url)}" onclick="this.select()">`,
+      );
+    },
+  };
+  const dareButton = (g) => (Dare.rowOf(g) ? `<button class="btn ghost block" type="button" id="dare-btn">${icon('share')} ${t('ส่งคำท้าให้เพื่อน')}</button>` : '');
+  function bindDare(root, g) {
+    $('#dare-btn', root)?.addEventListener('click', () => Dare.share(Dare.rowOf(g)));
+  }
+
   const gradeBadge = (g, size = '') => `<span class="grade grade-${g} ${size}">${g}</span>`;
   const medallion = (g) => `<span class="medallion m-${g}">${gradeBadge(g, 'lg')}</span>`;
   const confetti = () =>
@@ -1855,7 +2038,7 @@
     const board = Stats.board(category);
     const rank = Stats.rankFor(board, p, game.id);
     const others = board.filter((r) => r.id !== game.id || r.player !== playerIndex);
-    const pb = Stats.personalBest(p.name, category, game.id);
+    const pb = Stats.personalBest(p, category, game.id);
     return { p, category, rank, total: others.length + 1, record: rank === 1 && others.length > 0, pb, grade: Stats.grade(p) };
   }
 
@@ -1871,6 +2054,195 @@
       S.setup.duration = Number(duration);
     }
     go('setup');
+  }
+
+  // Levels and badges: a reason to come back. Levels follow lifetime season points
+  // (Stats.points), badges are milestones worked out from the games themselves, so
+  // nothing new is stored anywhere. Lifetime = the history this page has (the hub keeps
+  // the last 300 games, a member's own page reads their whole archive).
+  const Progress = {
+    LEVELS: [
+      { min: 0, name: 'Rookie', tone: 'rookie' },
+      { min: 100, name: 'Bronze', tone: 'bronze' },
+      { min: 300, name: 'Silver', tone: 'silver' },
+      { min: 700, name: 'Gold', tone: 'gold' },
+      { min: 1500, name: 'Platinum', tone: 'platinum' },
+      { min: 3000, name: 'Legend', tone: 'legend' },
+    ],
+    level(points) {
+      let idx = 0;
+      this.LEVELS.forEach((l, i) => points >= l.min && (idx = i));
+      const lv = this.LEVELS[idx];
+      const next = this.LEVELS[idx + 1] ?? null;
+      const pct = next ? Math.round(((points - lv.min) / (next.min - lv.min)) * 100) : 100;
+      return { ...lv, idx, points, next, toNext: next ? next.min - points : 0, pct };
+    },
+    // Each badge: emoji, name, how to get it, and a test on one person's rows (finished games).
+    BADGES: [
+      { id: 'first', icon: '🎯', name: 'เกมแรก', how: 'เล่นจบเกมแรก', test: (rows) => rows.length >= 1 },
+      { id: 'regular', icon: '📅', name: 'ขาประจำ', how: 'มาเล่น 5 วัน', test: (rows) => new Set(rows.filter((r) => r.ts).map((r) => new Date(r.ts).toDateString())).size >= 5 },
+      { id: 'veteran', icon: '🎖️', name: 'มือเก๋า', how: 'เล่นจบ 20 เกม', test: (rows) => rows.length >= 20 },
+      { id: 'sharp', icon: '🦅', name: 'ตาเหยี่ยว', how: 'แม่น 95% ขึ้นไป ยิงโดน 15 ครั้งขึ้นไปในเกมเดียว', test: (rows) => rows.some((r) => r.time_ms == null && r.accuracy_pct >= 95 && r.hits >= 15) },
+      { id: 'grade-s', icon: '⭐', name: 'เกรด S', how: 'ได้เกรด S', test: (rows) => rows.some((r) => r.time_ms == null && Stats.grade(r) === 'S') },
+      { id: 'head', icon: '💀', name: 'เฮดช็อต', how: 'ยิงโดนหัว 10 ครั้งในเกมเดียว', test: (rows) => rows.some((r) => (r.zone_hits?.[0] ?? 0) >= 10) },
+      { id: 'duelist', icon: '⚔️', name: 'นักดวล', how: 'ชนะดวล 5 ครั้ง', test: (rows) => rows.filter((r) => r.won && r.category.startsWith('duel|')).length >= 5 },
+      { id: 'hard', icon: '🔥', name: 'สายโหด', how: 'ได้เกรด A ขึ้นไปในระดับยาก', test: (rows) => rows.some((r) => r.category.includes('|hard|') && ['S', 'A'].includes(Stats.grade(r))) },
+      { id: 'all-modes', icon: '🧭', name: 'ครบทุกโหมด', how: 'เล่นจบครบ เล่นคนเดียว ดวล และ IPSC', test: (rows) => ['solo|', 'duel|', 'ipsc|'].every((m) => rows.some((r) => r.category.startsWith(m))) },
+      { id: 'record', icon: '🏆', name: 'เจ้าของสถิติ', how: 'เคยทำสถิติอันดับ 1 ของโหมด', test: (rows) => rows.some((r) => r.record) },
+    ],
+    // One person's rows, each marked .record when it beat every earlier game of its board.
+    rowsOf(key, history) {
+      const all = Stats.entries(history);
+      return all
+        .filter((r) => Stats.who(r) === key)
+        .map((r) => {
+          const earlier = all.filter((o) => o.category === r.category && o.id < r.id);
+          return { ...r, record: earlier.length > 0 && earlier.every((o) => Stats.beats(r, o)) };
+        });
+    },
+    badges(rows) {
+      return this.BADGES.filter((b) => b.test(rows));
+    },
+    // A player of a finished game: points it earned, level before and after, badges it unlocked.
+    ofGame(g, i, history = S.history ?? []) {
+      if (g.ended !== 'finished' || g.test || !g.id) return null;
+      const rows = this.rowsOf(Stats.who(g.players[i]), history);
+      const before = rows.filter((r) => r.id < g.id);
+      const upTo = rows.filter((r) => r.id <= g.id);
+      const row = upTo.find((r) => r.id === g.id && r.player === i);
+      if (!row) return null;
+      const sum = (list) => list.reduce((n, r) => n + Stats.points(r), 0);
+      const had = new Set(this.badges(before).map((b) => b.id));
+      return {
+        earned: Stats.points(row),
+        was: this.level(sum(before)),
+        now: this.level(sum(upTo)),
+        fresh: this.badges(upTo).filter((b) => !had.has(b.id)),
+      };
+    },
+  };
+  // "Somebody passed you": members signed in on this phone (or one who opened their
+  // "view from home" link) get a notice on the home page when someone has pushed them down
+  // an all-time board since their last visit, with a button to win the place back.
+  // Each drop shows once: the ranks seen are saved on this phone.
+  const Rivals = {
+    members() {
+      return CLOUD ? [saved.get('cloudMember', null)].filter((m) => m?.id) : S.members;
+    },
+    ranks(memberId) {
+      const out = {};
+      for (const cat of Stats.categories()) {
+        const i = Stats.periodBoard(cat, 'all').findIndex((r) => r.member === memberId);
+        if (i >= 0) out[cat] = i + 1;
+      }
+      return out;
+    },
+    news: [], // shown until the page closes (the home page re-renders often)
+    // Adds the drops since the last check to news (and remembers the ranks now).
+    check() {
+      const seen = saved.get('rivals', {});
+      const lastId = Math.max(0, ...(S.history ?? []).map((g) => g.id));
+      const news = [];
+      for (const m of this.members()) {
+        const now = this.ranks(m.id);
+        const was = seen[m.id];
+        for (const [cat, rank] of Object.entries(was ? now : {})) {
+          const before = was.ranks[cat];
+          if (!before || rank <= before) continue;
+          // Who did it: the newest game above them played since the last check.
+          const above = Stats.periodBoard(cat, 'all').slice(0, rank - 1).filter((r) => r.member !== m.id && r.id > was.last);
+          const passer = above.sort((a, b) => b.id - a.id)[0];
+          if (passer) news.push({ member: m, category: cat, from: before, to: rank, passer });
+        }
+        seen[m.id] = { ranks: now, last: lastId };
+      }
+      saved.set('rivals', seen);
+      this.news = [...news, ...this.news].slice(0, 3);
+      return this.news;
+    },
+    html(news) {
+      if (!news.length) return '';
+      return `<div class="panel rivals stack-sm">
+        <span class="eyebrow">${icon('swords')} ${t('มีคนแซงคุณ!')}</span>
+        ${news
+          .slice(0, 3)
+          .map(
+            (n, i) => `<div class="row rival">
+              <span><b>${nameOf(n.passer)}</b> ${t('แซง {name} ใน {mode}', { name: esc(n.member.name), mode: Stats.categoryLabel(n.category) })}
+                <small class="muted">${t('จาก #{a} เป็น #{b}', { a: n.from, b: n.to })} · ${Stats.valueText(n.passer)}</small></span>
+              <span class="spacer"></span>
+              ${CLOUD ? '' : `<button class="btn small primary" type="button" data-rival="${i}">${icon('flame')} ${t('เอาคืน')}</button>`}
+            </div>`,
+          )
+          .join('')}
+        ${CLOUD ? `<p class="muted small">${t('ไปที่สนามแล้วเอาอันดับคืนมา!')}</p>` : ''}
+      </div>`;
+    },
+  };
+  const levelChip = (lv) => `<span class="level-chip lv-${lv.tone}">${lv.name}</span>`;
+  const levelBar = (lv) =>
+    `<div class="level-bar"><i style="width:${lv.pct}%"></i></div><span class="muted small">${
+      lv.next ? t('อีก {n} แต้มถึง {level}', { n: lv.toNext, level: lv.next.name }) : t('ระดับสูงสุดแล้ว')
+    }</span>`;
+  const badgeHtml = (b, on = true) =>
+    `<span class="badge-item ${on ? '' : 'locked'}" title="${esc(t(b.how))}"><span class="badge-ico">${b.icon}</span><b>${t(b.name)}</b><small>${t(b.how)}</small></span>`;
+
+  // What a player of a finished game should aim for next: the person just above them on
+  // this week's board, or the all-time record once they top the week. Their own best this
+  // week counts, so they are never told to overtake themselves.
+  function nextGoal(g, i) {
+    if (g.ended !== 'finished' || g.test || !g.id) return null;
+    const category = Stats.categoryOf(g);
+    const me = { ...Stats.rowOf(g, g.players[i]), id: g.id };
+    const key = Stats.who(me);
+    const week = Stats.periodBoard(category, 'week');
+    const mine = week.find((r) => Stats.who(r) === key);
+    const best = mine && Stats.beats(mine, me) ? mine : me;
+    const others = week.filter((r) => Stats.who(r) !== key);
+    const rank = 1 + others.filter((r) => Stats.beats(r, best)).length;
+    const timed = best.time_ms != null;
+    const gap = (above) => (timed ? Stats.gap(best, above) : t('{n} แต้ม', { n: above.score - best.score + 1 }));
+    if (rank > 1) {
+      const above = others[rank - 2];
+      return {
+        above,
+        text: t(timed ? 'เร็วขึ้นอีก {gap} จะแซง {name} ขึ้นอันดับ {rank} สัปดาห์นี้' : 'อีก {gap} จะแซง {name} ขึ้นอันดับ {rank} สัปดาห์นี้', {
+          gap: gap(above),
+          name: nameOf(above),
+          rank: rank - 1,
+        }),
+      };
+    }
+    const record = Stats.board(category).find((r) => Stats.who(r) !== key);
+    if (record && Stats.beats(record, best)) {
+      return {
+        above: record,
+        text: t(timed ? 'อันดับ 1 สัปดาห์นี้! เร็วขึ้นอีก {gap} จะทำลายสถิติตลอดกาลของ {name}' : 'อันดับ 1 สัปดาห์นี้! อีก {gap} จะทำลายสถิติตลอดกาลของ {name}', {
+          gap: gap(record),
+          name: nameOf(record),
+        }),
+      };
+    }
+    return { above: null, text: t('คุณคือเจ้าของสถิติตลอดกาล 👑 รักษาไว้ให้ได้') };
+  }
+
+  // The setup that plays a game again: same players, same rules.
+  function replaySetup(g) {
+    return {
+      mode: g.mode === 'duel' ? 2 : g.mode === 'ipsc' ? IPSC : 1,
+      names: g.players.map((p) => p.name),
+      who: g.players.map((p) => (memberById(p.member) ? p.member : null)),
+      ...(g.mode === 'ipsc' ? {} : { difficulty: DIFFICULTY_KEYS.indexOf(g.difficulty), duration: g.duration_s }),
+    };
+  }
+  // "Play again · 150 THB": the price on the button, when the guns are already chosen.
+  function replayPrice(g) {
+    if (!pricingOn() || can(ROLE.director)) return '';
+    const st = { ...S.setup, ...replaySetup(g) };
+    const players = st.mode === 2 ? 2 : 1;
+    if (gunList().length && st.guns.slice(0, players).some((x) => x < 0 || x == null)) return '';
+    const q = quoteSetup(st);
+    return q.total > 0 ? ` · ${baht(q.total)}` : '';
   }
 
   // ------------------------------------------------------------------ views: home
@@ -1908,6 +2280,7 @@
           </button>
         </div>
         <p class="hint" id="node-hint"></p>
+        <div id="rivals"></div>
         <div id="home-record">${loading()}</div>
         <div class="links">
           ${Install.available() ? `<button class="btn ghost small" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
@@ -1926,6 +2299,13 @@
       updateStartAvailability();
       await Stats.load();
       if (route() !== 'home') return;
+      const news = Rivals.check();
+      const rivals = $('#rivals', root);
+      rivals.innerHTML = Rivals.html(news);
+      rivals.addEventListener('click', (ev) => {
+        const i = ev.target.closest('[data-rival]')?.dataset.rival;
+        if (i != null) setChallenge(news[Number(i)].passer);
+      });
       const cats = Stats.categories();
       const category = cats.includes(currentCategory()) ? currentCategory() : cats[0];
       const box = $('#home-record', root);
@@ -1933,10 +2313,13 @@
         box.innerHTML = `<div class="panel record-panel"><b>${t('ยังไม่มีสถิติ')}</b><p class="muted">${t('เล่นเกมแรกแล้วชื่อคุณจะขึ้นเป็นอันดับ 1')}</p></div>`;
         return;
       }
-      const top = Stats.board(category).slice(0, 3);
+      // This week's board: a fresh start every Monday. All time until someone plays this week.
+      const week = Stats.periodBoard(category, 'week');
+      const period = week.length ? 'week' : 'all';
+      const top = (week.length ? week : Stats.periodBoard(category, 'all')).slice(0, 3);
       box.innerHTML = `
         <div class="panel record-panel">
-          <div class="row"><span class="eyebrow">TOP 3</span><span class="spacer"></span><span class="muted small">${Stats.categoryLabel(category)}</span></div>
+          <div class="row"><span class="eyebrow">TOP 3 · ${periodName(period)}</span><span class="spacer"></span><span class="muted small">${Stats.categoryLabel(category)}</span></div>
           <ol class="mini-board">${top
             .map((r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}</span><b class="num">${Stats.value(r)}</b></a></li>`)
             .join('')}</ol>
@@ -2035,10 +2418,11 @@
         const title = st.mode === 2 ? t('ผู้เล่น {n} · หุ่น {n}', { n: i + 1 }) : t('ผู้เล่น');
         const others = S.members.filter((k) => !st.who.includes(k.id));
         const body = m
-          ? `<div class="member-on"><span>⭐ <b>${esc(m.name)}</b> <small class="muted">${t('สมาชิก · บันทึกประวัติให้')}</small></span>
+          ? `<div class="member-on"><span>⭐ <b>${esc(m.name)}</b> <small class="muted num">${esc(memberNo(m))}</small> <small class="muted">${t('สมาชิก · บันทึกประวัติให้')}</small></span>
                <button class="btn ghost small" type="button" data-act="guest" data-slot="${i}">${t('เปลี่ยน')}</button></div>`
           : `<input type="text" id="name-${i}" class="name-input" data-slot="${i}" maxlength="16" autocomplete="off"
                value="${esc(st.names[i] ?? '')}" placeholder="${t('ชื่อผู้เล่น (บังคับ ขึ้นในตารางอันดับ)')}">
+             <p class="small name-taken" id="name-taken-${i}" hidden></p>
              ${
                others.length
                  ? `<div class="chips compact">${others
@@ -2162,8 +2546,11 @@
       });
       const panel = $('#players-panel', root);
       panel.addEventListener('input', (ev) => {
-        if (ev.target.classList.contains('name-input')) S.setup.names[Number(ev.target.dataset.slot)] = ev.target.value;
+        if (!ev.target.classList.contains('name-input')) return;
+        S.setup.names[Number(ev.target.dataset.slot)] = ev.target.value;
+        this.checkName(ev.target);
       });
+      $$('.name-input', root).forEach((el) => this.checkName(el));
       panel.addEventListener('click', (ev) => this.onMemberClick(ev, root));
       $('#challenge-box', root).addEventListener('click', (ev) => {
         if (ev.target.id !== 'drop-challenge') return;
@@ -2173,7 +2560,10 @@
       updateStartAvailability();
       this.refreshPrice(root);
       this.showTargets(root);
-      Stats.load().then(refresh);
+      Stats.load().then(() => {
+        refresh();
+        $$('.name-input', root).forEach((el) => this.checkName(el));
+      });
     },
     onMemberClick(ev, root) {
       const btn = ev.target.closest('[data-act]');
@@ -2244,10 +2634,22 @@
     },
   };
 
+  // A guest typing a member's name: still allowed (it is only a name), but say that this
+  // game will count as a guest's, and that signing in is how it counts for the member.
+  Views.setup.checkName = function (input) {
+    const out = $(`#name-taken-${input.dataset.slot}`);
+    if (!out) return;
+    const key = Stats.nameKey({ name: input.value });
+    const taken = Boolean(input.value.trim()) && Stats.entries().some((r) => r.member && Stats.nameKey(r) === key);
+    out.hidden = !taken;
+    out.textContent = taken
+      ? t('ชื่อนี้เป็นของสมาชิก ⭐ ถ้าเป็นคุณ กด "เข้าสู่ระบบสมาชิก" เกมนี้จะได้นับในอันดับและประวัติของคุณ ถ้าเล่นแบบแขก จะขึ้นเป็นคนละคน')
+      : '';
+  };
+
   // What the setup screen would cost, per player and in total (the hub prices it again).
-  function quoteSetup() {
+  function quoteSetup(st = S.setup) {
     const p = pricing();
-    const st = S.setup;
     const players = st.mode === 2 ? 2 : 1;
     const column = p.durations_s.indexOf(st.duration);
     const lines = [];
@@ -2649,13 +3051,16 @@
       });
       ['pointerup', 'pointerleave', 'pointercancel'].forEach((e) => btn.addEventListener(e, cancel));
     },
-    // Live position of a score on this category's board, and what it takes to climb.
-    climb(score) {
+    // Live position on this week's board (each person once, not counting the player's own
+    // earlier games), and what it takes to climb.
+    climb(p) {
       const g = S.game;
-      const board = Stats.board(Stats.categoryOf(g));
-      if (!board.length) return { rank: 1, text: t('เกมแรกของโหมดนี้') };
+      const score = p.score;
+      // The live state has names only (no member id): leave out rows with this name.
+      const board = Stats.periodBoard(Stats.categoryOf(g), 'week').filter((r) => Stats.nameKey(r) !== Stats.nameKey(p));
+      if (!board.length) return { rank: 1, text: t('อันดับ 1 สัปดาห์นี้') };
       const rank = Stats.rankFor(board, { score });
-      if (rank === 1) return { rank, text: score > board[0].score ? t('ทำลายสถิติ!') : t('เสมออันดับ 1') };
+      if (rank === 1) return { rank, text: score > board[0].score ? t('นำอันดับ 1 สัปดาห์นี้!') : t('เสมออันดับ 1') };
       const above = board[rank - 2];
       return { rank, text: t('อีก {n} แต้ม แซง {name}', { n: above.score - score + 1, name: nameOf(above) }) };
     },
@@ -2683,7 +3088,7 @@
 
       $('#scoreboard').innerHTML = ipsc ? this.ipscBoard(g) : (g.players ?? [])
         .map((p, i) => {
-          const c = this.climb(p.score);
+          const c = this.climb(p);
           const combo = S.combos[i]?.streak ?? 0;
           return `
           <div class="panel score-card ${duel ? `lane-${i}` : ''}" id="score-${i}">
@@ -2804,13 +3209,7 @@
           this.callNext = 0;
           this.lastCountdown = null;
         }
-        while (this.callNext < RANGE_CALLS.length && left <= RANGE_CALLS[this.callNext].before) {
-          const call = RANGE_CALLS[this.callNext++];
-          // A screen that opens late shows the call it missed but does not say it,
-          // so the calls never pile up on top of each other.
-          const next = RANGE_CALLS[this.callNext];
-          if (!(next && left <= next.before) && route() === 'play') Speech.say(call.text);
-        }
+        while (this.callNext < RANGE_CALLS.length && left <= RANGE_CALLS[this.callNext].before) this.callNext++;
         const text = RANGE_CALLS[this.callNext - 1]?.text ?? '';
         if (text !== this.lastCountdown) {
           this.lastCountdown = text;
@@ -2890,6 +3289,49 @@
     return '';
   }
 
+  // Result page: per player, what to aim for next, the points this game earned, the level
+  // and any badge it unlocked.
+  function afterGameHtml(g) {
+    return g.players
+      .map((p, i) => {
+        const goal = nextGoal(g, i);
+        const pr = Progress.ofGame(g, i);
+        if (!goal && !pr) return '';
+        const who = g.players.length > 1 ? `${nameOf(p)} · ` : '';
+        return `<div class="panel next-goal stack-sm">
+          ${goal ? `<span class="eyebrow">${icon('target')} ${t('เป้าหมายต่อไป')}</span><b class="goal-text">${who}${goal.text}</b>` : ''}
+          ${
+            pr
+              ? `<div class="row level-row">${levelChip(pr.now)}<span class="tag good">+${pr.earned} ${t('แต้มสะสม')}</span>${
+                  pr.now.idx > pr.was.idx ? '<span class="tag hot">LEVEL UP!</span>' : ''
+                }</div>${levelBar(pr.now)}`
+              : ''
+          }
+          ${
+            pr?.fresh.length
+              ? `<span class="eyebrow">${t('ปลดล็อกเหรียญใหม่!')}</span><div class="badge-shelf">${pr.fresh.map((b) => badgeHtml(b)).join('')}</div>`
+              : ''
+          }
+        </div>`;
+      })
+      .join('');
+  }
+  // The "challenge" button after a game: the closest person to beat (winner first in a duel).
+  function chaseGoal(g) {
+    const order = g.players.map((_, i) => i).sort((a, b) => (b === g.winner) - (a === g.winner));
+    for (const i of order) {
+      const goal = nextGoal(g, i);
+      if (goal?.above) return goal;
+    }
+    return null;
+  }
+  const chaseButton = (g) => {
+    const goal = chaseGoal(g);
+    return goal
+      ? `<button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงกับ {name}', { name: nameOf(goal.above) })}</button>`
+      : `<a class="btn" href="#challenge">${icon('flame')} ${t('ท้าทาย')}</a>`;
+  };
+
   function gameDetailHtml(g, live) {
     if (g.mode === 'ipsc') return ipscResultHtml(g, live);
     const duel = g.mode === 'duel';
@@ -2957,13 +3399,14 @@
       .join('');
 
     const actions = live
-      ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('เล่นซ้ำ')}</button>
+      ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('เล่นซ้ำ')}${replayPrice(g)}</button>
          <div class="row two-btn">
-           <button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงอันดับ 1')}</button>
+           ${chaseButton(g)}
            <a class="btn" href="#ranking">${t('ดูอันดับ')}</a>
          </div>
+         ${dareButton(g)}
          <button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
-      : `<div class="row two-btn"><a class="btn" href="#history">${t('ประวัติทั้งหมด')}</a><a class="btn" href="#ranking">${t('อันดับ')}</a></div>`;
+      : `${dareButton(g)}<div class="row two-btn"><a class="btn" href="#history">${t('ประวัติทั้งหมด')}</a><a class="btn" href="#ranking">${t('อันดับ')}</a></div>`;
 
     return `
       <h1 class="page-title">${live ? `${t('สรุปผล')}${g.id ? ` · ${t('เกม #{id}', { id: g.id })}` : ''}` : t('เกม #{id}', { id: g.id })}</h1>
@@ -2972,6 +3415,7 @@
       <div class="stack">
         ${winner}${challenge}
         <div class="result-grid">${cards}</div>
+        ${live ? afterGameHtml(g) : ''}
         ${cardQrPanel(g)}
         ${actions}
       </div>`;
@@ -3121,18 +3565,20 @@
               .join('')}</tbody>
           </table></div>
         </div>
+        ${live && !g.test ? afterGameHtml(g) : ''}
         ${g.id ? cardQrPanel(g) : ''}
         ${
           live && g.test
             ? `<button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
             : live
-            ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('ยิงอีกครั้ง')}</button>
+            ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('ยิงอีกครั้ง')}${replayPrice(g)}</button>
                <div class="row two-btn">
-                 <button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงอันดับ 1')}</button>
+                 ${chaseButton(g)}
                  <a class="btn" href="#ranking">${t('ดูอันดับ')}</a>
                </div>
+               ${dareButton(g)}
                <button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
-            : `<div class="row two-btn"><a class="btn" href="#history">${t('ประวัติทั้งหมด')}</a><a class="btn" href="#ranking">${t('อันดับ')}</a></div>`
+            : `${dareButton(g)}<div class="row two-btn"><a class="btn" href="#history">${t('ประวัติทั้งหมด')}</a><a class="btn" href="#ranking">${t('อันดับ')}</a></div>`
         }
       </div>`;
   }
@@ -3156,18 +3602,13 @@
       }
       $('#again-btn', root)?.addEventListener('click', () => {
         // Same players, same rules, straight back into the countdown (or the payment page).
-        S.setup.mode = g.mode === 'duel' ? 2 : g.mode === 'ipsc' ? IPSC : 1;
-        S.setup.names = g.players.map((p) => p.name);
-        S.setup.who = g.players.map((p) => (memberById(p.member) ? p.member : null));
-        if (g.mode !== 'ipsc') {
-          S.setup.difficulty = DIFFICULTY_KEYS.indexOf(g.difficulty);
-          S.setup.duration = g.duration_s;
-        }
+        Object.assign(S.setup, replaySetup(g));
         startGame();
       });
+      bindDare(root, g);
       $('#chase-btn', root)?.addEventListener('click', () => {
-        const top = Stats.board(Stats.categoryOf(g))[0];
-        if (top) setChallenge(top);
+        const goal = chaseGoal(g);
+        if (goal?.above) setChallenge(goal.above);
       });
       $('#home-btn', root)?.addEventListener('click', () => {
         send({ t: 'reset' });
@@ -3184,6 +3625,7 @@
       if (route() !== 'game') return;
       const g = S.history.find((x) => String(x.id) === routeParam()) ?? Sales.data?.rows.find((x) => String(x.id) === routeParam());
       root.innerHTML = g ? gameDetailHtml(g, false) : `<h1 class="page-title">${t('ไม่พบเกมนี้')}</h1><a class="btn" href="#history">${t('ประวัติ')}</a>`;
+      if (g) bindDare(root, g);
       if (!g || !can(ROLE.director)) return;
       root.insertAdjacentHTML('beforeend', `<button class="btn ghost block delete-toggle" type="button" id="g-delete">${icon('trash')} ลบเกมนี้ (ผู้ดูแล)</button>`);
       $('#g-delete', root).addEventListener('click', async () => {
@@ -3194,10 +3636,14 @@
 
   // ------------------------------------------------------------------ views: ranking
 
+  // Ranking: a season leaderboard. Period tabs with the time left before the board
+  // resets, mode cards, a podium, rows with level and the gap to the row above, and a bar
+  // pinned at the bottom with where you stand (members signed in here, or the last name
+  // typed on this phone) and what it takes to climb.
   Views.ranking = {
     filter() {
       const f = S.ranking ?? { mode: S.setup.mode, difficulty: S.setup.difficulty, duration: S.setup.duration };
-      return { ...f };
+      return { period: 'week', ...f };
     },
     // IPSC boards are per number of targets: the counts that have runs, plus today's setup.
     ipscCounts() {
@@ -3212,66 +3658,233 @@
       const n = counts.includes(f.targets) ? f.targets : counts.includes(ipscTargetCount()) ? ipscTargetCount() : counts[0] ?? 0;
       return Stats.category(IPSC, 0, 0, n);
     },
+    // When the period's board starts over.
+    resetsAt(period) {
+      const start = new Date(Stats.periodStart(period));
+      if (period === 'day') start.setDate(start.getDate() + 1);
+      else if (period === 'week') start.setDate(start.getDate() + 7);
+      else if (period === 'month') start.setMonth(start.getMonth() + 1);
+      else return 0;
+      return start.getTime();
+    },
+    resetText(period) {
+      const at = this.resetsAt(period);
+      if (!at) return t('สถิติตลอดกาล ไม่มีรีเซ็ต');
+      const mins = Math.max(1, Math.round((at - Date.now()) / 60000));
+      const d = Math.floor(mins / 1440);
+      const h = Math.floor((mins % 1440) / 60);
+      const left = d ? t('{d} วัน {h} ชม.', { d, h }) : h ? t('{h} ชม. {m} นาที', { h, m: mins % 60 }) : t('{m} นาที', { m: mins });
+      return t('เริ่มใหม่ในอีก {left}', { left });
+    },
+    // Who "you" are on this phone: members signed in here, else the last name typed.
+    mine() {
+      const keys = new Set(S.members.map((m) => `m:${m.id}`));
+      const name = (S.setup.names?.[0] ?? '').trim();
+      if (name) keys.add(Stats.nameKey({ name }));
+      return keys;
+    },
     html() {
       const f = this.filter();
-      const chips = (group, items, value) =>
-        `<div class="chips compact" data-group="${group}">${items
+      const seg = (group, items, value, cls = '') =>
+        `<div class="rk-seg ${cls}" data-group="${group}">${items
           .map(([v, label]) => `<button class="chip" type="button" data-v="${v}" aria-pressed="${v === value}">${label}</button>`)
           .join('')}</div>`;
+      const modes = [
+        [POINTS, 'trophy', t('แต้มสะสม'), t('รวมทุกโหมด')],
+        [1, 'target', t('เล่นคนเดียว'), 'SOLO'],
+        [2, 'swords', t('ดวล 2 คน'), 'VERSUS'],
+        [IPSC, 'clock', 'IPSC', t('จับเวลา')],
+      ];
       return `
-        <h1 class="page-title">${t('อันดับ')}</h1>
-        <div class="panel stack-sm" id="rank-filters">
-          ${chips('mode', [[1, t('เล่นคนเดียว')], [2, t('ดวล 2 คน')], [IPSC, 'IPSC']], f.mode)}
+        <section class="rk-hero">
+          <span class="eyebrow">${icon('trophy')} SEASON · ${periodName(f.period)}</span>
+          <h1 class="rk-title">${t('อันดับ')}</h1>
+          <span class="rk-reset">${icon('clock')} ${this.resetText(f.period)}</span>
+          ${seg('period', PERIODS.map((p) => [p, periodName(p)]), f.period, 'rk-tabs')}
+        </section>
+        <div class="rk-modes" data-group="mode">${modes
+          .map(
+            ([v, ic, label, sub]) => `<button class="rk-mode ${v === POINTS ? 'points' : ''}" type="button" data-v="${v}" aria-pressed="${v === f.mode}">
+              ${icon(ic)}<b>${label}</b><small>${sub}</small></button>`,
+          )
+          .join('')}</div>
+        <div class="rk-sub" id="rank-filters">
           ${
-            f.mode === IPSC
-              ? chips('targets', this.ipscCounts().map((n) => [n, t('{n} เป้า', { n })]), Number(this.category(f).split('|')[1]))
-              : `${chips('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
-                 ${chips('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}`
+            f.mode === POINTS
+              ? ''
+              : f.mode === IPSC
+                ? seg('targets', this.ipscCounts().map((n) => [n, t('{n} เป้า', { n })]), Number(this.category(f).split('|')[1]))
+                : `${seg('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
+                   ${seg('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}`
           }
+          <div class="rk-seg" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
         </div>
-        <div id="board">${loading()}</div>`;
+        <div id="board">${loading()}</div>
+        <div id="rk-me"></div>`;
     },
     async mount(root) {
       // The IPSC target counts come from the history.
       if (this.filter().mode === IPSC && !S.history) Stats.load().then(() => route() === 'ranking' && render());
-      $('#rank-filters', root).addEventListener('click', (ev) => {
-        const chip = ev.target.closest('.chip');
+      // Rebuilt on every render (#view itself is not: no listener on root).
+      const onPick = (ev) => {
+        const chip = ev.target.closest('[data-group] [data-v], [data-period]');
         if (!chip) return;
         const f = this.filter();
-        f[chip.closest('[data-group]').dataset.group] = Number(chip.dataset.v);
+        if (chip.dataset.period) f.period = chip.dataset.period;
+        else {
+          const group = chip.closest('[data-group]').dataset.group;
+          f[group] = group === 'period' ? chip.dataset.v : group === 'members' ? chip.dataset.v === '1' : Number(chip.dataset.v);
+        }
         S.ranking = f;
         saved.set('ranking', f);
         render();
-      });
+      };
+      for (const sel of ['.rk-hero', '.rk-modes', '#rank-filters', '#board']) $(sel, root).addEventListener('click', onPick);
       await Stats.load();
       if (route() !== 'ranking') return;
       const f = this.filter();
-      const board = Stats.board(this.category(f));
+      // Lifetime points give each player's level chip.
+      this.levels = new Map(Stats.pointsBoard('all').map((p) => [Stats.who(p), Progress.level(p.points)]));
+      if (f.mode === POINTS) return this.drawPoints(root, f);
+      const category = this.category(f);
+      const board = Stats.membersOnly(Stats.periodBoard(category, f.period), f.members);
+      const allTime = f.period === 'all' ? null : Stats.membersOnly(Stats.board(category), f.members)[0];
       const box = $('#board', root);
       if (!board.length) {
-        box.innerHTML = `<div class="panel"><b>${t('ยังไม่มีใครเล่นโหมดนี้')}</b><p class="muted">${t('ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด')}</p><a class="btn primary" href="#home">${t('เล่นเลย')}</a></div>`;
+        box.innerHTML = this.empty(
+          allTime ? t('{period} ยังไม่มีใครเล่นโหมดนี้', { period: periodName(f.period) }) : t('ยังไม่มีใครเล่นโหมดนี้'),
+          allTime ? `<button class="btn ghost" type="button" data-period="all">${t('ดูอันดับตลอดกาล')}</button>` : '',
+          f,
+        );
         return;
       }
-      const podium = [board[1], board[0], board[2]]
-        .map((r, i) =>
-          r
-            ? `<a class="podium-step step-${[2, 1, 3][i]}" href="#game/${r.id}">
-                 <span class="medal m${[2, 1, 3][i]}">${icon(i === 1 ? 'crown' : 'trophy')}<em>${[2, 1, 3][i]}</em></span><b class="nm">${nameOf(r)}</b>
-                 <span class="pts num">${Stats.value(r)}</span><span class="muted small">${r.time_ms != null ? t('วิ') : `${r.accuracy_pct}%`}</span></a>`
-            : '<span class="podium-step empty"></span>',
-        )
-        .join('');
+      const timed = board[0].time_ms != null;
       box.innerHTML = `
-        <div class="podium">${podium}</div>
-        <button class="btn primary block" type="button" id="beat-1">${icon('flame')} ${t('ท้าชิงอันดับ 1 · {score}', { score: Stats.valueText(board[0]) })}</button>
-        <ol class="board-list">${board
-          .slice(0, 50)
-          .map(
-            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${nameOf(r)}<small>${whenNo(r)}</small></span>
-              ${r.time_ms != null ? '' : gradeBadge(Stats.grade(r), 'sm')}<span class="num pts">${Stats.value(r)}</span></a></li>`,
-          )
-          .join('')}</ol>`;
+        ${this.podium(board, { href: (r) => `#game/${r.id}`, value: (r) => Stats.value(r), unit: () => (timed ? t('วิ') : t('แต้ม')) })}
+        <button class="btn primary block rk-beat" type="button" id="beat-1">${icon('flame')} ${t('ท้าชิงอันดับ 1 · {score}', { score: Stats.valueText(board[0]) })}</button>
+        ${
+          allTime && board[0] !== allTime && Stats.beats(allTime, board[0])
+            ? `<a class="rk-record" href="#game/${allTime.id}">${icon('crown')}<span>${t('สถิติตลอดกาล {score} โดย {name}', {
+                score: Stats.valueText(allTime),
+                name: starName(allTime),
+              })}</span></a>`
+            : ''
+        }
+        ${this.rows(board, {
+          href: (r) => `#game/${r.id}`,
+          value: (r) => Stats.value(r),
+          sub: (r) => whenNo(r),
+          gap: (r, above) => (timed ? `+${fmtStopwatch(r.time_ms - above.time_ms)}` : `−${above.score - r.score}`),
+          extra: (r) => (timed ? '' : gradeBadge(Stats.grade(r), 'sm')),
+        })}
+        <p class="muted small rk-foot">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>${this.membersNote(f)}`;
       $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
+      this.drawMe(root, board, {
+        gap: (me, above) => (timed ? t('เร็วขึ้นอีก {gap}', { gap: Stats.gap(me, above) }) : t('อีก {n} แต้ม', { n: above.score - me.score + 1 })),
+        challenge: true,
+      });
+    },
+    // Season points: every mode on one board.
+    drawPoints(root, f) {
+      const board = Stats.membersOnly(Stats.pointsBoard(f.period), f.members);
+      const box = $('#board', root);
+      const rules = `<div class="panel rk-rules"><b>${icon('trophy')} ${t('แต้มสะสมคิดยังไง')}</b><p class="muted small">${t(POINT_RULES)}</p></div>`;
+      if (!board.length) {
+        box.innerHTML = this.empty(t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) }), '', f) + rules;
+        return;
+      }
+      box.innerHTML = `
+        ${this.podium(board, { href: (p) => `#game/${p.last.id}`, value: (p) => p.points, unit: () => t('แต้ม') })}
+        ${this.rows(board, {
+          href: (p) => `#game/${p.last.id}`,
+          value: (p) => p.points,
+          sub: (p) => t('{n} เกม', { n: p.games }),
+          gap: (p, above) => `−${above.points - p.points}`,
+          extra: () => '',
+        })}
+        ${this.membersNote(f)}${rules}`;
+      this.drawMe(root, board, { gap: (me, above) => t('อีก {n} แต้ม', { n: above.points - me.points + 1 }), challenge: false });
+    },
+    empty(title, more, f) {
+      return `<div class="panel rk-empty stack-sm">${icon('trophy')}<b>${title}</b>
+        <p class="muted">${t('ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด')}</p>
+        <div class="row"><a class="btn primary" href="#home">${t('เล่นเลย')}</a>${more}</div>${this.membersNote(f)}</div>`;
+    },
+    // Members only: why, and how a guest gets on the board.
+    membersNote(f) {
+      return f.members
+        ? `<p class="muted small">⭐ ${t('อันดับนี้นับเฉพาะสมาชิก ชื่อที่แขกพิมพ์เองจึงแอบอ้างไม่ได้ สมัครสมาชิกฟรีที่หน้าเลือกโหมด')}</p>`
+        : '';
+    },
+    // A round badge with the player's initial, coloured from their name.
+    avatar(r) {
+      const name = playerName(r.name ?? '').trim();
+      let hue = 0;
+      for (const ch of name) hue = (hue * 31 + ch.codePointAt(0)) % 360;
+      return `<span class="rk-avatar" style="--hue:${hue}">${esc([...name][0] ?? '?')}</span>`;
+    },
+    levelOf(r) {
+      const lv = this.levels?.get(Stats.who(r));
+      return lv ? levelChip(lv) : '';
+    },
+    // Second, first, third: the usual podium order.
+    podium(board, { href, value, unit }) {
+      const mine = this.mine();
+      return `<div class="rk-podium">${[board[1], board[0], board[2]]
+        .map((r, i) => {
+          const place = [2, 1, 3][i];
+          if (!r) return `<span class="rk-step step-${place} empty"><em>${place}</em></span>`;
+          return `<a class="rk-step step-${place} ${mine.has(Stats.who(r)) ? 'me' : ''}" href="${href(r)}">
+              ${place === 1 ? `<span class="rk-crown">${icon('crown')}</span>` : ''}
+              ${this.avatar(r)}
+              <b class="nm">${starName(r)}</b>${this.levelOf(r)}
+              <span class="pts num">${value(r)}</span><span class="muted small">${unit(r)}</span>
+              <span class="rk-base"><em>${place}</em></span></a>`;
+        })
+        .join('')}</div>`;
+    },
+    // Fourth place on (the podium has the first three).
+    rows(board, { href, value, sub, gap, extra }) {
+      const mine = this.mine();
+      const rest = board.slice(3, 50);
+      if (!rest.length) return '';
+      return `<ol class="rk-list">${rest
+        .map((r, k) => {
+          const i = k + 3;
+          const tier = i < 10 ? 'elite' : '';
+          return `<li class="${tier} ${mine.has(Stats.who(r)) ? 'me' : ''}"><a href="${href(r)}">
+              <span class="rk-rank num">${i + 1}</span>${this.avatar(r)}
+              <span class="nm">${starName(r)}<small>${this.levelOf(r)} ${sub(r)}</small></span>
+              ${extra(r)}<span class="rk-val"><b class="num pts">${value(r)}</b><small class="rk-gap num">${gap(r, board[i - 1])}</small></span></a></li>`;
+        })
+        .join('')}</ol>`;
+    },
+    // Pinned bar: where you stand and the gap to the next place.
+    drawMe(root, board, { gap, challenge }) {
+      const box = $('#rk-me', root);
+      const mine = this.mine();
+      const i = board.findIndex((r) => mine.has(Stats.who(r)));
+      if (i < 0) {
+        box.innerHTML = mine.size
+          ? `<div class="rk-me-bar"><span>${t('คุณยังไม่อยู่ในอันดับนี้')}</span><span class="spacer"></span><a class="btn primary small" href="#home">${t('เล่นเลย')}</a></div>`
+          : '';
+        return;
+      }
+      const me = board[i];
+      const above = board[i - 1];
+      box.innerHTML = `<div class="rk-me-bar">
+          <span class="rk-rank num">${i + 1}</span>
+          <span class="nm"><b>${t('คุณ')} · ${starName(me)}</b><small>${
+            above ? t('{gap} จะแซง {name}', { gap: gap(me, above), name: starName(above) }) : t('คุณคืออันดับ 1! 👑')
+          }</small></span>
+          <span class="spacer"></span>
+          ${
+            challenge && above
+              ? `<button class="btn primary small" type="button" id="rk-chase">${icon('flame')} ${t('ท้าชิง #{n}', { n: i })}</button>`
+              : `<a class="btn primary small" href="#home">${t('เล่นเลย')}</a>`
+          }
+        </div>`;
+      $('#rk-chase', box)?.addEventListener('click', () => setChallenge(above));
     },
   };
 
@@ -3848,7 +4461,7 @@
         ? `<ol class="board-list">${players
             .map(
               (p, i) => `<li><a href="#game/${p.best.id}">${rankChip(i + 1)}
-                <span class="nm">${nameOf(p)}<small>${t('{n} เกม', { n: p.games })} · ${t('แม่น {n}%', { n: p.shots ? Math.round((p.hits / p.shots) * 100) : 0 })}${p.wins ? ` · ${t('ชนะ {n}', { n: p.wins })}` : ''}</small></span>
+                <span class="nm">${starName(p)}<small>${t('{n} เกม', { n: p.games })} · ${t('แม่น {n}%', { n: p.shots ? Math.round((p.hits / p.shots) * 100) : 0 })}${p.wins ? ` · ${t('ชนะ {n}', { n: p.wins })}` : ''}</small></span>
                 <span class="num pts">${Stats.value(p.best)}</span></a></li>`,
             )
             .join('')}</ol>
@@ -3866,22 +4479,15 @@
     html() {
       const join = `${location.origin}${location.pathname}`;
       const w = S.settings?.wifi;
-      const today = new Date().toDateString();
-      const top = Stats.entries()
-        .filter((r) => r.ts && new Date(r.ts).toDateString() === today && r.time_ms == null)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 5);
+      const slides = this.slides();
       return `<div class="screen stack">
         <div class="screen-head"><span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span><h1 class="title">ZOMBIE <em>BLASTER</em></h1></div>
         <div class="screen-join">
           ${w?.password ? `<div class="screen-qr">${qrSvg(wifiQrText(w.ssid, w.password), 240)}<b>${t('① สแกนต่อ WiFi')}</b><span>${esc(w.ssid)}</span></div>` : ''}
           <div class="screen-qr">${qrSvg(join, 240)}<b>${t('② สแกนเปิดเกม')}</b><span>${esc(join)}</span></div>
         </div>
-        <div class="panel screen-board"><h2>${t('อันดับวันนี้')}</h2>${
-          top.length
-            ? `<ol class="mini-board">${top.map((r, i) => `<li>${rankChip(i + 1)}<span class="nm">${nameOf(r)}</span><b class="num">${r.score}</b></li>`).join('')}</ol>`
-            : `<p class="muted">${t('ยังไม่มีเกมวันนี้ เป็นคนแรกเลย!')}</p>`
-        }</div>
+        <div class="panel screen-board" id="screen-board">${slides[0]}</div>
+        ${slides.length > 1 ? `<div class="screen-dots" id="screen-dots">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
         <p class="muted small center">${t('เล่นจบแล้ว QR การ์ดผลคะแนนจะขึ้นที่จอนี้ สแกนด้วยมือถือที่มีอินเทอร์เน็ต (ปิด WiFi สนามก่อนสแกน)')}
           · <button class="linklike" id="screen-exit" type="button">${t('ออกจากโหมดจอ')}</button></p>
       </div>`;
@@ -3900,7 +4506,48 @@
         document.exitFullscreen?.().catch(() => {});
         go('home');
       });
-      if (!S.history) Stats.load().then(() => route() === 'screen' && render());
+      // Idle: the boards take turns, so people walking past see names and want theirs up.
+      clearInterval(this.timer);
+      let at = 0;
+      this.timer = setInterval(() => {
+        // The big screen's idle page also shows on #home (render() swaps it in).
+        if (document.body.dataset.route !== 'screen') return clearInterval(this.timer);
+        const slides = this.slides();
+        at = (at + 1) % slides.length;
+        const board = $('#screen-board');
+        if (board) board.innerHTML = slides[at];
+        $$('#screen-dots i').forEach((d, i) => d.classList.toggle('on', i === at));
+      }, 9000);
+      if (!S.history) Stats.load().then(() => document.body.dataset.route === 'screen' && render());
+    },
+    SLIDE_TOP: 5,
+    // What the idle screen cycles through: today's king, this week's points, this week's
+    // top of the most played board, and the last game.
+    slides() {
+      const list = (rows, value) =>
+        `<ol class="mini-board">${rows.map((r, i) => `<li>${rankChip(i + 1)}<span class="nm">${nameOf(r)}</span><b class="num">${value(r)}</b></li>`).join('')}</ol>`;
+      const out = [];
+      const today = Stats.pointsBoard('day').slice(0, this.SLIDE_TOP);
+      out.push(
+        today.length
+          ? `<h2>${icon('crown')} ${t('เจ้าแห่งวันนี้: {name}', { name: nameOf(today[0]) })}</h2><p class="muted small">${t('อันดับวันนี้')} · ${t('แต้มสะสม')}</p>${list(today, (p) => p.points)}`
+          : `<h2>${t('อันดับวันนี้')}</h2><p class="muted">${t('ยังไม่มีเกมวันนี้ เป็นคนแรกเลย!')}</p>`,
+      );
+      const week = Stats.pointsBoard('week').slice(0, this.SLIDE_TOP);
+      if (week.length) out.push(`<h2>${icon('trophy')} ${t('แต้มสะสม')} · ${periodName('week')}</h2>${list(week, (p) => p.points)}`);
+      const cat = Stats.categories().find((c) => Stats.periodBoard(c, 'week').length);
+      if (cat) {
+        const top = Stats.periodBoard(cat, 'week').slice(0, 3);
+        out.push(`<h2>${icon('flame')} TOP 3 · ${periodName('week')}</h2><p class="muted small">${Stats.categoryLabel(cat)}</p>${list(top, (r) => Stats.value(r))}`);
+      }
+      const last = (S.history ?? []).filter((g) => g.ended === 'finished').at(-1);
+      if (last) {
+        out.push(`<h2>${icon('history')} ${t('เกมที่เพิ่งจบ')}</h2><p class="muted small">${Stats.categoryLabel(Stats.categoryOf(last))}</p>${list(
+          last.players.map((p) => ({ ...Stats.rowOf(last, p), id: last.id })).sort((a, b) => Stats.compare(a, b)),
+          (r) => Stats.value(r),
+        )}`);
+      }
+      return out;
     },
   };
 
@@ -3940,9 +4587,14 @@
         box.innerHTML = `<div class="panel"><p class="muted">${t('โหลดประวัติไม่สำเร็จ ตรวจการเชื่อมต่อแล้วลองใหม่')}</p></div>`;
         return;
       }
+      await Stats.load(); // for "record" badges, which compare with everyone's games
       if (route() !== 'me') return;
       const name = data.name || who.name || '';
-      if (CLOUD) saved.set('cloudMember', { key: who.key, name });
+      if (CLOUD) {
+        // The member id (in their games) lets the home page say when someone passes them.
+        const id = data.games.flatMap((g) => g.players).find((p) => p.member && p.name === name)?.member ?? null;
+        saved.set('cloudMember', { key: who.key, name, id });
+      }
       box.innerHTML = this.body(who, name, data.games);
       box.addEventListener('click', (ev) => this.onClick(ev, who));
     },
@@ -3959,6 +4611,19 @@
         if (p.gun) guns.set(p.gun, (guns.get(p.gun) ?? 0) + 1);
       }
       const favGun = [...guns.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      // Level and badges from this member's own games (their whole archive).
+      const rows = Stats.entries(games).filter((r) => (who.id ? r.member === who.id : r.name === name));
+      const records = new Set(
+        rows.length ? Progress.rowsOf(Stats.who(rows[0]), S.history ?? []).filter((r) => r.record).map((r) => r.id) : [],
+      );
+      const lv = Progress.level(rows.reduce((n, r) => n + Stats.points(r), 0));
+      const have = new Set(Progress.badges(rows.map((r) => ({ ...r, record: records.has(r.id) }))).map((b) => b.id));
+      const progress = `<div class="panel stack-sm">
+          <div class="row level-row">${levelChip(lv)}<b class="num">${lv.points}</b><span class="muted">${t('แต้มสะสม')}</span></div>
+          ${levelBar(lv)}
+          <span class="eyebrow">${t('เหรียญ {n}/{total}', { n: have.size, total: Progress.BADGES.length })}</span>
+          <div class="badge-shelf">${Progress.BADGES.map((b) => badgeHtml(b, have.has(b.id))).join('')}</div>
+        </div>`;
       const switcher =
         !CLOUD && S.members.length > 1
           ? `<div class="chips compact">${S.members
@@ -3981,7 +4646,12 @@
       return `
         ${switcher}
         <div class="panel stack">
-          <div class="row"><b class="me-name">⭐ ${esc(name)}</b></div>
+          <div class="row"><b class="me-name">⭐ ${esc(name)}</b><span class="spacer"></span>${
+            // From home the page knows the member by their link; the id was saved on load.
+            ((id) => (id ? `<span class="tag num" title="${t('รหัสสมาชิก')}">${esc(memberNo(memberById(id) ?? { id }))}</span>` : ''))(
+              who.id ?? (CLOUD ? saved.get('cloudMember', null)?.id : null),
+            )
+          }</div>
           <div class="me-stats">
             <div><b class="num">${games.length}</b><span>${t('เกม')}</span></div>
             <div><b class="num">${days}</b><span>${t('วันที่มาเล่น')}</span></div>
@@ -3995,6 +4665,7 @@
               : ''
           }
         </div>
+        ${progress}
         ${share}
         ${
           games.length
@@ -4325,6 +4996,42 @@
     },
   };
 
+  // #dare/<data>: a friend's challenge link. At the range it sets up that challenge; on the
+  // public site (mobile data) it says how to take it up at the range.
+  Views.dare = {
+    html() {
+      const d = Dare.decode(routeParam());
+      if (!d) return `<h1 class="page-title">${t('ลิงก์คำท้าไม่ถูกต้อง')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
+      const atRange = !CLOUD;
+      return `
+        <h1 class="page-title">${icon('flame')} ${t('คุณถูกท้า!')}</h1>
+        <div class="panel challenge-panel stack-sm">
+          <span class="eyebrow">${icon('swords')} CHALLENGE</span>
+          <b>${t('{name} ท้าคุณ!', { name: nameOf(d) })}</b>
+          <div class="big-score num">${Stats.value(d)}<small class="muted"> ${d.time_ms != null ? t('วิ') : t('แต้ม')}</small></div>
+          <span class="muted">${Stats.categoryLabel(d.category)}</span>
+        </div>
+        ${
+          atRange
+            ? `<button class="btn primary huge block" type="button" id="take-dare">${icon('target')} ${t('รับคำท้า')}</button>
+               <p class="muted small center">${t('ระบบจะตั้งโหมด ความยาก และเวลาให้เหมือนรอบนั้น ระหว่างเล่นมีแถบบอกว่ายังขาดอีกเท่าไร')}</p>`
+            : `<div class="panel stack-sm">
+                 <b>${t('รับคำท้าที่สนาม')}</b>
+                 <ol class="rules">
+                   <li>${t('เปิดหน้านี้ค้างไว้ แล้วมาที่สนาม')}</li>
+                   <li>${t('ต่อ WiFi ของสนาม แล้วกดปุ่มด้านล่าง (WiFi สนามอาจไม่มีอินเทอร์เน็ต จึงต้องเปิดหน้านี้ไว้ก่อน)')}</li>
+                 </ol>
+                 <a class="btn primary block" href="${esc(`${HUB_URL}#dare/${Dare.encode(d)}`)}">${t('รับคำท้า (ต่อ WiFi สนามแล้ว)')}</a>
+               </div>
+               <a class="btn ghost block" href="#ranking">${t('ดูอันดับสด')}</a>`
+        }`;
+    },
+    mount(root) {
+      const d = Dare.decode(routeParam());
+      $('#take-dare', root)?.addEventListener('click', () => setChallenge(d));
+    },
+  };
+
   async function showCard(root, g, withDetail) {
     {
       const canvas = await renderCard(g);
@@ -4624,12 +5331,12 @@
           `, { open: true, help: 'orders', about: 'ลูกค้าที่เลือกเกมและกดไปหน้าชำระเงินจะขึ้นที่นี่ เมื่อได้รับเงินแล้วกด "ได้รับเงินโอนแล้ว" หรือ "ได้รับเงินสดแล้ว" เพื่อให้ลูกค้าเริ่มเล่นได้' })}
           ${sec('shop', 'สมาชิก', `
             <div class="stack">
-              <div class="row"><input type="search" id="member-q" placeholder="ค้นหาชื่อสมาชิก" autocomplete="off">
+              <div class="row"><input type="search" id="member-q" placeholder="ค้นหาชื่อ หรือรหัสสมาชิก เช่น M00012" autocomplete="off">
                 <button class="btn small" type="button" id="member-search">ค้นหา</button></div>
               <div id="member-list" class="stack"></div>
               ${can(ROLE.manager) ? '<p class="muted small">ลูกค้าลืม PIN: ให้ลูกค้าบอก 4 หลักท้ายเบอร์โทร ถ้าตรงกับ "เบอร์ลงท้าย" ในรายการ จึงกด "ตั้ง PIN ใหม่" (กันคนอื่นแอบใช้ชื่อลูกค้า) · ถ้าขึ้นว่าไม่ได้ใส่เบอร์ ให้ยืนยันตัวตนด้วยวิธีอื่นก่อน</p>' : '<p class="muted small">ลูกค้าลืม PIN หรืออยากลบบัญชี: แจ้งผู้จัดการหรือเจ้าของร้าน</p>'}
             </div>
-          `, { id: 'members-card', open: true, help: 'members', about: 'สมาชิกคือลูกค้าที่สมัครด้วยชื่อและ PIN ทุกครั้งที่มาเล่นจะเก็บประวัติและอันดับไว้ให้ดูย้อนหลัง พิมพ์ชื่อเพื่อค้นหา' })}
+          `, { id: 'members-card', open: true, help: 'members', about: 'สมาชิกคือลูกค้าที่สมัครด้วยชื่อและ PIN ทุกครั้งที่มาเล่นจะเก็บประวัติและอันดับไว้ให้ดูย้อนหลัง พิมพ์ชื่อหรือรหัสสมาชิก (เช่น M00012) เพื่อค้นหา' })}
 
           ${sec('nodes', 'สถานะหุ่น', `
             <div class="stack" id="nodes-detail"></div>
@@ -5212,6 +5919,14 @@
     devHtml() {
       return `
           <details class="card" open>
+            <summary>ทดสอบเล่นแบบสนามจริง (จำลอง)</summary>
+            <div class="stack">
+              <p class="muted small">เปิดหน้าเว็บแบบที่ลูกค้าเห็นที่สนาม เล่นได้ทุกโหมด (เดี่ยว ดวล IPSC ทดลองเล่น) ตั้งแต่เลือกเกม จ่ายเงิน สมัครสมาชิก จนดูผลและอันดับ ใช้ราคา ค่าเกม จุดที่ให้ยิง และประวัติเกมของร้านจริง แต่หุ่นเป็นแบบจำลอง: แตะโซนบนหุ่นในหน้าเกมเพื่อยิง หรือเปิดบอทยิง ทุกอย่างอยู่ในแท็บนี้เท่านั้น ไม่ส่งอะไรไปที่ hub หรือฐานข้อมูล</p>
+              <p class="muted small">PIN ในโหมดทดสอบ: พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922 (ไม่ใช่ PIN ของร้าน)</p>
+              <a class="btn primary small" href="?demo=shop" target="_blank" rel="noopener">${icon('crosshair')} เปิดโหมดทดสอบ</a>
+            </div>
+          </details>
+          <details class="card" open>
             <summary>สถานะระบบ (ระยะไกล)</summary>
             <div class="stack">
               <div id="dev-sys" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
@@ -5555,9 +6270,9 @@
         ? list
             .map(
               (m) => `<div class="order-row stack">
-          <div class="row"><b>⭐ ${esc(m.name)}</b><span class="spacer"></span>
+          <div class="row"><span class="tag num">${esc(memberNo(m))}</span><b>⭐ ${esc(m.name)}</b><span class="spacer"></span>
             <span class="muted small">${m.last4 ? `เบอร์ลงท้าย ${esc(m.last4)}` : 'ไม่ได้ใส่เบอร์'}</span></div>
-          <span class="muted small">สมัคร ${m.ts ? fmtDate(m.ts) : '-'} · รหัส ${m.id}</span>
+          <span class="muted small">สมัคร ${m.ts ? fmtDate(m.ts) : '-'}</span>
           ${
             can(ROLE.manager)
               ? `<div class="row">
@@ -6013,12 +6728,81 @@
     hub.connect(onMessage, onStatus);
   }
 
+  // The real range's public settings and games for ?demo=shop (the same reads the live
+  // view makes). Without them the simulator runs on its sample prices and games.
+  async function loadShop() {
+    const db = String(window.TR_CLOUD?.dbUrl ?? '').replace(/\/$/, '');
+    if (!db) return null;
+    const get = async (path) => {
+      const res = await fetch(`${db}/${path}.json`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`${path}: ${res.status}`);
+      return res.json();
+    };
+    try {
+      const [hello, games] = await Promise.all([get('live/hello'), get('games').catch(() => null)]);
+      if (!hello) throw new Error('no live/hello');
+      const list = Object.values(games ?? {})
+        .filter((g) => g && typeof g.id === 'number' && Array.isArray(g.players))
+        .sort((a, b) => a.id - b.id);
+      return { hello, games: list };
+    } catch (err) {
+      console.warn('shop settings', err);
+      toast(t('โหลดค่าของร้านไม่ได้ ใช้ค่าตัวอย่างแทน'), 'bad');
+      return null;
+    }
+  }
+
+  // On the public site the simulator opens only for a developer: someone signed in on
+  // that site's admin page whose account has the "admin" role (the same check as
+  // CloudAuth). The sign-in is the live view's (tr.cloudAdmin), read without the demo's
+  // storage prefix. What the simulator reads is public anyway and it writes nothing:
+  // this keeps customers who get hold of the link from playing a fake range.
+  async function isDeveloper() {
+    let s = null;
+    try {
+      s = JSON.parse(localStorage.getItem('tr.cloudAdmin') ?? 'null');
+    } catch {
+      /* no storage */
+    }
+    if (!s?.refresh) return false;
+    try {
+      const key = encodeURIComponent(window.TR_CLOUD.apiKey ?? '');
+      const r = await CloudAuth.post(`https://securetoken.googleapis.com/v1/token?key=${key}`, {
+        grant_type: 'refresh_token',
+        refresh_token: s.refresh,
+      });
+      if (r.refresh_token && r.refresh_token !== s.refresh) {
+        localStorage.setItem('tr.cloudAdmin', JSON.stringify({ ...s, refresh: r.refresh_token }));
+      }
+      const db = String(window.TR_CLOUD.dbUrl ?? '').replace(/\/$/, '');
+      const res = await fetch(`${db}/roles/${encodeURIComponent(r.user_id)}.json?auth=${encodeURIComponent(r.id_token)}`, {
+        cache: 'no-store',
+      });
+      return res.ok && (await res.json()) === 'admin';
+    } catch (err) {
+      console.warn('developer check', err);
+      return false;
+    }
+  }
+
+  function showDevOnly() {
+    $('#tabbar').hidden = true;
+    $('#view').innerHTML = `
+      <section class="card stack" style="margin-top:24px;text-align:center">
+        ${icon('lock')}
+        <h2>${t('โหมดทดสอบสำหรับนักพัฒนาระบบเท่านั้น')}</h2>
+        <p class="muted">${t('เข้าสู่ระบบด้วยบัญชีนักพัฒนาที่หน้าผู้ดูแลก่อน แล้วกด "เปิดโหมดทดสอบ" จากหน้านั้น')}</p>
+        <a class="btn primary" href="./#admin">${t('ไปหน้าเข้าสู่ระบบ')}</a>
+      </section>`;
+  }
+
   if (DEMO) {
     const script = document.createElement('script');
     // Always fresh: a cached older demo.js against a newer app.js rejects new commands.
     script.src = `demo.js?v=${Date.now()}`;
-    script.onload = () => {
-      hub = window.TargetRangeDemo.create({ toast });
+    script.onload = async () => {
+      if (PUBLIC_SITE && !(await isDeveloper())) return showDevOnly();
+      hub = window.TargetRangeDemo.create({ toast, shop: SHOP_SIM ? await loadShop() : null });
       boot();
     };
     script.onerror = () => toast('โหลด demo.js ไม่ได้', 'bad');

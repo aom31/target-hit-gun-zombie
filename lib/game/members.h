@@ -27,6 +27,13 @@ std::string cleanMemberName(const std::string& name);
 bool validPin(const std::string& pin);    // exactly 4 digits
 bool validLast4(const std::string& s);    // empty, or exactly 4 digits
 
+// The running number a member is given at sign-up, as they see it: "M00012".
+// Ids count up from 1 and are never handed out again, even after a member is deleted
+// (their old games keep the id), so the number always means the same person.
+std::string memberNo(uint32_t id);
+// "M00012", "m12", "#12" or "12" -> 12; 0 when the text is not a member number.
+uint32_t parseMemberNo(const std::string& text);
+
 struct Member {
   uint32_t id = 0;
   std::string name;
@@ -57,11 +64,13 @@ class MemberBook {
   const Member* find(uint32_t id) const;
   Member* findByName(const std::string& name);
   const Member* findByName(const std::string& name) const;
-  std::vector<const Member*> search(const std::string& query, size_t limit) const;  // name contains query
+  // Name contains query; a member number ("M00012", "12") also finds that member, first.
+  std::vector<const Member*> search(const std::string& query, size_t limit) const;
 
   const std::vector<Member>& all() const { return members_; }
-  // Loading from storage: takes members as saved (no validation of the hash).
-  void load(std::vector<Member> members);
+  // Loading from storage: takes members as saved (no validation of the hash). nextId is
+  // the saved counter, so the newest member's id is not reused after they were deleted.
+  void load(std::vector<Member> members, uint32_t nextId = 1);
   uint32_t nextId() const { return nextId_; }
 
  private:
