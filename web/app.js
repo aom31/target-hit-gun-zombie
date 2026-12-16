@@ -308,8 +308,7 @@
   // signal: "Shooter", "Are you ready", "Stand by", about 1 s, then the long beep (the
   // hub's countdown ends, the game starts and the clock runs). Each is shown this long
   // before the end of the countdown. All IPSC start sound is web/sounds/ipsc-start.mp3
-  // (IpscStart): a recorded version should say the calls at these moments (0.5 s, 1.8 s
-  // and 3.3 s into the file, the beep at 5.0 s).
+  // (IpscStart), whose recorded calls start about these times before its beep.
   const RANGE_CALLS = [
     { text: 'Shooter', before: 4500 },
     { text: 'Are you ready', before: 3200 },
@@ -395,7 +394,9 @@
   // primed by a tap, because a media element still plays where Web Audio stays silent
   // (iPhone silent switch, the Wi-Fi sign-in window). Started so the beep lands when the
   // hub's countdown ends.
-  const IPSC_BEEP_AT_S = 5;
+  // Where the start beep begins in the recorded file (measured: the beep's attack). If the
+  // file is replaced, measure again: a wrong value shifts every IPSC time by the error.
+  const IPSC_BEEP_AT_S = 5.385;
   const IpscStart = {
     el: null,
     primed: null,

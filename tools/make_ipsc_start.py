@@ -6,9 +6,11 @@ element (like countdown.mp3), timed so the beep lands when the hub starts the cl
 <audio> element still plays where Web Audio is silent (iPhone silent switch, the Wi-Fi
 sign-in window). The range commands show on screen as text.
 
-To have the commands spoken, replace the file with a recording of the same layout:
-"Shooter" at 0.5 s, "Are you ready" at 1.8 s, "Stand by" at 3.3 s, the start beep at
-5.0 s (RANGE_CALLS and IPSC_BEEP_AT_S in web/app.js). Requires ffmpeg on PATH.
+The file in the repository is a recording with the commands spoken ("Shooter" 0.94 s,
+"Are you ready" 2.21 s, "Stand by" 3.71 s, start beep 5.385 s). Running this script
+replaces it with a beep-only file. A new recording: keep the calls the same time before
+the beep (RANGE_CALLS in web/app.js) and set IPSC_BEEP_AT_S to where its beep starts,
+measured from the waveform. Requires ffmpeg on PATH.
 
     python3 tools/make_ipsc_start.py
 """
@@ -22,7 +24,7 @@ import wave
 from pathlib import Path
 
 RATE = 22050
-START_BEEP_S = 5.0  # IPSC_BEEP_AT_S in web/app.js
+START_BEEP_S = 5.385  # must equal IPSC_BEEP_AT_S in web/app.js
 BEEP_S = 0.8
 LENGTH_S = 6.0
 
