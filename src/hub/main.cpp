@@ -10,6 +10,7 @@
 #endif
 
 #include "app.h"
+#include "channel_survey.h"
 #include "hub_settings.h"
 #include "storage.h"
 
@@ -83,6 +84,7 @@ void setup() {
     // router's channel. Find it once now, then join with that channel fixed so the
     // radio never scans (hops) during a game. If the router moves channel, reboot the hub.
     WiFi.mode(WIFI_AP_STA);
+    hub::surveyChannels(true);
     const int8_t ch = findChannel(settings.cloud.ssid);
     if (ch > 0) {
       settings.wifi.channel = static_cast<uint8_t>(ch);  // runtime only, not saved
@@ -96,8 +98,12 @@ void setup() {
       WiFi.mode(WIFI_AP);
     }
   } else {
+    // Before the hub's own Wi-Fi is up: see how crowded the channels are (admin page).
+    WiFi.mode(WIFI_AP_STA);
+    hub::surveyChannels(false);
     WiFi.mode(WIFI_AP);
   }
+  hub::setSurveyChannel(settings.wifi.channel);
   // Hand out the hub as the phones' DNS server. Without the dns argument Arduino-ESP32
   // 3.x offers no DNS at all: phones can't resolve their "is there internet?" check, so
   // Android shows "no internet" and sends the browser over mobile data instead of

@@ -113,6 +113,11 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   h.onHello = [this](uint8_t node, const proto::HelloMsg& m) { onHello(node, m); };
   h.onHit = [this](uint8_t node, const proto::HitMsg& m, uint32_t nowMs) { onHit(node, m, nowMs); };
   h.onHeartbeat = [this](uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi) { onHeartbeat(node, m, rssi); };
+  h.onSeen = [this](uint8_t node) {
+    const bool wasOnline = registry_.node(node).online;
+    registry_.touch(node, millis());
+    if (!wasOnline) ++nodesRev_;
+  };
   h.onPeaks = [this](uint8_t node, const proto::PeaksMsg& m) { onPeaks(node, m); };
   h.onOtaStatus = [this](uint8_t node, const proto::OtaStatusMsg& m) { ota_.onNodeStatus(node, m); };
   // Both callbacks run on other tasks and must never block them.

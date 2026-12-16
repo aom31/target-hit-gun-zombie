@@ -35,6 +35,7 @@ bool NodeLink::begin(uint8_t nodeId, Handlers handlers) {
 
   if (esp_now_init() != ESP_OK) return false;
   esp_now_register_recv_cb(&NodeLink::onReceive);
+  esp_now_register_send_cb(&NodeLink::onSent);
   searchStartedMs_ = millis();
   return true;
 }
@@ -47,6 +48,13 @@ void NodeLink::onReceive(const esp_now_recv_info_t* info, const uint8_t* data, i
   f.len = static_cast<uint8_t>(len);
   std::memcpy(f.data, data, static_cast<size_t>(len));
   xQueueSend(instance_->rx_, &f, 0);
+}
+
+void NodeLink::onSent(const esp_now_send_info_t* info, esp_now_send_status_t status) {
+  // A unicast frame is acknowledged by the hub's radio itself (802.11 ACK): proof the
+  // link works even when the hub's broadcast beacons are being lost.
+  if (instance_ == nullptr || info == nullptr || info->des_addr == nullptr || status != ESP_NOW_SEND_SUCCESS) return;
+  if (instance_->paired_ && std::memcmp(info->des_addr, instance_->hubMac_, 6) == 0) instance_->heard(millis());
 }
 
 void NodeLink::poll(uint32_t nowMs) {
@@ -75,7 +83,7 @@ void NodeLink::poll(uint32_t nowMs) {
 
 void NodeLink::hopChannel(uint32_t nowMs) {
   const bool searching = !paired_ ? (nowMs - searchStartedMs_ > kHopDwellMs)
-                                  : (nowMs - lastBeaconMs_ > kSearchAfterLossMs);
+                                  : (static_cast<int32_t>(nowMs - lastHeard()) > static_cast<int32_t>(kSearchAfterLossMs));
   if (!searching || nowMs - lastHopMs_ < kHopDwellMs) return;
   lastHopMs_ = nowMs;
   setChannel(static_cast<uint8_t>(channel_ % kMaxChannel + 1));
@@ -94,11 +102,12 @@ void NodeLink::handleFrame(const RxFrame& f, uint32_t nowMs) {
 
   if (h.type == MsgType::Beacon) {
     if (!paired_ || std::memcmp(hubMac_, f.mac, 6) != 0) pairWith(f.mac);
-    lastBeaconMs_ = nowMs;
+    heard(nowMs);
     rssi_ = f.rssi;
     return;
   }
   if (!paired_ || std::memcmp(hubMac_, f.mac, 6) != 0) return;  // only obey our hub
+  heard(nowMs);
   rssi_ = f.rssi;
 
   if (h.type == MsgType::Ack) {

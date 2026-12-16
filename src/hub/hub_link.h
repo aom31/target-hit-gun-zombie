@@ -32,6 +32,8 @@ class HubLink {
     std::function<void(uint8_t node, const proto::HelloMsg&)> onHello;
     std::function<void(uint8_t node, const proto::HitMsg&, uint32_t nowMs)> onHit;
     std::function<void(uint8_t node, const proto::HeartbeatMsg&, int8_t rssi)> onHeartbeat;
+    // Any frame from a known node (hit, ack, peaks...): it is alive, whatever it says.
+    std::function<void(uint8_t node)> onSeen;
     std::function<void(uint8_t node, const proto::PeaksMsg&)> onPeaks;
     std::function<void(uint8_t node, const proto::OtaStatusMsg&)> onOtaStatus;
   };

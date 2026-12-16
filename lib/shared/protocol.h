@@ -20,10 +20,13 @@ constexpr uint8_t kVersion = 2;  // v2: Sound message, volume in Config
 constexpr size_t kMaxFrame = 250;  // ESP-NOW payload limit
 
 constexpr uint32_t kBeaconIntervalMs = 500;
-constexpr uint32_t kHeartbeatIntervalMs = 1000;
+// A heartbeat is fire-and-forget: 2 a second, and a node is dropped only after 4 s
+// of silence (7 lost in a row), so a few lost frames never flash it offline. The hub
+// also counts any other frame from a node (hit, ack, ...) as a sign of life.
+constexpr uint32_t kHeartbeatIntervalMs = 500;
 constexpr uint32_t kRetryIntervalMs = 25;
 constexpr uint8_t kMaxAttempts = 6;
-constexpr uint32_t kLinkTimeoutMs = 3000;
+constexpr uint32_t kLinkTimeoutMs = 4000;
 
 enum class MsgType : uint8_t {
   Beacon = 0x01,

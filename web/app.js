@@ -90,6 +90,27 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   };
   const fmtSeconds = (ms) => (ms ? t('{s} วิ', { s: (ms / 1000).toFixed(2) }) : '–');
+  // How good a mannequin's radio link is, from the hub's numbers (smoothed dBm, the last
+  // minute's range and longest silence, drops since the hub started), with what to do.
+  function linkQuality(n) {
+    const rssi = n.rssi ?? 0;
+    const tooClose = rssi > -35;
+    const signal = !rssi ? '' : tooClose ? 'warn' : rssi >= -67 ? 'ok' : rssi >= -78 ? 'warn' : 'bad';
+    const label = !rssi ? '' : tooClose ? 'แรงเกินไป' : rssi >= -67 ? 'ดี' : rssi >= -78 ? 'พอใช้' : 'อ่อน';
+    const known = n.gap_ms != null;
+    const gapS = (n.gap_ms ?? 0) / 1000;
+    const stable = known && n.online ? gapS < 2 : null; // heartbeats every 0.5 s: a 2 s hole is 3 lost in a row
+    const stats = known
+      ? `1 นาทีล่าสุด: ${n.rssi_min || '-'} ถึง ${n.rssi_max || '-'} dBm · เงียบนานสุด ${gapS.toFixed(1)} วิ · หลุด ${n.drops} ครั้งตั้งแต่ hub เปิด`
+      : '';
+    const advice = [];
+    if (n.online && tooClose) advice.push('หุ่นอยู่ใกล้ hub เกินไป สัญญาณแรงเกินทำให้รับข้อมูลผิดพลาดได้ ควรห่างอย่างน้อย 1–2 เมตร');
+    if (n.online && rssi && rssi < -78) advice.push('สัญญาณอ่อน: ย้าย hub ให้ใกล้ขึ้นหรือสูงขึ้น อย่าให้มีโลหะหรือผนังบังระหว่าง hub กับหุ่น');
+    if (known && (gapS >= 2 || n.drops > 0) && rssi >= -67 && !tooClose) {
+      advice.push('สัญญาณแรงดีแต่ยังขาดเป็นช่วง: มักเกิดจาก WiFi อื่นในช่องเดียวกัน ดูหัวข้อ "ช่อง WiFi ของ hub" ด้านบน');
+    }
+    return { signal, label, stable, stats, advice };
+  }
   const fmtUptime = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} ชม. ${Math.floor((s % 3600) / 60)} น.` : `${Math.floor(s / 60)} น. ${s % 60} วิ`);
   const fmtDate = (ts) =>
     ts ? new Date(ts).toLocaleString(window.I18N.locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
@@ -767,6 +788,7 @@
     pin: null,
     settings: null,
     nodesDetail: [],
+    radio: null, // the hub's boot-time Wi-Fi channel survey (with the "nodes" message)
     storage: null,      // flash + SD card status (admin only)
     ota: null,          // over-the-air update status (admin only)
     cloud: null,        // internet uplink status (admin only)
@@ -1114,6 +1136,7 @@
         break;
       case 'nodes':
         S.nodesDetail = m.nodes;
+        S.radio = m.radio ?? null;
         if (route() === 'admin') Admin.updateNodes();
         break;
       case 'peaks':
@@ -5106,6 +5129,7 @@
           S.ota = status.ota ?? null;
           S.cloud = status.cloud ?? null;
           S.nodesDetail = status.nodes?.nodes ?? [];
+          S.radio = status.nodes?.radio ?? null;
         }
         this.updateOta();
         this.updateCloud();
@@ -5568,7 +5592,7 @@
       if (!box) return;
       const simBox = $('#sim-nodes');
       if (simBox) simBox.checked = S.nodesDetail.some((x) => x.sim);
-      box.innerHTML = [1, 2]
+      box.innerHTML = this.radioHtml() + [1, 2]
         .map((id) => {
           const n = S.nodesDetail.find((x) => x.id === id);
           if (n?.sim) {
@@ -5579,15 +5603,18 @@
             return `<div class="node-row"><div class="node-head"><b>หุ่น ${id}</b><span class="tag bad">ยังไม่เคยเชื่อมต่อ</span></div>
               <span class="muted small">เสียบไฟหุ่น แล้วดูว่าไฟโซน 1 กระพริบสีฟ้า (กำลังหา hub)</span></div>`;
           }
-          const signal = n.rssi > -60 ? 'ok' : n.rssi > -75 ? 'warn' : 'bad';
+          const q = linkQuality(n);
           return `<div class="node-row">
             <div class="node-head">
               <b>หุ่น ${id}</b>
               <span class="tag ${n.online ? 'ok' : 'bad'}">${n.online ? 'ออนไลน์' : 'ขาดการเชื่อมต่อ'}</span>
-              <span class="tag ${signal}">สัญญาณ ${n.rssi} dBm</span>
+              ${n.online ? `<span class="tag ${q.signal}">สัญญาณ ${n.rssi} dBm · ${q.label}</span>` : ''}
+              ${q.stable === null ? '' : `<span class="tag ${q.stable ? 'ok' : 'warn'}">${q.stable ? 'เชื่อมต่อนิ่ง' : 'เชื่อมต่อไม่นิ่ง'}</span>`}
               ${n.calibrated ? '' : '<span class="tag warn">ยังไม่ calibrate</span>'}
               ${n.tuning ? '<span class="tag warn">โหมดจูน</span>' : ''}
             </div>
+            ${q.stats ? `<span class="muted small num">${q.stats}</span>` : ''}
+            ${q.advice.map((a) => `<span class="small" style="color:var(--amber)">${a}</span>`).join('')}
             <span class="muted small">เปิดมา ${fmtUptime(n.uptime_s)} · firmware ${esc(n.fw)} · ตรวจจับได้ ${n.hits} ครั้ง</span>
             <span class="muted small num">noise: ${n.noise.join(' / ')} · baseline: ${n.baseline.join(' / ')}</span>
             <div class="row">
@@ -5601,6 +5628,39 @@
       const live = $('#tune-live');
       const n = S.nodesDetail.find((x) => x.id === S.tuneNode);
       if (live && n) live.checked = n.tuning;
+    },
+
+    // The hub's channel and how crowded it is, from its boot-time scan.
+    radioHtml() {
+      const r = S.radio;
+      if (!r?.count) return '';
+      const ch = r.channel;
+      // A channel overlaps the two either side of it: count those networks too.
+      const near = (c) => {
+        let n = 0;
+        let top = 0;
+        for (let k = Math.max(1, c - 2); k <= Math.min(13, c + 2); k++) {
+          n += r.count[k - 1] ?? 0;
+          const sdb = r.strongest[k - 1] ?? 0;
+          if (sdb && (!top || sdb > top)) top = sdb;
+        }
+        return { n, top };
+      };
+      const here = near(ch);
+      const best = [1, 6, 11].map((c) => ({ c, ...near(c) })).sort((a, b) => a.n - b.n || (a.top || -100) - (b.top || -100))[0];
+      const busy = here.n >= 4 || (here.top && here.top > -60);
+      const better = best.c !== ch && best.n + 2 <= here.n;
+      return `<div class="node-row">
+        <div class="node-head"><b>ช่อง WiFi ของ hub: ${ch}</b>
+          <span class="tag ${busy ? 'warn' : 'ok'}">${here.n ? `WiFi อื่นในช่องนี้และช่องติดกัน ${here.n} เครือข่าย${here.top ? ` (แรงสุด ${here.top} dBm)` : ''}` : 'ไม่มี WiFi อื่นรบกวน'}</span>
+        </div>
+        ${better
+          ? r.forced
+            ? `<span class="small" style="color:var(--amber)">ช่องนี้ตามเราเตอร์ร้าน (เปิดอินเทอร์เน็ตอยู่) ถ้าหุ่นหลุดบ่อย ให้ตั้งเราเตอร์ร้านไปช่อง ${best.c} (มี ${best.n} เครือข่าย) แล้วรีสตาร์ท hub</span>`
+            : `<span class="small" style="color:var(--amber)">แนะนำเปลี่ยนเป็นช่อง ${best.c} (มี WiFi อื่น ${best.n} เครือข่าย) ที่หัวข้อ "WiFi, PIN และระบบ" แล้วรีสตาร์ท hub หุ่นจะหา hub ในช่องใหม่เอง</span>`
+          : ''}
+        <span class="muted small">สแกนตอน hub เปิดเครื่อง · ช่อง 1: ${near(1).n} · ช่อง 6: ${near(6).n} · ช่อง 11: ${near(11).n} เครือข่าย</span>
+      </div>`;
     },
 
     updateBars() {
