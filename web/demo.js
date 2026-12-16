@@ -247,7 +247,11 @@
     const members = [];
     const nameKey = (n) => String(n).trim().replace(/\s+/g, ' ').toLowerCase();
     const fails = new Map();
-    const memberMsg = (m) => ({ t: 'member', member: { id: m.id, name: m.name, token: m.token, key: m.key } });
+    // Running member number, as game::memberNo: ids count up and are never reused.
+    const memberNo = (id) => `M${String(id).padStart(5, '0')}`;
+    const parseNo = (q) => Number(/^\s*[Mm#]?(\d{1,9})\s*$/.exec(q ?? '')?.[1] ?? 0);
+    let nextMemberId = 1;
+    const memberMsg = (m) => ({ t: 'member', member: { id: m.id, no: memberNo(m.id), name: m.name, token: m.token, key: m.key } });
     const newToken = () => Math.random().toString(16).slice(2, 18);
     function memberCommand(cmd) {
       const find = () => members.find((x) => x.id === cmd.id && x.token === cmd.token);
@@ -258,11 +262,11 @@
           if (!name || name.length > 16) return error('member_name', 'กรอกชื่อ (ไม่เกิน 16 ตัวอักษร)');
           if (!/^\d{4}$/.test(cmd.pin ?? '')) return error('member_pin', 'PIN ต้องเป็นตัวเลข 4 หลัก');
           if (members.some((x) => nameKey(x.name) === nameKey(name))) return error('member_taken', 'ชื่อนี้มีสมาชิกใช้แล้ว ใช้ชื่ออื่น หรือเข้าสู่ระบบ');
-          const m = { id: members.length + 1, name, pin: cmd.pin, last4: cmd.last4 ?? '', ts: Date.now(), token: newToken(),
+          const m = { id: nextMemberId++, name, pin: cmd.pin, last4: cmd.last4 ?? '', ts: Date.now(), token: newToken(),
             key: Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('') };
           members.push(m);
           emit(memberMsg(m));
-          return ok('member_register', `สมัครสมาชิกแล้ว ยินดีต้อนรับ ${m.name}`);
+          return ok('member_register', `สมัครสมาชิกแล้ว รหัสสมาชิก ${memberNo(m.id)} ยินดีต้อนรับ ${m.name}`);
         }
         case 'member_login': {
           const k = nameKey(cmd.name ?? '');
@@ -301,8 +305,9 @@
             ok(cmd.t, `ลบสมาชิก ${m.name} แล้ว`);
           }
           const q = nameKey(cmd.q ?? '');
-          return emit({ t: 'members', members: members.filter((x) => !q || nameKey(x.name).includes(q))
-            .map((x) => ({ id: x.id, name: x.name, last4: x.last4, ts: x.ts })) });
+          const no = parseNo(cmd.q);
+          const list = [...members.filter((x) => x.id === no), ...members.filter((x) => x.id !== no && (!q || nameKey(x.name).includes(q)))];
+          return emit({ t: 'members', members: list.map((x) => ({ id: x.id, no: memberNo(x.id), name: x.name, last4: x.last4, ts: x.ts })) });
         }
       }
     }

@@ -1038,10 +1038,14 @@
   const can = (level) => S.admin && S.role >= level;
   const myOrder = () => (S.myOrder ? S.orders.find((o) => o.id === S.myOrder.id) ?? null : null);
   const memberById = (id) => S.members.find((m) => m.id === id) ?? null;
+  // A member's running number as they see it ("M00012"): from the hub, or worked out the
+  // same way as game::memberNo for members remembered before the hub sent it.
+  const memberNo = (m) => m?.no ?? (m?.id ? `M${String(m.id).padStart(5, '0')}` : '');
   function saveMembers() {
-    saved.set('members', S.members.map(({ id, name, token, key }) => ({ id, name, token, key })));
+    saved.set('members', S.members.map(({ id, no, name, token, key }) => ({ id, no, name, token, key })));
   }
   function onMember(m) {
+    S.lastMember = m; // a sign-up's "ok" that follows shows this member's number
     const i = S.members.findIndex((x) => x.id === m.id);
     if (i >= 0) S.members[i] = m;
     else S.members.push(m);
@@ -1335,6 +1339,17 @@
         toast(tHub(m.msg) || m.code, 'bad');
         break;
       case 'ok':
+        if (m.what === 'member_register' && S.lastMember) {
+          // Their running number, big, so they can note it down (staff find them by it).
+          const no = memberNo(S.lastMember);
+          Dialog.info(
+            t('สมัครสมาชิกสำเร็จ'),
+            `<p>${t('ยินดีต้อนรับ {name}', { name: esc(S.lastMember.name) })}</p>
+             <p class="member-no-big num">${esc(no)}</p>
+             <p class="muted small">${t('นี่คือรหัสสมาชิกของคุณ แจ้งรหัสนี้กับพนักงานได้เมื่อลืม PIN หรือให้ช่วยค้นหาบัญชี')}</p>`,
+          );
+          break;
+        }
         if (m.msg) toast(tHub(m.msg), 'ok');
         break;
       case 'games_deleted':
@@ -2354,7 +2369,7 @@
         const title = st.mode === 2 ? t('ผู้เล่น {n} · หุ่น {n}', { n: i + 1 }) : t('ผู้เล่น');
         const others = S.members.filter((k) => !st.who.includes(k.id));
         const body = m
-          ? `<div class="member-on"><span>⭐ <b>${esc(m.name)}</b> <small class="muted">${t('สมาชิก · บันทึกประวัติให้')}</small></span>
+          ? `<div class="member-on"><span>⭐ <b>${esc(m.name)}</b> <small class="muted num">${esc(memberNo(m))}</small> <small class="muted">${t('สมาชิก · บันทึกประวัติให้')}</small></span>
                <button class="btn ghost small" type="button" data-act="guest" data-slot="${i}">${t('เปลี่ยน')}</button></div>`
           : `<input type="text" id="name-${i}" class="name-input" data-slot="${i}" maxlength="16" autocomplete="off"
                value="${esc(st.names[i] ?? '')}" placeholder="${t('ชื่อผู้เล่น (บังคับ ขึ้นในตารางอันดับ)')}">
@@ -4588,7 +4603,12 @@
       return `
         ${switcher}
         <div class="panel stack">
-          <div class="row"><b class="me-name">⭐ ${esc(name)}</b></div>
+          <div class="row"><b class="me-name">⭐ ${esc(name)}</b><span class="spacer"></span>${
+            // From home the page knows the member by their link; the id was saved on load.
+            ((id) => (id ? `<span class="tag num" title="${t('รหัสสมาชิก')}">${esc(memberNo(memberById(id) ?? { id }))}</span>` : ''))(
+              who.id ?? (CLOUD ? saved.get('cloudMember', null)?.id : null),
+            )
+          }</div>
           <div class="me-stats">
             <div><b class="num">${games.length}</b><span>${t('เกม')}</span></div>
             <div><b class="num">${days}</b><span>${t('วันที่มาเล่น')}</span></div>
@@ -5268,12 +5288,12 @@
           `, { open: true, help: 'orders', about: 'ลูกค้าที่เลือกเกมและกดไปหน้าชำระเงินจะขึ้นที่นี่ เมื่อได้รับเงินแล้วกด "ได้รับเงินโอนแล้ว" หรือ "ได้รับเงินสดแล้ว" เพื่อให้ลูกค้าเริ่มเล่นได้' })}
           ${sec('shop', 'สมาชิก', `
             <div class="stack">
-              <div class="row"><input type="search" id="member-q" placeholder="ค้นหาชื่อสมาชิก" autocomplete="off">
+              <div class="row"><input type="search" id="member-q" placeholder="ค้นหาชื่อ หรือรหัสสมาชิก เช่น M00012" autocomplete="off">
                 <button class="btn small" type="button" id="member-search">ค้นหา</button></div>
               <div id="member-list" class="stack"></div>
               ${can(ROLE.manager) ? '<p class="muted small">ลูกค้าลืม PIN: ให้ลูกค้าบอก 4 หลักท้ายเบอร์โทร ถ้าตรงกับ "เบอร์ลงท้าย" ในรายการ จึงกด "ตั้ง PIN ใหม่" (กันคนอื่นแอบใช้ชื่อลูกค้า) · ถ้าขึ้นว่าไม่ได้ใส่เบอร์ ให้ยืนยันตัวตนด้วยวิธีอื่นก่อน</p>' : '<p class="muted small">ลูกค้าลืม PIN หรืออยากลบบัญชี: แจ้งผู้จัดการหรือเจ้าของร้าน</p>'}
             </div>
-          `, { id: 'members-card', open: true, help: 'members', about: 'สมาชิกคือลูกค้าที่สมัครด้วยชื่อและ PIN ทุกครั้งที่มาเล่นจะเก็บประวัติและอันดับไว้ให้ดูย้อนหลัง พิมพ์ชื่อเพื่อค้นหา' })}
+          `, { id: 'members-card', open: true, help: 'members', about: 'สมาชิกคือลูกค้าที่สมัครด้วยชื่อและ PIN ทุกครั้งที่มาเล่นจะเก็บประวัติและอันดับไว้ให้ดูย้อนหลัง พิมพ์ชื่อหรือรหัสสมาชิก (เช่น M00012) เพื่อค้นหา' })}
 
           ${sec('nodes', 'สถานะหุ่น', `
             <div class="stack" id="nodes-detail"></div>
@@ -6199,9 +6219,9 @@
         ? list
             .map(
               (m) => `<div class="order-row stack">
-          <div class="row"><b>⭐ ${esc(m.name)}</b><span class="spacer"></span>
+          <div class="row"><span class="tag num">${esc(memberNo(m))}</span><b>⭐ ${esc(m.name)}</b><span class="spacer"></span>
             <span class="muted small">${m.last4 ? `เบอร์ลงท้าย ${esc(m.last4)}` : 'ไม่ได้ใส่เบอร์'}</span></div>
-          <span class="muted small">สมัคร ${m.ts ? fmtDate(m.ts) : '-'} · รหัส ${m.id}</span>
+          <span class="muted small">สมัคร ${m.ts ? fmtDate(m.ts) : '-'}</span>
           ${
             can(ROLE.manager)
               ? `<div class="row">

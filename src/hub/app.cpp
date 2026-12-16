@@ -593,7 +593,8 @@ void App::restoreBackup() {
     } else if (!restored.applyAll(doc["settings"].as<JsonObjectConst>(), true, error)) {
       error = "ค่าตั้งในไฟล์ไม่ถูกต้อง: " + error;
     } else if (!doc["member_store"].isNull() &&
-               !(members_.replaceFrom(doc["member_store"]["members"].as<JsonArrayConst>()) && members_.save())) {
+               !(members_.replaceFrom(doc["member_store"]["members"].as<JsonArrayConst>(), doc["member_store"]["next"] | 0UL) &&
+                 members_.save())) {
       error = "กู้ข้อมูลสมาชิกไม่สำเร็จ";
     } else if (history_.replaceFrom(f, games, error)) {
       // History is already replaced, so always reboot: everything (Wi-Fi, engine,
@@ -1026,7 +1027,7 @@ void App::onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd
     }
     const game::Member* m = book.find(id);
     reply(client, msg::member(*m, members_.tokenFor(*m)));
-    reply(client, msg::ok(type, String("สมัครสมาชิกแล้ว ยินดีต้อนรับ ") + m->name.c_str()));
+    reply(client, msg::ok(type, String("สมัครสมาชิกแล้ว รหัสสมาชิก ") + game::memberNo(m->id).c_str() + " ยินดีต้อนรับ " + m->name.c_str()));
   } else if (strcmp(type, "member_login") == 0) {
     const std::string key = game::nameKey(cmd["name"] | "");
     if (members_.limiter().locked(key, nowMs)) {

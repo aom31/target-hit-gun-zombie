@@ -32,9 +32,10 @@ class MemberStore {
   // The member a phone's (id, token) belongs to, or nullptr if the token is stale.
   const game::Member* fromToken(uint32_t id, const char* token) const;
 
-  // Backups carry the members file as a JSON array.
+  // Backups carry the members file as a JSON array. nextId is the saved running-number
+  // counter ("next" in the file; 0 = an older file without it).
   void toJson(JsonArray out) const;
-  bool replaceFrom(JsonArrayConst in);
+  bool replaceFrom(JsonArrayConst in, uint32_t nextId = 0);
 
   static String randomHex(size_t bytes);  // hardware RNG
   static std::string hashPin(const std::string& salt, const std::string& pin);

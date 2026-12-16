@@ -1012,3 +1012,6 @@ body.version-locked:has(.version-lock.full) { overflow: hidden; }
 .rk-me-bar .nm { display: grid; min-width: 0; }
 .rk-me-bar .nm small { color: var(--muted); font-size: 12px; }
 @media (max-width: 380px) { .rk-mode small { display: none; } .rk-title { font-size: 34px; } }
+
+/* Sign-up: the new member's running number, big enough to note down. */
+.member-no-big { margin: 10px 0; font-family: var(--display); font-weight: 800; font-style: italic; font-size: 44px; letter-spacing: .06em; color: var(--gold); text-shadow: 0 0 18px rgb(255 211 79 / 45%); }

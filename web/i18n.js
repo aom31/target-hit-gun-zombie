@@ -427,6 +427,11 @@
     'ไปที่สนามแล้วเอาอันดับคืนมา!': 'Come to the range and take your place back!',
     // Fair boards: members only, names a guest can't take over
     'เฉพาะสมาชิก': 'Members only',
+    // Member running number
+    'สมัครสมาชิกสำเร็จ': 'You\'re a member!',
+    'ยินดีต้อนรับ {name}': 'Welcome, {name}',
+    'นี่คือรหัสสมาชิกของคุณ แจ้งรหัสนี้กับพนักงานได้เมื่อลืม PIN หรือให้ช่วยค้นหาบัญชี': 'This is your member number. Give it to staff if you forget your PIN or need help finding your account.',
+    'รหัสสมาชิก': 'Member number',
     // Ranking page (season leaderboard)
     'รวมทุกโหมด': 'All modes',
     'จับเวลา': 'Timed',
