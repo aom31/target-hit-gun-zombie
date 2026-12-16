@@ -374,13 +374,18 @@ bool cloudAllowed(const char* type) {
 // A command's arguments for the developer log: secrets masked, kept short.
 String logArgs(JsonObjectConst cmd) {
   static const char* const kSkip[] = {"t", "by", "at", "epoch_ms"};
-  static const char* const kSecret[] = {"pin", "pins", "password", "secret", "token", "wifi", "cloud"};
+  // Whole objects that hold passwords, and fields that identify a customer (last4 is
+  // what staff check before resetting a member PIN; q may be a phone number).
+  static const char* const kHidden[] = {"wifi", "cloud", "last4", "q"};
+  // Any key containing these is a secret, whatever the command calls it (pin, new_pin, ap_password...).
+  static const char* const kSecretPart[] = {"pin", "pass", "secret", "token", "key"};
   JsonDocument out;
   for (JsonPairConst kv : cmd) {
     const char* k = kv.key().c_str();
     bool skip = false, secret = false;
     for (const char* x : kSkip) skip = skip || strcmp(k, x) == 0;
-    for (const char* x : kSecret) secret = secret || strcmp(k, x) == 0;
+    for (const char* x : kHidden) secret = secret || strcmp(k, x) == 0;
+    for (const char* x : kSecretPart) secret = secret || strstr(k, x) != nullptr;
     if (skip) continue;
     if (secret) {
       out[k] = "***";
@@ -391,7 +396,12 @@ String logArgs(JsonObjectConst cmd) {
   if (out.isNull()) return "";
   String s;
   serializeJson(out, s);
-  if (s.length() > 200) s = s.substring(0, 197) + "...";
+  if (s.length() > 200) {
+    // Cut on a character boundary: half a Thai letter is invalid UTF-8 and the cloud rejects the write.
+    unsigned cut = 197;
+    while (cut > 0 && (static_cast<uint8_t>(s[cut]) & 0xC0) == 0x80) --cut;
+    s = s.substring(0, cut) + "...";
+  }
   return s;
 }
 
