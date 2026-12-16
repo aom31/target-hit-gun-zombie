@@ -139,7 +139,10 @@ StartRequest ipscRequest() {
 // Starts an IPSC run at t=0 and returns the time of the start signal.
 uint32_t startIpsc(const StartRequest& req) {
   TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(req, 0)));
-  const uint32_t t = runUntil(0, kCountdown);
+  // IPSC counts down longer than the other modes (its range commands), and not before.
+  runUntil(0, kIpscCountdownMs - 100);
+  TEST_ASSERT_EQUAL(static_cast<int>(GameState::Countdown), static_cast<int>(engine->state()));
+  const uint32_t t = runUntil(kIpscCountdownMs - 100, kIpscCountdownMs);
   TEST_ASSERT_EQUAL(static_cast<int>(GameState::Running), static_cast<int>(engine->state()));
   return t;
 }

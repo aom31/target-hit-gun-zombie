@@ -452,6 +452,36 @@ String authResult(uint8_t role) {
   return serialize(doc);
 }
 
+String linkLog(const LinkLog& log, uint32_t nowMs, int64_t epochOffsetMs) {
+  JsonDocument doc;
+  doc["t"] = "link_log";
+  JsonArray arr = doc["items"].to<JsonArray>();
+  for (size_t i = 0; i < log.size(); ++i) {
+    const LinkEntry& e = log.at(i);
+    JsonObject o = arr.add<JsonObject>();
+    o["ago_s"] = (nowMs - e.atMs) / 1000;
+    if (epochOffsetMs != 0) o["at"] = epochOffsetMs + static_cast<int64_t>(e.atMs);
+    if (e.hubEvent) {
+      o["hub"] = toString(e.kind);
+      o["a"] = e.a;
+      o["b"] = e.b;
+      continue;
+    }
+    o["node"] = e.node;
+    if (e.backMs != 0) o["down_s"] = (e.backMs - e.atMs) / 1000.0f;
+    o["rssi"] = e.rssi;
+    o["rssi_min"] = e.rssiMin;
+    o["node_rssi"] = e.nodeRssi;
+    o["ch"] = e.channel;
+    o["crowd"] = e.crowd;
+    o["game"] = e.game;
+    o["reboot"] = e.rebooted;
+    o["reset"] = e.resetReason;
+    o["cause"] = toString(LinkLog::cause(e));
+  }
+  return serialize(doc);
+}
+
 String cloudStatus(const CloudLink::Status& s) {
   JsonDocument doc;
   doc["t"] = "cloud";

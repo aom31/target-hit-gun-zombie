@@ -102,11 +102,19 @@ void NodeLink::handleFrame(const RxFrame& f, uint32_t nowMs) {
   if (!readHeader(f.data, f.len, h) || h.nodeId != kHubNodeId) return;
 
   if (h.type == MsgType::Beacon) {
-    if (!paired_ || std::memcmp(hubMac_, f.mac, 6) != 0) pairWith(f.mac);
+    if (!paired_ || std::memcmp(hubMac_, f.mac, 6) != 0) {
+      // Another hub with our system id: switch only once ours has gone quiet, or the
+      // two would take turns and the node would keep dropping and saying Hello.
+      if (linkUp(nowMs)) return;
+      pairWith(f.mac);
+    }
     heard(nowMs);
     rssi_ = f.rssi;
     BeaconMsg b;
     if (decode(f.data, f.len, b)) {
+      // Channels overlap: a node one or two channels off still catches some beacons,
+      // so it stopped hopping yet lost most of its heartbeats. Go where the hub says.
+      if (b.channel >= 1 && b.channel <= kMaxChannel && b.channel != channel_) setChannel(b.channel);
       // The hub's clock went back: it restarted and has forgotten us. Say Hello again,
       // or the hub only knows us from heartbeats (no firmware details).
       if (helloAcked_ && b.hubTimeMs + kHubRestartSlackMs < lastHubTimeMs_) {

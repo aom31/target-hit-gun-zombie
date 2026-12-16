@@ -58,6 +58,8 @@
     };
     if (shop?.hello) applyShop(settings, shop.hello);
     const timing = { countdown: settings.game.countdown_ms || 5000, feedbackHit: 300, feedbackMiss: 150 };
+    // IPSC counts down 6 s like the hub (kIpscCountdownMs): its range commands need it.
+    const countdownFor = (mode) => (mode === 3 ? 6000 : timing.countdown);
     const online = [true, true];
     const tuning = [false, false];
     // Staff levels, as the hub (src/hub/app.cpp requiredRole): 1 staff, 2 manager, 3 director.
@@ -219,7 +221,7 @@
         mask: g.mode === 2 ? duelZones(2) : settings.nodes[l].zones_enabled, botAt: 0, botZone: -1,
       }));
       g.state = 'countdown';
-      g.countdownEndsAt = now() + timing.countdown;
+      g.countdownEndsAt = now() + countdownFor(g.mode);
       g.endsAt = 0;
       rev++;
     }
@@ -648,7 +650,7 @@
       const t = now();
       if (!g.endsAt) {
         g.state = 'countdown';
-        g.countdownEndsAt = t + timing.countdown;
+        g.countdownEndsAt = t + countdownFor(g.mode);
       } else {
         const shift = t - g.pausedAt;
         g.endsAt += shift;

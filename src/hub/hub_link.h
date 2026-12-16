@@ -43,6 +43,8 @@ class HubLink {
 
   // Wi-Fi must already be running in AP mode on `channel`.
   bool begin(uint8_t channel, RawSink sink, Handlers handlers);
+  // The radio moved channel (it follows the shop router): beacons carry the new one.
+  void setChannel(uint8_t channel) { channel_ = channel; }
   void handleFrame(const RawFrame& f, uint32_t nowMs);
   void poll(uint32_t nowMs, uint8_t gameState);
 

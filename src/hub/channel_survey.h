@@ -17,6 +17,15 @@ struct ChannelSurvey {
   uint8_t current = 0;     // the channel the hub is on
   uint8_t count[14] = {};  // networks heard per channel (index 1..13)
   int8_t strongest[14] = {};  // dBm of the strongest one per channel, 0 = none
+
+  // Networks on `ch` or within two channels of it (they overlap), as the admin page counts.
+  uint8_t near(uint8_t ch) const {
+    unsigned n = 0;
+    for (int c = ch - 2; c <= ch + 2; ++c) {
+      if (c >= 1 && c <= 13) n += count[c];
+    }
+    return n > 255 ? 255 : static_cast<uint8_t>(n);
+  }
 };
 
 // Needs the station interface on (WIFI_AP_STA or WIFI_STA). Takes about 1.5 s.

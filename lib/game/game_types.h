@@ -37,6 +37,10 @@ constexpr uint16_t kMaxTargetsPerMin = 40;
 constexpr uint8_t kMaxIpscShots = kLaneCount * kZoneCount * 2;
 // IPSC has no play time; a run nobody finishes is stopped after this long.
 constexpr uint32_t kIpscMaxMs = 300000;
+// IPSC counts down longer than the other modes: the range commands in
+// web/sounds/ipsc-start.mp3 ("Shooter", "Are you ready", "Stand by", 1 s apart) start
+// 5.24 s before its beep, which must all fit in the countdown.
+constexpr uint32_t kIpscCountdownMs = 6000;
 
 // A level sets a fixed pace, so the number of targets depends only on the level and
 // the play time, never on how fast anyone shoots: that is what the customer pays for.

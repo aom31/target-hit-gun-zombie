@@ -114,6 +114,34 @@
     r && Array.isArray(r.count)
       ? { ...r, channel: num(r.channel), count: r.count.map(num), strongest: (r.strongest ?? []).map(num) }
       : null;
+  // Why a mannequin lost the hub (hub: link_log.h). The hub sends a cause code; the
+  // words and the fix live here. Unknown codes are dropped, never shown as given.
+  const LINK_CAUSES = {
+    ongoing: { tag: 'bad', label: 'ยังไม่กลับมา', fix: 'เช็คว่าหุ่นมีไฟเข้า (ไฟโซนติด) ปลั๊กและอะแดปเตอร์เสียบแน่น ถ้าไฟติดแต่ยังไม่กลับ ให้ย้าย hub เข้าใกล้หุ่น' },
+    power_off: { tag: 'bad', label: 'ไฟดับ / ปลั๊กหลุด', fix: 'หุ่นดับแล้วติดใหม่: เช็คปลั๊ก สายไฟ ขั้วต่อหลวม หรือมีคนปิดสวิตช์หรือถอดปลั๊ก' },
+    brownout: { tag: 'bad', label: 'ไฟเลี้ยงหุ่นตก', fix: 'อะแดปเตอร์จ่ายไฟไม่พอ หรือสายยาวหรือเล็กเกินไป: เปลี่ยนเป็นอะแดปเตอร์ 5V อย่างน้อย 2A ใช้สายสั้นและหนา' },
+    crash: { tag: 'bad', label: 'โปรแกรมหุ่นค้าง', fix: 'หุ่นค้างแล้วรีสตาร์ทเอง: แจ้งทีมงานพร้อมเวลาที่เกิด และอัปเดต firmware ล่าสุด' },
+    restarted: { tag: 'ok', label: 'รีสตาร์ทโดยระบบ', fix: 'เกิดจากการอัปเดตหรือกดรีสตาร์ท ไม่ใช่ปัญหา' },
+    hub_radio: { tag: 'warn', label: 'Router ร้านย้ายช่อง / hub หลุดจาก WiFi ร้าน', fix: 'ตั้งช่อง 2.4 GHz ใน router ร้านแบบตายตัว (1, 6 หรือ 11) ปิด Auto channel แล้วรีสตาร์ท hub' },
+    weak_signal: { tag: 'warn', label: 'สัญญาณอ่อน', fix: 'ย้าย hub ให้ใกล้หุ่นหรือวางสูงขึ้น อย่าให้มีผนัง โลหะ หรือคนบังระหว่าง hub กับหุ่น' },
+    crowded: { tag: 'warn', label: 'WiFi อื่นรบกวน (ช่องแน่น)', fix: 'ตั้ง router ร้านไปช่องที่ว่างกว่า (1, 6 หรือ 11) ความกว้าง 20 MHz และให้ลูกค้าใช้ WiFi 5 GHz' },
+    brief: { tag: 'warn', label: 'สัญญาณขาดชั่วครู่', fix: 'สัญญาณดีแต่ขาดไปช่วงสั้น ๆ: มักมีคนหรือของมาบัง หรือเครื่องใช้ไฟฟ้าอยู่ใกล้หุ่น ถ้าเกิดกับหุ่นตัวเดียวบ่อย ๆ ให้ลองสลับตำแหน่งหุ่น' },
+  };
+  // ESP-IDF reset reasons of the hub itself (its "boot" entry).
+  const HUB_BOOT = { 1: 'เสียบไฟ / ไฟดับแล้วติด', 3: 'สั่งรีสตาร์ทหรืออัปเดต', 4: 'โปรแกรมค้าง', 5: 'โปรแกรมค้าง', 6: 'โปรแกรมค้าง', 7: 'โปรแกรมค้าง', 9: 'ไฟเลี้ยงตก', 14: 'ไฟกระตุก', 15: 'โปรแกรมค้าง' };
+  const LINK_NUMS = ['ago_s', 'at', 'a', 'b', 'node', 'down_s', 'rssi', 'rssi_min', 'node_rssi', 'ch', 'crowd', 'reset'];
+  const HUB_EVENTS = ['boot', 'channel', 'router_lost', 'router_joined'];
+  const cleanLinkLog = (items) =>
+    (Array.isArray(items) ? items : [])
+      .map((x) => {
+        const o = { hub: HUB_EVENTS.includes(x?.hub) ? x.hub : null, cause: x?.cause in LINK_CAUSES ? x.cause : null };
+        for (const k of LINK_NUMS) if (x?.[k] != null) o[k] = num(x[k]);
+        o.game = x?.game === true;
+        o.reboot = x?.reboot === true;
+        return o;
+      })
+      .filter((o) => o.hub || (o.cause && o.node));
+
   function linkQuality(n) {
     const rssi = n.rssi ?? 0;
     const tooClose = rssi > -35;
@@ -312,14 +340,14 @@
   };
 
   // IPSC range commands, shown on screen like a Range Officer's calls before the start
-  // signal: "Shooter", "Are you ready", "Stand by", about 1 s, then the long beep (the
+  // signal: "Shooter", "Are you ready", "Stand by", 1 s apart, then the long beep (the
   // hub's countdown ends, the game starts and the clock runs). Each is shown this long
   // before the end of the countdown. All IPSC start sound is web/sounds/ipsc-start.mp3
   // (IpscStart), whose recorded calls start about these times before its beep.
   const RANGE_CALLS = [
-    { text: 'Shooter', before: 4500 },
-    { text: 'Are you ready', before: 3200 },
-    { text: 'Stand by', before: 1700 },
+    { text: 'Shooter', before: 5300 },
+    { text: 'Are you ready', before: 3750 },
+    { text: 'Stand by', before: 1900 },
   ];
 
   const vibrate = (ms) => {
@@ -403,7 +431,8 @@
   // hub's countdown ends.
   // Where the start beep begins in the recorded file (measured: the beep's attack). If the
   // file is replaced, measure again: a wrong value shifts every IPSC time by the error.
-  const IPSC_BEEP_AT_S = 5.385;
+  // The hub counts IPSC down 6 s (kIpscCountdownMs), so playback starts 0.18 s in.
+  const IPSC_BEEP_AT_S = 6.178;
   const IpscStart = {
     el: null,
     primed: null,
@@ -926,6 +955,8 @@
     settings: null,
     nodesDetail: [],
     radio: null, // the hub's boot-time Wi-Fi channel survey (with the "nodes" message)
+    linkLog: [], // why mannequins lost the hub, oldest first ("link_log" message)
+    linkLogAt: 0, // when it arrived (its ago_s count from then)
     storage: null,      // flash + SD card status (admin only)
     ota: null,          // over-the-air update status (admin only)
     cloud: null,        // internet uplink status (admin only)
@@ -1340,6 +1371,11 @@
       case 'nodes':
         S.nodesDetail = cleanNodes(m.nodes);
         S.radio = cleanRadio(m.radio);
+        if (route() === 'admin') Admin.updateNodes();
+        break;
+      case 'link_log':
+        S.linkLog = cleanLinkLog(m.items);
+        S.linkLogAt = Date.now();
         if (route() === 'admin') Admin.updateNodes();
         break;
       case 'peaks':
@@ -5666,6 +5702,12 @@
           const [node, zone] = led.dataset.led.split(':').map(Number);
           send({ t: 'led_test', node, zone });
         }
+        if (ev.target.closest('[data-link-copy]')) {
+          const text = Admin.linkReport();
+          Promise.resolve(navigator.clipboard?.writeText(text))
+            .then(() => toast('คัดลอกสรุปแล้ว วางในแชทลูกค้าได้เลย'))
+            .catch(() => window.prompt('คัดลอกข้อความนี้', text));
+        }
         const action = ev.target.closest('[data-node-action]');
         if (action) {
           const [cmd, node] = action.dataset.nodeAction.split(':');
@@ -6142,6 +6184,8 @@
           S.cloud = status.cloud ?? null;
           S.nodesDetail = cleanNodes(status.nodes?.nodes);
           S.radio = cleanRadio(status.nodes?.radio);
+          S.linkLog = cleanLinkLog(status.link_log?.items);
+          S.linkLogAt = Date.now();
         }
         this.updateOta();
         this.updateCloud();
@@ -6636,10 +6680,98 @@
             </div>
           </div>`;
         })
-        .join('');
+        .join('') + this.linkLogHtml();
       const live = $('#tune-live');
       const n = S.nodesDetail.find((x) => x.id === S.tuneNode);
       if (live && n) live.checked = n.tuning;
+    },
+
+    // Each mannequin's drops since the hub started: how many, the usual cause, the fix.
+    linkSummary() {
+      const log = S.linkLog;
+      const boot = log.find((x) => x.hub === 'boot');
+      const since = (x) => (x?.ago_s ?? 0) + Math.round((Date.now() - S.linkLogAt) / 1000);
+      const nodes = [1, 2].map((id) => {
+        const drops = log.filter((x) => x.node === id && x.cause !== 'restarted');
+        const counts = {};
+        for (const d of drops) counts[d.cause] = (counts[d.cause] ?? 0) + 1;
+        const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+        return { id, drops: drops.length, top: top ? { cause: top[0], n: top[1] } : null, counts };
+      });
+      return { nodes, upS: boot ? since(boot) : null, since };
+    },
+
+    linkLogHtml() {
+      if (!S.linkLog.length) return '';
+      const { nodes, upS, since } = this.linkSummary();
+      const when = (x) => (x.at ? fmtDate(x.at) : `${fmtUptime(since(x))} ที่แล้ว`);
+      const summary = nodes
+        .map(({ id, drops, top, counts }) => {
+          if (!drops) return `<div class="node-head"><b>หุ่น ${id}</b><span class="tag ok">ไม่หลุดเลย</span></div>`;
+          const c = LINK_CAUSES[top.cause];
+          const others = Object.entries(counts)
+            .filter(([k]) => k !== top.cause)
+            .map(([k, n]) => `${LINK_CAUSES[k].label} ${n}`)
+            .join(' · ');
+          return `<div class="node-head"><b>หุ่น ${id}</b><span class="tag ${drops >= 3 ? 'bad' : 'warn'}">หลุด ${drops} ครั้ง</span>
+              <span class="tag ${c.tag}">ส่วนใหญ่: ${c.label} (${top.n})</span></div>
+            ${others ? `<span class="muted small">อื่น ๆ: ${others}</span>` : ''}
+            <span class="small" style="color:var(--amber)">วิธีแก้: ${c.fix}</span>`;
+        })
+        .join('');
+      const hubText = (x) =>
+        x.hub === 'boot'
+          ? `hub เปิดเครื่อง${HUB_BOOT[x.a] ? ` (${HUB_BOOT[x.a]})` : ''}`
+          : x.hub === 'channel'
+            ? `ช่อง WiFi ของ hub เปลี่ยน ${x.a} → ${x.b} (ตาม router ร้าน) หุ่นทุกตัวต้องหา hub ใหม่`
+            : x.hub === 'router_lost'
+              ? `hub หลุดจาก WiFi ร้าน (รหัส ${x.a})`
+              : `hub ต่อ WiFi ร้านได้ (ช่อง ${x.a})`;
+      const rows = S.linkLog
+        .slice()
+        .reverse()
+        .slice(0, 20)
+        .map((x) => {
+          if (x.hub) return `<li class="muted small"><span class="num">${when(x)}</span> · ${hubText(x)}</li>`;
+          const c = LINK_CAUSES[x.cause];
+          const detail = [
+            x.reboot ? 'หุ่นรีสตาร์ท' : x.down_s != null ? `หายไป ${x.down_s.toFixed(1)} วิ` : 'ยังไม่กลับมา',
+            x.rssi ? `สัญญาณก่อนหลุด ${x.rssi} dBm${x.rssi_min ? ` (ต่ำสุด ${x.rssi_min})` : ''}` : '',
+            x.node_rssi ? `หุ่นได้ยิน hub ${x.node_rssi} dBm` : '',
+            x.ch ? `ช่อง ${x.ch} (WiFi อื่น ${x.crowd ?? 0})` : '',
+            x.game ? 'ระหว่างเกม' : '',
+          ].filter(Boolean);
+          return `<li><span class="num small">${when(x)}</span> <b>หุ่น ${x.node}</b> <span class="tag ${c.tag}">${c.label}</span>
+            <span class="muted small num">${detail.join(' · ')}</span></li>`;
+        })
+        .join('');
+      return `<div class="node-row">
+        <div class="node-head"><b>ประวัติการหลุด</b>
+          <span class="muted small">${upS != null ? `ตั้งแต่ hub เปิดเครื่อง ${fmtUptime(upS)} ที่แล้ว` : ''} (ล้างเมื่อ hub รีสตาร์ท)</span></div>
+        ${summary}
+        <details><summary class="small">รายการล่าสุด</summary><ul class="small" style="margin:4px 0;padding-left:18px">${rows}</ul></details>
+        <div class="row"><button class="btn small" type="button" data-link-copy>คัดลอกสรุปส่งลูกค้า</button></div>
+      </div>`;
+    },
+
+    // Plain text for the customer: what dropped, why, and what to do.
+    linkReport() {
+      const { nodes, upS } = this.linkSummary();
+      const lines = [`สรุปการเชื่อมต่อหุ่น${upS != null ? ` (ช่วง ${fmtUptime(upS)} ล่าสุด)` : ''}`];
+      for (const { id, drops, top, counts } of nodes) {
+        if (!drops) {
+          lines.push(`หุ่น ${id}: เชื่อมต่อปกติ ไม่หลุด`);
+          continue;
+        }
+        const causes = Object.entries(counts)
+          .sort((a, b) => b[1] - a[1])
+          .map(([k, n]) => `${LINK_CAUSES[k].label} ${n} ครั้ง`)
+          .join(', ');
+        lines.push(`หุ่น ${id}: หลุด ${drops} ครั้ง (${causes})`, `  วิธีแก้: ${LINK_CAUSES[top.cause].fix}`);
+      }
+      const moved = S.linkLog.filter((x) => x.hub === 'channel').length;
+      if (moved) lines.push(`Router ร้านย้ายช่อง ${moved} ครั้ง: ${LINK_CAUSES.hub_radio.fix}`);
+      return lines.join('\n');
     },
 
     // The hub's channel and how crowded it is, from its boot-time scan.
