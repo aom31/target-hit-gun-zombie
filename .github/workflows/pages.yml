@@ -1,6 +1,7 @@
 # Publishes the phone web UI to GitHub Pages on every push to main:
 #   https://<user>.github.io/<repo>/web/        live view of the real hub through Firebase (read only)
-#   https://<user>.github.io/<repo>/web/?demo   in-browser simulated hub (web/demo.js)
+#   https://<user>.github.io/<repo>/web/?demo=shop  simulated hub with the range's own settings (web/demo.js),
+#                                                    developers only: needs the admin page's sign-in
 # The full dashboard with controls still runs on the hub itself (http://192.168.4.1).
 #
 # One-time setup on GitHub: Settings -> Pages -> Build and deployment -> Source: GitHub Actions

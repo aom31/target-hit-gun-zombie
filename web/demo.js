@@ -15,7 +15,10 @@
   const now = () => performance.now();
   const rand = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
 
-  function create({ toast }) {
+  // shop (optional, `?demo=shop` from the public site): the real range's game rules,
+  // price list and zones (its /live/hello) and its public games, so a developer can play
+  // through what customers see there. Nothing is sent back: it all stays in this tab.
+  function create({ toast, shop = null }) {
     const settings = {
       schema: 1,
       wifi: { ssid: 'TARGET-RANGE', password: 'targetrange', channel: 1 },
@@ -53,7 +56,8 @@
         { threshold: [300, 300, 300, 300, 300], zones_enabled: 31 },
       ],
     };
-    const timing = { countdown: 5000, feedbackHit: 300, feedbackMiss: 150 };
+    if (shop?.hello) applyShop(settings, shop.hello);
+    const timing = { countdown: settings.game.countdown_ms || 5000, feedbackHit: 300, feedbackMiss: 150 };
     const online = [true, true];
     const tuning = [false, false];
     // Staff levels, as the hub (src/hub/app.cpp requiredRole): 1 staff, 2 manager, 3 director.
@@ -70,7 +74,7 @@
     let rev = 1;
     let lastSent = 0;
     let lastSentRev = 0;
-    const history = sampleHistory();
+    const history = shop?.games?.length ? shop.games : sampleHistory();
 
     // ---------------------------------------------------------------- engine (port of GameEngine)
 
@@ -250,7 +254,8 @@
     // Running member number, as game::memberNo: ids count up and are never reused.
     const memberNo = (id) => `M${String(id).padStart(5, '0')}`;
     const parseNo = (q) => Number(/^\s*[Mm#]?(\d{1,9})\s*$/.exec(q ?? '')?.[1] ?? 0);
-    let nextMemberId = 1;
+    // Above every member id in the shop's games, so a test member is never taken for a real one.
+    let nextMemberId = 1 + history.reduce((m, gm) => Math.max(m, ...gm.players.map((p) => p.member ?? 0)), 0);
     const memberMsg = (m) => ({ t: 'member', member: { id: m.id, no: memberNo(m.id), name: m.name, token: m.token, key: m.key } });
     const newToken = () => Math.random().toString(16).slice(2, 18);
     function memberCommand(cmd) {
@@ -910,11 +915,16 @@
       bar.innerHTML = `
         <span class="hint" id="demo-hint"></span>
         <button class="btn small" type="button" id="demo-bot"></button>
-        <button class="btn small" type="button" id="demo-drop"></button>`;
+        <button class="btn small" type="button" id="demo-drop"></button>
+        ${shop ? `<a class="btn small" href="./" id="demo-exit"></a>` : ''}`;
       const label = () => {
-        document.getElementById('demo-hint').innerHTML = t('<b>โหมดทดลอง</b> · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922');
+        document.getElementById('demo-hint').innerHTML = shop
+          ? t('<b>ทดสอบแบบสนามจริง</b> (จำลอง ใช้ราคาและค่าเกมของร้าน ไม่มีผลกับสนามจริง) · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922')
+          : t('<b>โหมดทดลอง</b> · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922');
         document.getElementById('demo-bot').textContent = bot ? t('บอทยิง: เปิด') : t('บอทยิง: ปิด');
         document.getElementById('demo-drop').textContent = online[1] ? t('ทำให้หุ่น 2 หลุด') : t('ให้หุ่น 2 กลับมา');
+        const exit = document.getElementById('demo-exit');
+        if (exit) exit.textContent = t('ออกจากโหมดทดสอบ');
       };
       label();
       window.addEventListener('langchange', label);
@@ -959,6 +969,24 @@
         return { name: m.name, games: JSON.parse(JSON.stringify(history.filter((gm) => gm.players.some((p) => p.member === m.id)))) };
       },
     };
+  }
+
+  // The shop's settings over the demo defaults. The hub's hello has no grace time, Wi-Fi
+  // or sensor values (the defaults stay) and its payment picture is on the hub only.
+  function applyShop(settings, hello) {
+    const game = hello.game ?? {};
+    if (Array.isArray(game.zone_points) && game.zone_points.length === ZONES) settings.game.zone_points = [...game.zone_points];
+    if (typeof game.wrong_penalty === 'number') settings.game.wrong_penalty = game.wrong_penalty;
+    if (game.countdown_ms > 0) settings.game.countdown_ms = game.countdown_ms;
+    if (Array.isArray(game.difficulty) && game.difficulty.length === 3) {
+      settings.game.difficulty = game.difficulty.map((d) => ({ active_ms: d.active_ms, targets_per_min: d.targets_per_min }));
+    }
+    if (hello.pricing && Array.isArray(hello.pricing.durations_s)) {
+      settings.pricing = { ...settings.pricing, ...hello.pricing, pay_image: 0, pay_image_url: '' };
+    }
+    (hello.lane_zones ?? []).slice(0, LANES).forEach((mask, i) => {
+      if (mask >= 1 && mask <= 31) settings.nodes[i].zones_enabled = mask;
+    });
   }
 
   // Clearly-labelled example games so the ranking and history screens aren't empty in the demo.

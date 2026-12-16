@@ -33,6 +33,9 @@
   const LANES = 2;
   const QUERY = new URLSearchParams(location.search);
   const DEMO = QUERY.has('demo');
+  // ?demo=shop: the simulated hub with the real range's settings and games, opened by a
+  // developer from the public site to play through what customers do (see boot below).
+  const SHOP_SIM = DEMO && QUERY.get('demo') === 'shop';
   // Live view over the internet (phase 1, read only): GitHub Pages, or ?cloud anywhere.
   // Live view over the internet (phase 1, read only): on the public site (the domain in
   // web/cloud-config.js publicUrl, or any github.io address), or ?cloud anywhere.
@@ -49,10 +52,11 @@
     const parts = host.split('.');
     return parts.length === 3 && parts[1] === 'github' && parts[2] === 'io';
   };
-  const CLOUD =
-    !DEMO &&
+  // The public site (or ?cloud): the live view, and there the simulator is for developers only.
+  const PUBLIC_SITE =
     Boolean(window.TR_CLOUD) &&
     (QUERY.has('cloud') || location.hostname === PUBLIC_HOST || isAllowedGithubIoHost(location.hostname));
+  const CLOUD = !DEMO && PUBLIC_SITE;
   const FEED_LENGTH = 6;
   const FLASH_MS = { hit: 350, wrong: 250, tap: 150 };
   const HOLD_TO_STOP_MS = 900;
@@ -217,10 +221,13 @@
   // On boards: members carry a star, so a guest using the same name is told apart.
   const starName = (p) => `${p?.member ? '⭐ ' : ''}${nameOf(p)}`;
 
+  // The demo keeps its own copy: on the public site it shares the browser's storage with
+  // the live view, and a test member or rival list must not replace the real ones.
+  const STORE = DEMO ? 'tr.demo.' : 'tr.';
   const saved = {
     get(key, fallback) {
       try {
-        const v = localStorage.getItem(`tr.${key}`);
+        const v = localStorage.getItem(`${STORE}${key}`);
         return v == null ? fallback : JSON.parse(v);
       } catch {
         return fallback;
@@ -228,7 +235,7 @@
     },
     set(key, value) {
       try {
-        localStorage.setItem(`tr.${key}`, JSON.stringify(value));
+        localStorage.setItem(`${STORE}${key}`, JSON.stringify(value));
       } catch {
         /* private mode: settings just won't be remembered */
       }
@@ -1559,7 +1566,7 @@
   function updateChrome() {
     const pill = $('#conn-pill');
     if (DEMO) {
-      pill.textContent = t('โหมดทดลอง');
+      pill.textContent = t(SHOP_SIM ? 'ทดสอบสนาม' : 'โหมดทดลอง');
       pill.className = 'pill ok';
     } else if (CLOUD) {
       pill.textContent = S.connected ? t('ดูสด') : t('สนามออฟไลน์');
@@ -5912,6 +5919,14 @@
     devHtml() {
       return `
           <details class="card" open>
+            <summary>ทดสอบเล่นแบบสนามจริง (จำลอง)</summary>
+            <div class="stack">
+              <p class="muted small">เปิดหน้าเว็บแบบที่ลูกค้าเห็นที่สนาม เล่นได้ทุกโหมด (เดี่ยว ดวล IPSC ทดลองเล่น) ตั้งแต่เลือกเกม จ่ายเงิน สมัครสมาชิก จนดูผลและอันดับ ใช้ราคา ค่าเกม จุดที่ให้ยิง และประวัติเกมของร้านจริง แต่หุ่นเป็นแบบจำลอง: แตะโซนบนหุ่นในหน้าเกมเพื่อยิง หรือเปิดบอทยิง ทุกอย่างอยู่ในแท็บนี้เท่านั้น ไม่ส่งอะไรไปที่ hub หรือฐานข้อมูล</p>
+              <p class="muted small">PIN ในโหมดทดสอบ: พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922 (ไม่ใช่ PIN ของร้าน)</p>
+              <a class="btn primary small" href="?demo=shop" target="_blank" rel="noopener">${icon('crosshair')} เปิดโหมดทดสอบ</a>
+            </div>
+          </details>
+          <details class="card" open>
             <summary>สถานะระบบ (ระยะไกล)</summary>
             <div class="stack">
               <div id="dev-sys" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
@@ -6713,12 +6728,81 @@
     hub.connect(onMessage, onStatus);
   }
 
+  // The real range's public settings and games for ?demo=shop (the same reads the live
+  // view makes). Without them the simulator runs on its sample prices and games.
+  async function loadShop() {
+    const db = String(window.TR_CLOUD?.dbUrl ?? '').replace(/\/$/, '');
+    if (!db) return null;
+    const get = async (path) => {
+      const res = await fetch(`${db}/${path}.json`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`${path}: ${res.status}`);
+      return res.json();
+    };
+    try {
+      const [hello, games] = await Promise.all([get('live/hello'), get('games').catch(() => null)]);
+      if (!hello) throw new Error('no live/hello');
+      const list = Object.values(games ?? {})
+        .filter((g) => g && typeof g.id === 'number' && Array.isArray(g.players))
+        .sort((a, b) => a.id - b.id);
+      return { hello, games: list };
+    } catch (err) {
+      console.warn('shop settings', err);
+      toast(t('โหลดค่าของร้านไม่ได้ ใช้ค่าตัวอย่างแทน'), 'bad');
+      return null;
+    }
+  }
+
+  // On the public site the simulator opens only for a developer: someone signed in on
+  // that site's admin page whose account has the "admin" role (the same check as
+  // CloudAuth). The sign-in is the live view's (tr.cloudAdmin), read without the demo's
+  // storage prefix. What the simulator reads is public anyway and it writes nothing:
+  // this keeps customers who get hold of the link from playing a fake range.
+  async function isDeveloper() {
+    let s = null;
+    try {
+      s = JSON.parse(localStorage.getItem('tr.cloudAdmin') ?? 'null');
+    } catch {
+      /* no storage */
+    }
+    if (!s?.refresh) return false;
+    try {
+      const key = encodeURIComponent(window.TR_CLOUD.apiKey ?? '');
+      const r = await CloudAuth.post(`https://securetoken.googleapis.com/v1/token?key=${key}`, {
+        grant_type: 'refresh_token',
+        refresh_token: s.refresh,
+      });
+      if (r.refresh_token && r.refresh_token !== s.refresh) {
+        localStorage.setItem('tr.cloudAdmin', JSON.stringify({ ...s, refresh: r.refresh_token }));
+      }
+      const db = String(window.TR_CLOUD.dbUrl ?? '').replace(/\/$/, '');
+      const res = await fetch(`${db}/roles/${encodeURIComponent(r.user_id)}.json?auth=${encodeURIComponent(r.id_token)}`, {
+        cache: 'no-store',
+      });
+      return res.ok && (await res.json()) === 'admin';
+    } catch (err) {
+      console.warn('developer check', err);
+      return false;
+    }
+  }
+
+  function showDevOnly() {
+    $('#tabbar').hidden = true;
+    $('#view').innerHTML = `
+      <section class="card stack" style="margin-top:24px;text-align:center">
+        ${icon('lock')}
+        <h2>${t('โหมดทดสอบสำหรับนักพัฒนาระบบเท่านั้น')}</h2>
+        <p class="muted">${t('เข้าสู่ระบบด้วยบัญชีนักพัฒนาที่หน้าผู้ดูแลก่อน แล้วกด "เปิดโหมดทดสอบ" จากหน้านั้น')}</p>
+        <a class="btn primary" href="./#admin">${t('ไปหน้าเข้าสู่ระบบ')}</a>
+      </section>`;
+  }
+
   if (DEMO) {
     const script = document.createElement('script');
     // Always fresh: a cached older demo.js against a newer app.js rejects new commands.
     script.src = `demo.js?v=${Date.now()}`;
-    script.onload = () => {
-      hub = window.TargetRangeDemo.create({ toast });
+    script.onload = async () => {
+      if (PUBLIC_SITE && !(await isDeveloper())) return showDevOnly();
+      hub = window.TargetRangeDemo.create({ toast, shop: SHOP_SIM ? await loadShop() : null });
       boot();
     };
     script.onerror = () => toast('โหลด demo.js ไม่ได้', 'bad');

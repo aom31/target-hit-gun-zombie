@@ -531,6 +531,13 @@
     'รูปแบบคำสั่งไม่ถูกต้อง': 'Invalid command',
     // ---------------------------------------------------------------- demo bar (web/demo.js)
     '<b>โหมดทดลอง</b> · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922': '<b>Demo</b> · Tap a zone on the target to shoot · PIN staff 1111 · manager 1212 · owner 1922',
+    '<b>ทดสอบแบบสนามจริง</b> (จำลอง ใช้ราคาและค่าเกมของร้าน ไม่มีผลกับสนามจริง) · แตะโซนบนหุ่นในหน้าเกมเพื่อยิง · PIN พนักงาน 1111 · ผู้จัดการ 1212 · เจ้าของ 1922': '<b>Range test</b> (simulated, with the shop\'s prices and rules; the real range is not touched) · Tap a zone on the target to shoot · PIN staff 1111 · manager 1212 · owner 1922',
+    'ออกจากโหมดทดสอบ': 'Leave test mode',
+    'โหมดทดสอบสำหรับนักพัฒนาระบบเท่านั้น': 'Test mode is for system developers only',
+    'เข้าสู่ระบบด้วยบัญชีนักพัฒนาที่หน้าผู้ดูแลก่อน แล้วกด "เปิดโหมดทดสอบ" จากหน้านั้น': 'Sign in with a developer account on the admin page first, then press "Open test mode" there',
+    'ไปหน้าเข้าสู่ระบบ': 'Go to sign-in',
+    'ทดสอบสนาม': 'Range test',
+    'โหลดค่าของร้านไม่ได้ ใช้ค่าตัวอย่างแทน': 'Could not load the shop\'s settings, using sample ones',
     'บอทยิง: เปิด': 'Bot: on',
     'บอทยิง: ปิด': 'Bot: off',
     'ทำให้หุ่น 2 หลุด': 'Disconnect target 2',
