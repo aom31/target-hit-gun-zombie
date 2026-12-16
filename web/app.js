@@ -1117,8 +1117,20 @@
 
   function onOrders(list) {
     const known = new Set(S.orders.map((o) => o.id));
+    const wasPaid = myOrder()?.paid ?? false;
     S.orders = list;
+    // Staff just confirmed this phone's money: bring the customer to its START button,
+    // wherever they wandered off to (home, ranking…) while waiting.
+    const mine = myOrder();
+    if (mine?.paid && !wasPaid && S.ordersSeen) {
+      toast(t('ได้รับเงินแล้ว กด START ได้เลย'), 'ok');
+      vibrate([80, 40, 80]);
+      if (route() !== 'pay' && !gameActive()) go('pay');
+    }
     if (S.myOrder?.pending && list.some((o) => o.id === S.myOrder.id)) delete S.myOrder.pending;
+    // Played (staff may have started it), cancelled or expired: forget it, except on the
+    // pay page, which tells the customer what happened.
+    if (S.myOrder && !S.myOrder.pending && !mine && route() !== 'pay') clearMyOrder();
     // Staff phones get a nudge when a customer is waiting to pay.
     const fresh = list.filter((o) => !o.paid && !known.has(o.id));
     if (S.admin && S.ordersSeen && fresh.length && !(S.myOrder && fresh[0].id === S.myOrder.id)) {
@@ -1375,6 +1387,7 @@
         break;
       }
       case 'error':
+        S.orderSentAt = 0; // a refused order can be placed again right away
         if (m.code?.startsWith('member_') || m.code === 'consent') S.memberSlot = null;
         // A stale sign-in: re-check them all so the hub drops the stale ones (member_invalid).
         if (m.code === 'member_token') S.members.forEach((mb) => send({ t: 'member_check', id: mb.id, token: mb.token }));
@@ -1424,6 +1437,7 @@
         if (route() === 'admin') Admin.renderMembers(m.members ?? []);
         break;
       case 'order_created':
+        S.orderSentAt = 0;
         saved.set('myOrder', { id: m.id, token: m.token });
         // pending: the hub's updated order list is still on its way.
         S.myOrder = { id: m.id, token: m.token, pending: true };
@@ -2730,7 +2744,19 @@
     };
     if (pricingOn() && !free) {
       // Paid play: the hub prices it and holds it as an order until staff confirm the money.
-      send({ t: 'order', ...request });
+      const mine = myOrder();
+      if (mine?.paid) {
+        // Already paid for a game: play that one first, never a second order on top.
+        toast(t('มีเกมที่จ่ายเงินแล้วรอเล่นอยู่ กด START ได้เลย'), 'bad');
+        go('pay');
+        return;
+      }
+      // A double tap (or a slow hub) must not place two orders.
+      if (Date.now() - (S.orderSentAt ?? 0) < 4000) return;
+      S.orderSentAt = Date.now();
+      // One unpaid order per phone: the new pick replaces the one this phone placed before.
+      const replace = S.myOrder ? { replace: S.myOrder.id, replace_token: S.myOrder.token } : {};
+      send({ t: 'order', ...request, ...replace });
       return;
     }
     saved.set('duration', st.duration);
@@ -5801,6 +5827,21 @@
       $('#orders-admin', root)?.addEventListener('click', (ev) => {
         const paid = ev.target.closest('[data-order-paid]');
         const cancel = ev.target.closest('[data-order-cancel]');
+        const start = ev.target.closest('[data-order-start]');
+        if (start) {
+          // Staff start a paid game for the customer (their phone lost the page, or it is
+          // simpler at the counter). The hub lets a signed-in admin start any paid order.
+          const id = Number(start.dataset.orderStart);
+          if (gameActive()) return toast('มีเกมกำลังเล่นอยู่ รอเกมจบก่อน', 'bad');
+          Dialog.confirm(`เริ่มเกม #${id} ตอนนี้?`, { text: 'ผู้เล่นพร้อมที่หน้าหุ่นแล้ว', ok: 'เริ่มเกม' }).then((yes) => {
+            if (!yes) return;
+            Sound.unlock();
+            Countdown.prime();
+            S.startedHere = true;
+            keepAwake(true);
+            send({ t: 'start', order: id });
+          });
+        }
         if (paid) send({ t: 'order_paid', id: Number(paid.dataset.orderPaid), method: paid.dataset.method });
         if (cancel) {
           const o = S.orders.find((x) => x.id === Number(cancel.dataset.orderCancel));
@@ -6309,7 +6350,7 @@
           <div class="row">
             ${
               o.paid
-                ? ''
+                ? `<button class="btn primary small" type="button" data-order-start="${o.id}">เริ่มเกม</button>`
                 : `<button class="btn ${o.pay === 'cash' ? '' : 'primary'} small" type="button" data-order-paid="${o.id}" data-method="transfer">ได้รับเงินโอนแล้ว</button>
                    <button class="btn ${o.pay === 'cash' ? 'primary' : ''} small" type="button" data-order-paid="${o.id}" data-method="cash">ได้รับเงินสดแล้ว</button>`
             }
