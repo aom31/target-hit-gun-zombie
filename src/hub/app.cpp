@@ -118,6 +118,11 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
     registry_.touch(node, millis());
     if (!wasOnline) ++nodesRev_;
   };
+  h.onAdopt = [this](uint8_t node) {
+    registry_.node(node).simulated = false;
+    registry_.touch(node, millis());
+    welcome(node);
+  };
   h.onPeaks = [this](uint8_t node, const proto::PeaksMsg& m) { onPeaks(node, m); };
   h.onOtaStatus = [this](uint8_t node, const proto::OtaStatusMsg& m) { ota_.onNodeStatus(node, m); };
   // Both callbacks run on other tasks and must never block them.
@@ -593,7 +598,8 @@ void App::restoreBackup() {
     } else if (!restored.applyAll(doc["settings"].as<JsonObjectConst>(), true, error)) {
       error = "ค่าตั้งในไฟล์ไม่ถูกต้อง: " + error;
     } else if (!doc["member_store"].isNull() &&
-               !(members_.replaceFrom(doc["member_store"]["members"].as<JsonArrayConst>()) && members_.save())) {
+               !(members_.replaceFrom(doc["member_store"]["members"].as<JsonArrayConst>(), doc["member_store"]["next"] | 0UL) &&
+                 members_.save())) {
       error = "กู้ข้อมูลสมาชิกไม่สำเร็จ";
     } else if (history_.replaceFrom(f, games, error)) {
       // History is already replaced, so always reboot: everything (Wi-Fi, engine,
@@ -1026,7 +1032,7 @@ void App::onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd
     }
     const game::Member* m = book.find(id);
     reply(client, msg::member(*m, members_.tokenFor(*m)));
-    reply(client, msg::ok(type, String("สมัครสมาชิกแล้ว ยินดีต้อนรับ ") + m->name.c_str()));
+    reply(client, msg::ok(type, String("สมัครสมาชิกแล้ว รหัสสมาชิก ") + game::memberNo(m->id).c_str() + " ยินดีต้อนรับ " + m->name.c_str()));
   } else if (strcmp(type, "member_login") == 0) {
     const std::string key = game::nameKey(cmd["name"] | "");
     if (members_.limiter().locked(key, nowMs)) {
@@ -1312,6 +1318,11 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
 void App::onHello(uint8_t node, const proto::HelloMsg& m) {
   const uint32_t nowMs = millis();
   registry_.onHello(node, m, nowMs);
+  welcome(node);
+}
+
+// A node that (re)joined: give it its settings and the lights it should show.
+void App::welcome(uint8_t node) {
   ++nodesRev_;
   pushConfig(node);
   pushDesiredLeds(node, kAllZonesMask);

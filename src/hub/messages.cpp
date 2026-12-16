@@ -230,6 +230,7 @@ String member(const game::Member& m, const String& token) {
   doc["t"] = "member";
   JsonObject o = doc["member"].to<JsonObject>();
   o["id"] = m.id;
+  o["no"] = game::memberNo(m.id).c_str();  // running member number, as shown to them
   o["name"] = m.name.c_str();
   o["token"] = token;
   o["key"] = m.key.c_str();
@@ -250,6 +251,7 @@ String memberList(const std::vector<const game::Member*>& list) {
   for (const game::Member* m : list) {
     JsonObject o = arr.add<JsonObject>();
     o["id"] = m->id;
+    o["no"] = game::memberNo(m->id).c_str();
     o["name"] = m->name.c_str();
     o["last4"] = m->last4.c_str();
     o["ts"] = m->createdTs;

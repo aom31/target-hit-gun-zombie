@@ -71,6 +71,45 @@ void test_ids_are_never_reused_after_load_and_remove() {
   TEST_ASSERT_EQUAL_UINT32(8, reloaded.nextId());
 }
 
+void test_newest_member_id_is_not_reused_after_delete_and_reload() {
+  MemberBook book(fakeHash);
+  addOk(book, "a", "1111");
+  const uint32_t b = addOk(book, "b", "2222");
+  TEST_ASSERT_TRUE(book.remove(b));
+  // Saved with the counter: the deleted member's number stays theirs.
+  MemberBook reloaded(fakeHash);
+  reloaded.load(book.all(), book.nextId());
+  TEST_ASSERT_EQUAL_UINT32(b + 1, addOk(reloaded, "c", "3333"));
+  // A file from before the counter was saved: highest id + 1 as before.
+  MemberBook old(fakeHash);
+  old.load(book.all());
+  TEST_ASSERT_EQUAL_UINT32(2, old.nextId());
+}
+
+void test_member_number_format_and_parse() {
+  TEST_ASSERT_EQUAL_STRING("M00001", memberNo(1).c_str());
+  TEST_ASSERT_EQUAL_STRING("M00012", memberNo(12).c_str());
+  TEST_ASSERT_EQUAL_STRING("M123456", memberNo(123456).c_str());
+  TEST_ASSERT_EQUAL_UINT32(12, parseMemberNo("M00012"));
+  TEST_ASSERT_EQUAL_UINT32(12, parseMemberNo(" m12 "));
+  TEST_ASSERT_EQUAL_UINT32(12, parseMemberNo("#12"));
+  TEST_ASSERT_EQUAL_UINT32(12, parseMemberNo("12"));
+  TEST_ASSERT_EQUAL_UINT32(0, parseMemberNo("M"));
+  TEST_ASSERT_EQUAL_UINT32(0, parseMemberNo("Mike"));
+  TEST_ASSERT_EQUAL_UINT32(0, parseMemberNo("1234567890"));
+  TEST_ASSERT_EQUAL_UINT32(0, parseMemberNo(""));
+}
+
+void test_search_finds_a_member_by_number_first() {
+  MemberBook book(fakeHash);
+  addOk(book, "Ton", "1111");
+  const uint32_t fah = addOk(book, "ฟ้า", "2222");
+  const auto found = book.search(memberNo(fah), 10);
+  TEST_ASSERT_EQUAL(1, static_cast<int>(found.size()));
+  TEST_ASSERT_EQUAL_UINT32(fah, found[0]->id);
+  TEST_ASSERT_EQUAL(0, static_cast<int>(book.search("M00099", 10).size()));
+}
+
 void test_search_matches_part_of_the_name() {
   MemberBook book(fakeHash);
   addOk(book, "Ton Kung", "1111");
@@ -97,6 +136,9 @@ int main(int, char**) {
   RUN_TEST(test_register_rejects_taken_names_and_bad_input);
   RUN_TEST(test_pin_check_and_reset_bumps_version);
   RUN_TEST(test_ids_are_never_reused_after_load_and_remove);
+  RUN_TEST(test_newest_member_id_is_not_reused_after_delete_and_reload);
+  RUN_TEST(test_member_number_format_and_parse);
+  RUN_TEST(test_search_finds_a_member_by_number_first);
   RUN_TEST(test_search_matches_part_of_the_name);
   RUN_TEST(test_login_limiter_locks_after_five_fails_then_expires);
   return UNITY_END();
