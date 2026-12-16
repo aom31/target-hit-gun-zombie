@@ -341,23 +341,31 @@
         const u = new SpeechSynthesisUtterance(' ');
         u.volume = 0;
         speechSynthesis.speak(u);
+        speechSynthesis.getVoices(); // starts loading the voice list where it loads late
         this.unlocked = true;
       } catch {
         /* no speech on this browser */
       }
     },
+    // Prefer a voice on the phone itself: the range Wi-Fi may have no internet for
+    // network voices. The list fills in later on some browsers (voiceschanged).
     voice() {
       const voices = speechSynthesis.getVoices();
-      return voices.find((v) => v.lang === 'en-US') ?? voices.find((v) => v.lang?.startsWith('en')) ?? null;
+      const en = voices.filter((v) => v.lang?.replace('_', '-').startsWith('en'));
+      return en.find((v) => v.localService && v.lang.replace('_', '-') === 'en-US') ?? en.find((v) => v.localService) ?? en[0] ?? null;
     },
+    available: () => Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance),
     say(text) {
-      if (!S.soundOn || !window.speechSynthesis) return;
+      if (!S.soundOn || !this.available()) return;
       try {
-        speechSynthesis.cancel();
+        // No cancel() right before speak(): Chrome and Safari often drop an utterance
+        // queued straight after one. resume(): Chrome can get stuck paused.
+        speechSynthesis.resume();
         const u = new SpeechSynthesisUtterance(text);
         u.lang = 'en-US';
-        u.voice = this.voice();
-        u.rate = 1;
+        const voice = this.voice();
+        if (voice) u.voice = voice;
+        u.rate = 1.05;
         u.volume = 1;
         speechSynthesis.speak(u);
       } catch {
@@ -424,6 +432,7 @@
           el.muted = false;
           return (this.ready = false);
         });
+      IpscStart.prime(); // same tap: the IPSC start signal is a file too
     },
     async start(offsetMs) {
       if (!S.soundOn || !(await (this.primed ?? Promise.resolve(false)))) return;
@@ -435,6 +444,67 @@
       }
     },
     stop() {
+      this.ready = false;
+      try {
+        this.el?.pause();
+        if (this.el) this.el.currentTime = 0;
+      } catch {
+        /* nothing playing */
+      }
+    },
+  };
+
+  // IPSC start signal on the phone that pressed START: web/sounds/ipsc-start.mp3
+  // (tools/make_ipsc_start.py), its long beep IPSC_BEEP_AT_S into the file. Played like
+  // countdown.mp3 through an <audio> element primed by the START tap, because a media
+  // element still plays where Web Audio stays silent (iPhone silent switch, the Wi-Fi
+  // sign-in window). Started so the beep lands when the hub's countdown ends.
+  const IPSC_BEEP_AT_S = 5;
+  const IpscStart = {
+    el: null,
+    primed: null,
+    ready: false,
+    timer: 0,
+    prime() {
+      this.el ??= $('#ipsc-audio');
+      this.ready = false;
+      const el = this.el;
+      if (!el) {
+        this.primed = Promise.resolve(false);
+        return;
+      }
+      el.muted = true;
+      this.primed = Promise.resolve(el.play())
+        .then(() => {
+          el.pause();
+          el.currentTime = 0;
+          el.muted = false;
+          return (this.ready = true);
+        })
+        .catch(() => {
+          el.muted = false;
+          return (this.ready = false);
+        });
+    },
+    // remainingMs: until the hub's countdown ends (the beep's moment).
+    async start(remainingMs) {
+      if (!S.soundOn || !(await (this.primed ?? Promise.resolve(false)))) return;
+      const at = IPSC_BEEP_AT_S - remainingMs / 1000;
+      const play = (from) => {
+        try {
+          this.el.currentTime = Math.max(0, from);
+          this.el.play().catch(() => (this.ready = false));
+        } catch {
+          this.ready = false;
+        }
+      };
+      clearTimeout(this.timer);
+      // A countdown longer than the file's lead-in: wait, then play from the start.
+      if (at < 0) this.timer = setTimeout(() => play(0), -at * 1000);
+      else play(at);
+    },
+    stop() {
+      clearTimeout(this.timer);
       this.ready = false;
       try {
         this.el?.pause();
@@ -1436,10 +1506,16 @@
       }
       if (now === 'idle' && route() === 'play') go('home');
       const ipsc = m.game.mode === IPSC;
-      // IPSC: the range commands (Play.frame), then the shot timer's long beep on every
-      // screen showing the game, at the moment the hub starts the clock.
-      if (now === 'running' && prev === 'countdown' && ipsc && route() === 'play') Sound.shotTimer();
+      // IPSC: the range commands (Play.frame), then the shot timer's long beep at the
+      // moment the hub starts the clock: from the file on the phone that pressed START,
+      // from Web Audio on every other screen showing the game.
+      if (now === 'countdown' && S.startedHere && ipsc) IpscStart.start(m.game.countdown_ends_at - hubNow());
+      if (now === 'running' && prev === 'countdown' && ipsc) {
+        if (route() === 'play' && !(S.startedHere && IpscStart.ready)) Sound.shotTimer();
+        S.startedHere = false; // the file keeps playing its beep
+      }
       if (prev === 'countdown' && now !== 'countdown') Speech.stop();
+      if (prev === 'countdown' && now !== 'countdown' && now !== 'running') IpscStart.stop();
       if (now === 'countdown' && S.startedHere && !ipsc) {
         const total = S.hello?.game?.countdown_ms ?? 5000;
         Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
@@ -2401,6 +2477,12 @@
               <li>${t('ยิ่งเร็วยิ่งขึ้นอันดับ (เทียบกับรอบที่มีจำนวนเป้าเท่ากัน)')}</li>
             </ol>
             <p class="hint"><b id="ipsc-targets"></b></p>
+            ${
+              // The Wi-Fi sign-in window (and some browsers) can't speak: say so before they pay.
+              CAPTIVE_WINDOW || !Speech.available()
+                ? `<p class="small captive-hint bad">${t('เครื่องนี้พูดคำสั่ง Shooter / Are you ready / Stand by ไม่ได้ (จะเห็นเป็นตัวอักษร แต่เสียงบี๊บเริ่มยังดัง) ถ้าอยากฟังเสียงคำสั่ง ให้เปิด Safari หรือ Chrome แล้วพิมพ์')} <code>192.168.4.1</code></p>`
+                : ''
+            }
             <p class="record-line" id="record-line"></p>
           </div>`
         : `<div class="panel stack">
