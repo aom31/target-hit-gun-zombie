@@ -4898,7 +4898,13 @@
             </div>
           </details>
           <details class="card" open>
+            <summary>ปัญหาล่าสุดที่สนาม</summary>
+            <p class="muted small">error ที่ hub ตอบกลับมือถือในร้าน (ลูกค้าและพนักงาน) · 12 รายการล่าสุดนับตั้งแต่ hub เปิดเครื่อง</p>
+            <div id="dev-problems" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
+          </details>
+          <details class="card" open>
             <summary>คำสั่งล่าสุด</summary>
+            <p class="muted small">คำสั่งที่สั่งจากหน้านี้ กดแต่ละรายการเพื่อดูรายละเอียด</p>
             <div id="dev-log" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
             <button class="btn small ghost" type="button" data-wipe="log">ล้าง log คำสั่ง</button>
           </details>
@@ -5022,7 +5028,7 @@
       try {
         const [status, log, queue] = await Promise.all([
           CloudAuth.db('admin/status'),
-          CloudAuth.db('admin/log', {}, '&orderBy=%22$key%22&limitToLast=15'),
+          CloudAuth.db('admin/log', {}, '&orderBy=%22$key%22&limitToLast=30'),
           CloudAuth.db('admin/q'),
         ]);
         if (route() !== 'admin' || !$('#dev-sys')) return;
@@ -5037,6 +5043,7 @@
         this.updateNodes();
         this.drawDevSys(status, Object.keys(queue ?? {}).filter((k) => k !== '_now').length);
         this.drawDevLog(log);
+        this.drawDevProblems(status);
       } catch (err) {
         const box = $('#dev-sys');
         if (box) box.innerHTML = `<span class="small" style="color:var(--blood)">อ่านสถานะไม่ได้ (${esc(err.message)}) ตรวจว่า publish rules ล่าสุดแล้ว</span>`;
@@ -5064,6 +5071,19 @@
         <span class="muted small num">เปิดมา ${fmtUptime(y.uptime_s)} · รีสตาร์ทล่าสุดเพราะ ${esc(y.reset)} · RAM ว่าง ${kb(y.heap)} (ต่ำสุด ${kb(y.heap_min)}, ก้อนใหญ่สุด ${kb(y.heap_block)}) · PSRAM ${kb(y.psram)} · ผู้ดูแลที่สนาม ${y.admins} เครื่อง</span>
         ${st.storage ? `<span class="muted small">ประวัติในเครื่อง ${st.storage.flash?.games ?? '-'} เกม · SD ${st.storage.sd?.mounted ? 'พร้อมใช้' : 'ไม่พบ'}</span>` : ''}`;
     },
+    // Shared by the command log and the problem list: what the hub was doing then.
+    devCtx(c) {
+      if (!c) return '';
+      const parts = [
+        c.build != null && `fw #${c.build}`,
+        c.up_s != null && `เปิดมา ${fmtUptime(c.up_s)}`,
+        c.heap != null && `RAM ว่าง ${Math.round(c.heap / 1024)} KB`,
+        c.game && `เกม ${c.game}`,
+        c.busy && `ไม่ว่าง: ${c.busy}`,
+        c.admins != null && `ผู้ดูแลที่สนาม ${c.admins}`,
+      ].filter(Boolean);
+      return parts.length ? `<span class="muted small num">${esc(parts.join(' · '))}</span>` : '';
+    },
     drawDevLog(log) {
       const box = $('#dev-log');
       if (!box) return;
@@ -5072,14 +5092,73 @@
         box.innerHTML = '<span class="muted small">ยังไม่มีคำสั่ง</span>';
         return;
       }
+      const open = new Set($$('details[data-log]', box).filter((d) => d.open).map((d) => d.dataset.log));
       const text = (r) => r?.msg ?? (r?.t === 'ota' ? `OTA: ${r.step || r.phase}${r.error ? ` · ${r.error}` : ''}` : r?.t ?? '');
+      const time = (ms) => (ms ? new Date(ms).toLocaleTimeString('th-TH') : '');
       box.innerHTML = rows
-        .map(([, e]) => {
-          const when = e.done ? new Date(e.done).toLocaleTimeString('th-TH') : '';
-          const replies = (e.replies ?? []).map(text).filter(Boolean).join(' · ');
-          return `<div class="row"><span class="tag ${e.ok ? 'ok' : 'bad'}">${esc(e.t)}</span><span class="small">${esc(replies || (e.ok ? 'ทำแล้ว' : 'ไม่สำเร็จ'))}</span><span class="spacer"></span><span class="muted small">${when}</span></div>`;
+        .map(([id, e]) => {
+          const replies = e.replies ?? [];
+          const summary = replies.map(text).filter(Boolean).join(' · ');
+          const errors = replies.filter((r) => r?.t === 'error');
+          const wait = e.at && e.done ? Math.max(0, Math.round((e.done - e.at) / 1000)) : null;
+          return `<details class="dev-entry" data-log="${esc(id)}" ${open.has(id) ? 'open' : ''}>
+            <summary class="row">
+              <span class="tag ${e.ok ? 'ok' : 'bad'}">${esc(e.t)}</span>
+              <span class="small">${esc(summary || (e.ok ? 'ทำแล้ว' : 'ไม่สำเร็จ'))}</span>
+              <span class="spacer"></span>
+              <span class="muted small">${time(e.done)}</span>
+            </summary>
+            <div class="stack-sm">
+              <span class="small">ส่ง ${esc(time(e.at) || '-')}${wait != null ? ` · hub รับและทำเสร็จใน ${wait} วิ` : ''}${e.by ? ` · โดย ${esc(e.by)}` : ''}</span>
+              ${e.args ? `<span class="small">ค่าที่ส่ง <code>${esc(e.args)}</code></span>` : ''}
+              ${errors.map((r) => `<span class="small" style="color:var(--blood)">error <code>${esc(r.code ?? '?')}</code> ${esc(r.msg ?? '')}</span>`).join('')}
+              ${this.devCtx(e.ctx)}
+              ${!e.ctx ? '<span class="muted small">(hub เฟิร์มแวร์เก่า ไม่ได้ส่งรายละเอียดตอนทำคำสั่ง)</span>' : ''}
+              <pre class="dev-raw">${esc(JSON.stringify(e, null, 1))}</pre>
+            </div>
+          </details>`;
         })
         .join('');
+    },
+    drawDevProblems(st) {
+      const box = $('#dev-problems');
+      if (!box) return;
+      if (!st?.sys) {
+        box.innerHTML = '<span class="muted small">ยังไม่มีสถานะจาก hub</span>';
+        return;
+      }
+      if (!('problems' in st)) {
+        box.innerHTML = '<span class="muted small">hub เฟิร์มแวร์นี้ยังไม่ส่งรายการปัญหา (ต้องอัปเดตก่อน)</span>';
+        return;
+      }
+      const list = [...(st.problems ?? [])].reverse();
+      const total = st.problems_total ?? list.length;
+      if (!list.length) {
+        box.innerHTML = '<span class="tag ok">ไม่มี error ตั้งแต่ hub เปิดเครื่อง</span>';
+        return;
+      }
+      // "Since" is from uptime when the hub has no wall clock (no phone has told it the time yet).
+      const nowUp = st.sys.uptime_s ?? 0;
+      const when = (p) => (p.at ? new Date(p.at).toLocaleString('th-TH') : `${fmtUptime(Math.max(0, nowUp - p.up_s))} ก่อนสถานะนี้`);
+      box.innerHTML = `
+        ${total > list.length ? `<span class="muted small">ทั้งหมด ${total} ครั้ง แสดง ${list.length} ครั้งล่าสุด</span>` : ''}
+        ${list
+          .map(
+            (p) => `<details class="dev-entry">
+              <summary class="row">
+                <span class="tag bad">${esc(p.cmd)}</span>
+                <span class="small">${esc(p.msg || p.code)}</span>
+                <span class="spacer"></span>
+                <span class="muted small">${esc(p.role)}</span>
+              </summary>
+              <div class="stack-sm">
+                <span class="small">${esc(when(p))} · error <code>${esc(p.code)}</code></span>
+                ${p.args ? `<span class="small">ค่าที่ส่ง <code>${esc(p.args)}</code></span>` : ''}
+                ${this.devCtx({ up_s: p.up_s, heap: p.heap, game: p.game })}
+              </div>
+            </details>`,
+          )
+          .join('')}`;
     },
 
     // One line per thing that can stop the range: mannequins, SD card, cloud, payments.
