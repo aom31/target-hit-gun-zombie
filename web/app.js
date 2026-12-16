@@ -1922,6 +1922,137 @@
     go('setup');
   }
 
+  // Levels and badges: a reason to come back. Levels follow lifetime season points
+  // (Stats.points), badges are milestones worked out from the games themselves, so
+  // nothing new is stored anywhere. Lifetime = the history this page has (the hub keeps
+  // the last 300 games, a member's own page reads their whole archive).
+  const Progress = {
+    LEVELS: [
+      { min: 0, name: 'Rookie', tone: 'rookie' },
+      { min: 100, name: 'Bronze', tone: 'bronze' },
+      { min: 300, name: 'Silver', tone: 'silver' },
+      { min: 700, name: 'Gold', tone: 'gold' },
+      { min: 1500, name: 'Platinum', tone: 'platinum' },
+      { min: 3000, name: 'Legend', tone: 'legend' },
+    ],
+    level(points) {
+      let idx = 0;
+      this.LEVELS.forEach((l, i) => points >= l.min && (idx = i));
+      const lv = this.LEVELS[idx];
+      const next = this.LEVELS[idx + 1] ?? null;
+      const pct = next ? Math.round(((points - lv.min) / (next.min - lv.min)) * 100) : 100;
+      return { ...lv, idx, points, next, toNext: next ? next.min - points : 0, pct };
+    },
+    // Each badge: emoji, name, how to get it, and a test on one person's rows (finished games).
+    BADGES: [
+      { id: 'first', icon: '🎯', name: 'เกมแรก', how: 'เล่นจบเกมแรก', test: (rows) => rows.length >= 1 },
+      { id: 'regular', icon: '📅', name: 'ขาประจำ', how: 'มาเล่น 5 วัน', test: (rows) => new Set(rows.filter((r) => r.ts).map((r) => new Date(r.ts).toDateString())).size >= 5 },
+      { id: 'veteran', icon: '🎖️', name: 'มือเก๋า', how: 'เล่นจบ 20 เกม', test: (rows) => rows.length >= 20 },
+      { id: 'sharp', icon: '🦅', name: 'ตาเหยี่ยว', how: 'แม่น 95% ขึ้นไป ยิงโดน 15 ครั้งขึ้นไปในเกมเดียว', test: (rows) => rows.some((r) => r.time_ms == null && r.accuracy_pct >= 95 && r.hits >= 15) },
+      { id: 'grade-s', icon: '⭐', name: 'เกรด S', how: 'ได้เกรด S', test: (rows) => rows.some((r) => r.time_ms == null && Stats.grade(r) === 'S') },
+      { id: 'head', icon: '💀', name: 'เฮดช็อต', how: 'ยิงโดนหัว 10 ครั้งในเกมเดียว', test: (rows) => rows.some((r) => (r.zone_hits?.[0] ?? 0) >= 10) },
+      { id: 'duelist', icon: '⚔️', name: 'นักดวล', how: 'ชนะดวล 5 ครั้ง', test: (rows) => rows.filter((r) => r.won && r.category.startsWith('duel|')).length >= 5 },
+      { id: 'hard', icon: '🔥', name: 'สายโหด', how: 'ได้เกรด A ขึ้นไปในระดับยาก', test: (rows) => rows.some((r) => r.category.includes('|hard|') && ['S', 'A'].includes(Stats.grade(r))) },
+      { id: 'all-modes', icon: '🧭', name: 'ครบทุกโหมด', how: 'เล่นจบครบ เล่นคนเดียว ดวล และ IPSC', test: (rows) => ['solo|', 'duel|', 'ipsc|'].every((m) => rows.some((r) => r.category.startsWith(m))) },
+      { id: 'record', icon: '🏆', name: 'เจ้าของสถิติ', how: 'เคยทำสถิติอันดับ 1 ของโหมด', test: (rows) => rows.some((r) => r.record) },
+    ],
+    // One person's rows, each marked .record when it beat every earlier game of its board.
+    rowsOf(key, history) {
+      const all = Stats.entries(history);
+      return all
+        .filter((r) => Stats.who(r) === key)
+        .map((r) => {
+          const earlier = all.filter((o) => o.category === r.category && o.id < r.id);
+          return { ...r, record: earlier.length > 0 && earlier.every((o) => Stats.beats(r, o)) };
+        });
+    },
+    badges(rows) {
+      return this.BADGES.filter((b) => b.test(rows));
+    },
+    // A player of a finished game: points it earned, level before and after, badges it unlocked.
+    ofGame(g, i, history = S.history ?? []) {
+      if (g.ended !== 'finished' || g.test || !g.id) return null;
+      const rows = this.rowsOf(Stats.who(g.players[i]), history);
+      const before = rows.filter((r) => r.id < g.id);
+      const upTo = rows.filter((r) => r.id <= g.id);
+      const row = upTo.find((r) => r.id === g.id && r.player === i);
+      if (!row) return null;
+      const sum = (list) => list.reduce((n, r) => n + Stats.points(r), 0);
+      const had = new Set(this.badges(before).map((b) => b.id));
+      return {
+        earned: Stats.points(row),
+        was: this.level(sum(before)),
+        now: this.level(sum(upTo)),
+        fresh: this.badges(upTo).filter((b) => !had.has(b.id)),
+      };
+    },
+  };
+  const levelChip = (lv) => `<span class="level-chip lv-${lv.tone}">${lv.name}</span>`;
+  const levelBar = (lv) =>
+    `<div class="level-bar"><i style="width:${lv.pct}%"></i></div><span class="muted small">${
+      lv.next ? t('อีก {n} แต้มถึง {level}', { n: lv.toNext, level: lv.next.name }) : t('ระดับสูงสุดแล้ว')
+    }</span>`;
+  const badgeHtml = (b, on = true) =>
+    `<span class="badge-item ${on ? '' : 'locked'}" title="${esc(t(b.how))}"><span class="badge-ico">${b.icon}</span><b>${t(b.name)}</b><small>${t(b.how)}</small></span>`;
+
+  // What a player of a finished game should aim for next: the person just above them on
+  // this week's board, or the all-time record once they top the week. Their own best this
+  // week counts, so they are never told to overtake themselves.
+  function nextGoal(g, i) {
+    if (g.ended !== 'finished' || g.test || !g.id) return null;
+    const category = Stats.categoryOf(g);
+    const me = { ...Stats.rowOf(g, g.players[i]), id: g.id };
+    const key = Stats.who(me);
+    const week = Stats.periodBoard(category, 'week');
+    const mine = week.find((r) => Stats.who(r) === key);
+    const best = mine && Stats.beats(mine, me) ? mine : me;
+    const others = week.filter((r) => Stats.who(r) !== key);
+    const rank = 1 + others.filter((r) => Stats.beats(r, best)).length;
+    const timed = best.time_ms != null;
+    const gap = (above) => (timed ? Stats.gap(best, above) : t('{n} แต้ม', { n: above.score - best.score + 1 }));
+    if (rank > 1) {
+      const above = others[rank - 2];
+      return {
+        above,
+        text: t(timed ? 'เร็วขึ้นอีก {gap} จะแซง {name} ขึ้นอันดับ {rank} สัปดาห์นี้' : 'อีก {gap} จะแซง {name} ขึ้นอันดับ {rank} สัปดาห์นี้', {
+          gap: gap(above),
+          name: nameOf(above),
+          rank: rank - 1,
+        }),
+      };
+    }
+    const record = Stats.board(category).find((r) => Stats.who(r) !== key);
+    if (record && Stats.beats(record, best)) {
+      return {
+        above: record,
+        text: t(timed ? 'อันดับ 1 สัปดาห์นี้! เร็วขึ้นอีก {gap} จะทำลายสถิติตลอดกาลของ {name}' : 'อันดับ 1 สัปดาห์นี้! อีก {gap} จะทำลายสถิติตลอดกาลของ {name}', {
+          gap: gap(record),
+          name: nameOf(record),
+        }),
+      };
+    }
+    return { above: null, text: t('คุณคือเจ้าของสถิติตลอดกาล 👑 รักษาไว้ให้ได้') };
+  }
+
+  // The setup that plays a game again: same players, same rules.
+  function replaySetup(g) {
+    return {
+      mode: g.mode === 'duel' ? 2 : g.mode === 'ipsc' ? IPSC : 1,
+      names: g.players.map((p) => p.name),
+      who: g.players.map((p) => (memberById(p.member) ? p.member : null)),
+      ...(g.mode === 'ipsc' ? {} : { difficulty: DIFFICULTY_KEYS.indexOf(g.difficulty), duration: g.duration_s }),
+    };
+  }
+  // "Play again · 150 THB": the price on the button, when the guns are already chosen.
+  function replayPrice(g) {
+    if (!pricingOn() || can(ROLE.director)) return '';
+    const st = { ...S.setup, ...replaySetup(g) };
+    const players = st.mode === 2 ? 2 : 1;
+    if (gunList().length && st.guns.slice(0, players).some((x) => x < 0 || x == null)) return '';
+    const q = quoteSetup(st);
+    return q.total > 0 ? ` · ${baht(q.total)}` : '';
+  }
+
   // ------------------------------------------------------------------ views: home
 
   Views.home = {
@@ -2297,9 +2428,8 @@
   };
 
   // What the setup screen would cost, per player and in total (the hub prices it again).
-  function quoteSetup() {
+  function quoteSetup(st = S.setup) {
     const p = pricing();
-    const st = S.setup;
     const players = st.mode === 2 ? 2 : 1;
     const column = p.durations_s.indexOf(st.duration);
     const lines = [];
@@ -2701,13 +2831,15 @@
       });
       ['pointerup', 'pointerleave', 'pointercancel'].forEach((e) => btn.addEventListener(e, cancel));
     },
-    // Live position of a score on this category's board, and what it takes to climb.
-    climb(score) {
+    // Live position on this week's board (each person once, not counting the player's own
+    // earlier games), and what it takes to climb.
+    climb(p) {
       const g = S.game;
-      const board = Stats.board(Stats.categoryOf(g));
-      if (!board.length) return { rank: 1, text: t('เกมแรกของโหมดนี้') };
+      const score = p.score;
+      const board = Stats.periodBoard(Stats.categoryOf(g), 'week').filter((r) => Stats.who(r) !== Stats.who(p));
+      if (!board.length) return { rank: 1, text: t('อันดับ 1 สัปดาห์นี้') };
       const rank = Stats.rankFor(board, { score });
-      if (rank === 1) return { rank, text: score > board[0].score ? t('ทำลายสถิติ!') : t('เสมออันดับ 1') };
+      if (rank === 1) return { rank, text: score > board[0].score ? t('นำอันดับ 1 สัปดาห์นี้!') : t('เสมออันดับ 1') };
       const above = board[rank - 2];
       return { rank, text: t('อีก {n} แต้ม แซง {name}', { n: above.score - score + 1, name: nameOf(above) }) };
     },
@@ -2735,7 +2867,7 @@
 
       $('#scoreboard').innerHTML = ipsc ? this.ipscBoard(g) : (g.players ?? [])
         .map((p, i) => {
-          const c = this.climb(p.score);
+          const c = this.climb(p);
           const combo = S.combos[i]?.streak ?? 0;
           return `
           <div class="panel score-card ${duel ? `lane-${i}` : ''}" id="score-${i}">
@@ -2942,6 +3074,49 @@
     return '';
   }
 
+  // Result page: per player, what to aim for next, the points this game earned, the level
+  // and any badge it unlocked.
+  function afterGameHtml(g) {
+    return g.players
+      .map((p, i) => {
+        const goal = nextGoal(g, i);
+        const pr = Progress.ofGame(g, i);
+        if (!goal && !pr) return '';
+        const who = g.players.length > 1 ? `${nameOf(p)} · ` : '';
+        return `<div class="panel next-goal stack-sm">
+          ${goal ? `<span class="eyebrow">${icon('target')} ${t('เป้าหมายต่อไป')}</span><b class="goal-text">${who}${goal.text}</b>` : ''}
+          ${
+            pr
+              ? `<div class="row level-row">${levelChip(pr.now)}<span class="tag good">+${pr.earned} ${t('แต้มสะสม')}</span>${
+                  pr.now.idx > pr.was.idx ? '<span class="tag hot">LEVEL UP!</span>' : ''
+                }</div>${levelBar(pr.now)}`
+              : ''
+          }
+          ${
+            pr?.fresh.length
+              ? `<span class="eyebrow">${t('ปลดล็อกเหรียญใหม่!')}</span><div class="badge-shelf">${pr.fresh.map((b) => badgeHtml(b)).join('')}</div>`
+              : ''
+          }
+        </div>`;
+      })
+      .join('');
+  }
+  // The "challenge" button after a game: the closest person to beat (winner first in a duel).
+  function chaseGoal(g) {
+    const order = g.players.map((_, i) => i).sort((a, b) => (b === g.winner) - (a === g.winner));
+    for (const i of order) {
+      const goal = nextGoal(g, i);
+      if (goal?.above) return goal;
+    }
+    return null;
+  }
+  const chaseButton = (g) => {
+    const goal = chaseGoal(g);
+    return goal
+      ? `<button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงกับ {name}', { name: nameOf(goal.above) })}</button>`
+      : `<a class="btn" href="#challenge">${icon('flame')} ${t('ท้าทาย')}</a>`;
+  };
+
   function gameDetailHtml(g, live) {
     if (g.mode === 'ipsc') return ipscResultHtml(g, live);
     const duel = g.mode === 'duel';
@@ -3009,9 +3184,9 @@
       .join('');
 
     const actions = live
-      ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('เล่นซ้ำ')}</button>
+      ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('เล่นซ้ำ')}${replayPrice(g)}</button>
          <div class="row two-btn">
-           <button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงอันดับ 1')}</button>
+           ${chaseButton(g)}
            <a class="btn" href="#ranking">${t('ดูอันดับ')}</a>
          </div>
          <button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
@@ -3024,6 +3199,7 @@
       <div class="stack">
         ${winner}${challenge}
         <div class="result-grid">${cards}</div>
+        ${live ? afterGameHtml(g) : ''}
         ${cardQrPanel(g)}
         ${actions}
       </div>`;
@@ -3173,14 +3349,15 @@
               .join('')}</tbody>
           </table></div>
         </div>
+        ${live && !g.test ? afterGameHtml(g) : ''}
         ${g.id ? cardQrPanel(g) : ''}
         ${
           live && g.test
             ? `<button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
             : live
-            ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('ยิงอีกครั้ง')}</button>
+            ? `<button class="btn primary huge block" id="again-btn" type="button">${icon('replay')} ${t('ยิงอีกครั้ง')}${replayPrice(g)}</button>
                <div class="row two-btn">
-                 <button class="btn" type="button" id="chase-btn">${icon('flame')} ${t('ท้าชิงอันดับ 1')}</button>
+                 ${chaseButton(g)}
                  <a class="btn" href="#ranking">${t('ดูอันดับ')}</a>
                </div>
                <button class="btn ghost block" id="home-btn" type="button">${t('หน้าแรก')}</button>`
@@ -3208,18 +3385,12 @@
       }
       $('#again-btn', root)?.addEventListener('click', () => {
         // Same players, same rules, straight back into the countdown (or the payment page).
-        S.setup.mode = g.mode === 'duel' ? 2 : g.mode === 'ipsc' ? IPSC : 1;
-        S.setup.names = g.players.map((p) => p.name);
-        S.setup.who = g.players.map((p) => (memberById(p.member) ? p.member : null));
-        if (g.mode !== 'ipsc') {
-          S.setup.difficulty = DIFFICULTY_KEYS.indexOf(g.difficulty);
-          S.setup.duration = g.duration_s;
-        }
+        Object.assign(S.setup, replaySetup(g));
         startGame();
       });
       $('#chase-btn', root)?.addEventListener('click', () => {
-        const top = Stats.board(Stats.categoryOf(g))[0];
-        if (top) setChallenge(top);
+        const goal = chaseGoal(g);
+        if (goal?.above) setChallenge(goal.above);
       });
       $('#home-btn', root)?.addEventListener('click', () => {
         send({ t: 'reset' });
@@ -4042,6 +4213,7 @@
         box.innerHTML = `<div class="panel"><p class="muted">${t('โหลดประวัติไม่สำเร็จ ตรวจการเชื่อมต่อแล้วลองใหม่')}</p></div>`;
         return;
       }
+      await Stats.load(); // for "record" badges, which compare with everyone's games
       if (route() !== 'me') return;
       const name = data.name || who.name || '';
       if (CLOUD) saved.set('cloudMember', { key: who.key, name });
@@ -4061,6 +4233,19 @@
         if (p.gun) guns.set(p.gun, (guns.get(p.gun) ?? 0) + 1);
       }
       const favGun = [...guns.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      // Level and badges from this member's own games (their whole archive).
+      const rows = Stats.entries(games).filter((r) => (who.id ? r.member === who.id : r.name === name));
+      const records = new Set(
+        rows.length ? Progress.rowsOf(Stats.who(rows[0]), S.history ?? []).filter((r) => r.record).map((r) => r.id) : [],
+      );
+      const lv = Progress.level(rows.reduce((n, r) => n + Stats.points(r), 0));
+      const have = new Set(Progress.badges(rows.map((r) => ({ ...r, record: records.has(r.id) }))).map((b) => b.id));
+      const progress = `<div class="panel stack-sm">
+          <div class="row level-row">${levelChip(lv)}<b class="num">${lv.points}</b><span class="muted">${t('แต้มสะสม')}</span></div>
+          ${levelBar(lv)}
+          <span class="eyebrow">${t('เหรียญ {n}/{total}', { n: have.size, total: Progress.BADGES.length })}</span>
+          <div class="badge-shelf">${Progress.BADGES.map((b) => badgeHtml(b, have.has(b.id))).join('')}</div>
+        </div>`;
       const switcher =
         !CLOUD && S.members.length > 1
           ? `<div class="chips compact">${S.members
@@ -4097,6 +4282,7 @@
               : ''
           }
         </div>
+        ${progress}
         ${share}
         ${
           games.length
