@@ -937,6 +937,16 @@ void App::onOrderCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     if (!settings_.pricing.enabled) return reply(client, msg::error("pricing_off", "ระบบราคาปิดอยู่ กด START ได้เลย"));
     Order o;
     if (!priceRequest(client, cmd, o.req)) return;
+    // One unpaid order per phone: a customer who goes back and picks another game
+    // replaces the order they placed before, so staff never see a pile of stale ones.
+    // A paid order is money taken and is never replaced this way.
+    if (Order* prev = findOrder(cmd["replace"] | 0UL)) {
+      if (!prev->paid && (cmd["replace_token"] | 0UL) == prev->token) {
+        const uint32_t prevId = prev->id;
+        orders_.erase(std::remove_if(orders_.begin(), orders_.end(), [prevId](const Order& x) { return x.id == prevId; }),
+                      orders_.end());
+      }
+    }
     if (orders_.size() >= kMaxOrders) {
       // Make room by dropping the oldest unpaid order; paid ones are money taken.
       auto oldest = std::find_if(orders_.begin(), orders_.end(), [](const Order& x) { return !x.paid; });

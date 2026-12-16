@@ -209,6 +209,8 @@
     'ยกเลิกรายการ': 'Cancel order',
     'ยกเลิกรายการนี้?': 'Cancel this order?',
     'ได้รับเงินแล้ว พร้อมแล้วกด START': 'Payment received. Press START when ready.',
+    'ได้รับเงินแล้ว กด START ได้เลย': 'Payment received. You can press START now.',
+    'มีเกมที่จ่ายเงินแล้วรอเล่นอยู่ กด START ได้เลย': 'You have a paid game waiting. Press START to play it.',
     'มีเกมกำลังเล่นอยู่ รอเกมจบแล้วกด START': 'A game is on. Press START when it ends.',
     'ยังไม่ได้เชื่อมต่อ hub': 'Not connected to the hub',
     'ไม่พบรายการนี้ (ถูกยกเลิกหรือหมดเวลา)': 'Order not found (cancelled or expired)',
