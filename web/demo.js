@@ -338,6 +338,9 @@
         if (!settings.pricing.enabled) return error('pricing_off', 'ระบบราคาปิดอยู่ กด START ได้เลย');
         const req = priceRequest(cmd);
         if (!req) return;
+        // One unpaid order per phone (like the hub): the phone's previous one is replaced.
+        const prev = orders.find((x) => x.id === cmd.replace);
+        if (prev && !prev.paid && prev.token === cmd.replace_token) orders.splice(orders.indexOf(prev), 1);
         const order = { id: nextOrder++, token: Math.floor(Math.random() * 2 ** 31) + 1, paid: false, created: Date.now(), req };
         orders.push(order);
         emit({ t: 'order_created', id: order.id, token: order.token });
