@@ -1621,7 +1621,11 @@
     },
     // A message with one button.
     async info(title, html) {
-      if (!window.Swal) return window.alert?.(`${title}\n${html.replace(/<[^>]+>/g, '')}`);
+      if (!window.Swal) {
+        // alert() shows plain text: let the browser turn the HTML into text (inert document, nothing runs).
+        const text = new DOMParser().parseFromString(String(html ?? ''), 'text/html').body.textContent;
+        return window.alert?.(`${title}\n${text}`);
+      }
       await this.swal({ title, html, icon: 'info', showCancelButton: false, confirmButtonText: t('เข้าใจแล้ว') });
     },
     // Destructive: the person types a word to confirm, not just a tap.
