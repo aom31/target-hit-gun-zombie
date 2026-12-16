@@ -75,6 +75,7 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
   }
 
   if (!peer.known || std::memcmp(peer.mac, f.mac, 6) != 0) return;  // unknown sender: wait for its Hello
+  if (h.type != MsgType::Heartbeat && handlers_.onSeen) handlers_.onSeen(h.nodeId);
 
   switch (h.type) {
     case MsgType::Ack: {

@@ -83,6 +83,7 @@ void OtaManager::begin() {
   const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
   supported_ = next != nullptr && running != nullptr && next->address != running->address;
   webBuild_ = readWebBuild();
+  detectRollback();
   Serial.printf("# OTA: hub build %lu, web build %lu, %s\n", static_cast<unsigned long>(kFirmwareBuild),
                 static_cast<unsigned long>(webBuild_), supported_ ? "ready" : "no spare app slot (USB updates only)");
   // A board that can't install (the old 4 MB hub) doesn't spend RAM on TLS checks either.
@@ -96,6 +97,56 @@ uint32_t OtaManager::readWebBuild() {
   const uint32_t b = static_cast<uint32_t>(f.readString().toInt());
   f.close();
   return b;
+}
+
+namespace {
+
+// Why a trial firmware never got kept, read from how this boot started (the
+// bootloader rolls back without resetting again, so the reason is the crash's).
+const char* rollbackCause() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_PANIC: return "เฟิร์มแวร์ใหม่ crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "เฟิร์มแวร์ใหม่ค้าง (watchdog)";
+    case ESP_RST_BROWNOUT: return "ไฟตก (brownout)";
+    case ESP_RST_POWERON: return "ไฟดับหรือถอดปลั๊กภายใน 1 นาทีแรก";
+    case ESP_RST_SW: return "hub ถูกรีสตาร์ทภายใน 1 นาทีแรก";
+    default: return "ไม่ทราบสาเหตุ";
+  }
+}
+
+}  // namespace
+
+void OtaManager::detectRollback() {
+  File f = storage::data().open(kTryPath, "r");
+  if (!f) return;
+  const uint32_t tried = static_cast<uint32_t>(f.readStringUntil('\n').toInt());
+  String why = f.readStringUntil('\n');
+  f.close();
+  why.trim();
+
+  esp_ota_img_states_t state;
+  const bool onTrial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+                       state == ESP_OTA_IMG_PENDING_VERIFY;
+  if (onTrial && tried <= kFirmwareBuild) return;  // this is the build on trial: confirmBoot decides
+  // A rollback leaves the tried slot marked invalid. A USB flash resets that, so a
+  // board flashed by hand after a failed update reports nothing.
+  if (tried > kFirmwareBuild && esp_ota_get_last_invalid_partition() != nullptr) {
+    rollbackBuild_ = tried;
+    rollbackReason_ = why.length() ? why : String(rollbackCause());
+    error_ = String("เฟิร์มแวร์ hub #") + tried + " ทำงานไม่ผ่านใน 1 นาทีแรก จึงย้อนกลับมาใช้ #" + kFirmwareBuild +
+             " (" + rollbackReason_ + ") กดติดตั้งอีกครั้ง หรือเสียบสายอัปเดต";
+    Serial.printf("# OTA: build %lu was rolled back: %s\n", static_cast<unsigned long>(tried), rollbackReason_.c_str());
+    return;  // kept until the next install, so it survives restarts
+  }
+  storage::data().remove(kTryPath);  // stale
+}
+
+void OtaManager::clearRollback() {
+  rollbackBuild_ = 0;
+  rollbackReason_ = "";
+  storage::data().remove(kTryPath);
 }
 
 void OtaManager::requestCheck() {
@@ -118,6 +169,7 @@ bool OtaManager::requestInstall(String& why) {
     phase_ = Phase::Installing;  // claimed now, so the app sees busy() straight away
     error_ = "";
     notice_ = "";
+    clearRollback();
     bump();
     if (task_ != nullptr) xTaskNotifyGive(task_);
     return true;
@@ -143,6 +195,8 @@ OtaManager::Status OtaManager::status() const {
   s.percent = percent_;
   s.error = error_;
   s.notice = notice_;
+  s.rollbackBuild = rollbackBuild_;
+  s.rollbackReason = rollbackReason_;
   for (uint8_t i = 0; i < kLaneCount; ++i) s.nodes[i] = nodes_[i];
   return s;
 }
@@ -180,7 +234,7 @@ void OtaManager::nodeImage(uint32_t& build, uint32_t& size, char (&md5)[33]) con
   strncpy(md5, manifest_.node.md5.c_str(), sizeof(md5) - 1);
 }
 
-void OtaManager::confirmBoot(bool healthy, uint32_t nowMs) {
+void OtaManager::confirmBoot(bool storageOk, bool radioOk, uint32_t nowMs) {
   static bool checked = false;
   static bool pending = false;
   if (!checked) {
@@ -192,10 +246,17 @@ void OtaManager::confirmBoot(bool healthy, uint32_t nowMs) {
   }
   if (!pending || nowMs < kHealthyAfterMs) return;
   pending = false;
-  if (healthy) {
+  if (storageOk && radioOk) {
     esp_ota_mark_app_valid_cancel_rollback();
+    storage::data().remove(kTryPath);
     Serial.println("# OTA: new hub firmware kept");
   } else {
+    // Leave the reason for the firmware we go back to (best effort: storage may be the problem).
+    if (File f = storage::data().open(kTryPath, "w")) {
+      f.printf("%lu\n%s\n", static_cast<unsigned long>(kFirmwareBuild),
+               !radioOk ? "เฟิร์มแวร์ใหม่เปิดวิทยุคุยกับหุ่นไม่ได้" : "เฟิร์มแวร์ใหม่บันทึกข้อมูลลงบอร์ดไม่ได้");
+      f.close();
+    }
     Serial.println("# OTA: new hub firmware unhealthy, going back to the previous one");
     esp_ota_mark_app_invalid_rollback_and_reboot();
   }
@@ -358,6 +419,13 @@ void OtaManager::install() {
     if (!ok && hubNeeds) esp_ota_set_boot_partition(esp_ota_get_running_partition());
   }
 
+  if (ok && hubNeeds) {
+    // Read back after a rollback by whichever firmware runs then (detectRollback).
+    if (File f = storage::data().open(kTryPath, "w")) {
+      f.printf("%lu\n", static_cast<unsigned long>(m.build));
+      f.close();
+    }
+  }
   if (ok && (hubNeeds || webNeeds)) {
     phase_ = Phase::Restarting;
     setStep("ติดตั้งเสร็จ กำลังรีสตาร์ท hub", 100);

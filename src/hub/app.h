@@ -77,6 +77,10 @@ class App : public game::GameListener {
   bool laneNodesOnline() const;  // every mannequin in the current game is online
   bool isAdmin(uint32_t client) const;  // signed in at any level
   void reply(uint32_t client, const String& msg);
+  // An error sent to a phone on the range, kept for developers (/admin/status "problems").
+  void noteProblem(uint32_t client, const String& reply);
+  // What the hub was doing, for a developer reading a log entry later.
+  void addContext(JsonObject o, uint32_t nowMs) const;
   void toAdmins(const String& msg);
   bool persist(uint32_t client);
   void publishAdminData();
@@ -158,6 +162,18 @@ class App : public game::GameListener {
   bool interrupted_ = false;       // the game in progress was paused by a mannequin dropping
   bool restarting_ = false;        // the game being saved now is stopped for a restart
   std::vector<String> cloudReplies_;  // what the running cloud command replied
+  // The last errors phones on the range were sent, newest last. /admin/log only holds
+  // commands sent from the public site, so a problem at the shop shows up only here.
+  struct Problem {
+    uint64_t epochMs = 0;  // 0 = the hub had no clock yet
+    uint32_t upS = 0;
+    String cmd, args, role, code, msg, game;
+    uint32_t heap = 0;
+  };
+  static constexpr size_t kMaxProblems = 12;
+  std::vector<Problem> problems_;
+  uint32_t problemsTotal_ = 0;
+  const JsonObjectConst* phoneCmd_ = nullptr;  // the phone command being handled, if any
   uint32_t lastAdminStatusMs_ = 0;
   bool adminStatusDue_ = true;
 };
