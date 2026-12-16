@@ -100,6 +100,8 @@ void CloudLink::begin(const CloudSettings& settings) {
   xTaskCreatePinnedToCore(taskEntry, "cloud", kTaskStack, this, kTaskPriority, nullptr, kCore);
 }
 
+uint8_t CloudLink::disconnectReason() { return gDisconnectReason.load(); }
+
 void CloudLink::publishHello(const String& json) {
   if (!enabled_) return;
   Lock l(mutex_);

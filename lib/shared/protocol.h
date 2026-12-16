@@ -247,6 +247,12 @@ class SeqWindow {
     next_ = static_cast<uint8_t>((next_ + 1) % kSize);
     return true;
   }
+  bool contains(uint16_t seq) const {
+    for (uint8_t i = 0; i < kSize; ++i) {
+      if (used_[i] && seen_[i] == seq) return true;
+    }
+    return false;
+  }
   void reset() {
     for (bool& u : used_) u = false;
     next_ = 0;

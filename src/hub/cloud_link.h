@@ -71,6 +71,8 @@ class CloudLink {
   void deleteGames(const std::vector<uint32_t>& ids);
 
   Status status();
+  // 802.11 reason code of the last time the hub lost the shop Wi-Fi (0 = none yet).
+  static uint8_t disconnectReason();
 
   // Remote admin (public site, admins only, see firebase/database.rules.json).
   struct RemoteCommand {
