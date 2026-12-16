@@ -248,6 +248,7 @@
       } catch {
         this.ctx = null;
       }
+      Speech.unlock();
     },
     beep(freq, ms, volume = 0.25) {
       if (!this.ctx || !S.soundOn) return;
@@ -273,7 +274,22 @@
     },
     // IPSC is a sport, so it gets range sounds instead of the zombie ones: the shot
     // timer's start beep and the ring of a steel plate.
-    shotTimer() { this.beep(2400, 450, 0.3); },
+    // A long, steady tone (not the fading blip of beep()), like a real shot timer.
+    shotTimer() {
+      if (!this.ctx || !S.soundOn) return;
+      const t = this.ctx.currentTime;
+      const len = 0.8;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = 2400;
+      gain.gain.setValueAtTime(0.3, t);
+      gain.gain.setValueAtTime(0.3, t + len - 0.03);
+      gain.gain.linearRampToValueAtTime(0.0001, t + len);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + len);
+    },
     steel(cleared) {
       if (!this.ctx || !S.soundOn) return;
       const ctx = this.ctx;
@@ -294,6 +310,59 @@
         osc.start(t0);
         osc.stop(t0 + decay);
       });
+    },
+  };
+
+  // IPSC range commands, called out like a Range Officer before the start signal:
+  // "Shooter", "Are you ready", "Stand by", about 1 s of silence, then the long beep
+  // (the hub's countdown ends, the game starts and the clock runs). Each call is placed
+  // by how long before the end of the hub's countdown it is said: "Stand by" takes
+  // about 0.7 s to say, so at 1.7 s it leaves about 1 s before the beep.
+  const RANGE_CALLS = [
+    { text: 'Shooter', before: 4500 },
+    { text: 'Are you ready', before: 3200 },
+    { text: 'Stand by', before: 1700 },
+  ];
+
+  // Spoken words through the browser's speech synthesis (no sound files needed).
+  // Like other audio, it must first be started from a tap: Sound.unlock() does that.
+  const Speech = {
+    unlocked: false,
+    unlock() {
+      if (this.unlocked || !window.speechSynthesis) return;
+      try {
+        const u = new SpeechSynthesisUtterance(' ');
+        u.volume = 0;
+        speechSynthesis.speak(u);
+        this.unlocked = true;
+      } catch {
+        /* no speech on this browser */
+      }
+    },
+    voice() {
+      const voices = speechSynthesis.getVoices();
+      return voices.find((v) => v.lang === 'en-US') ?? voices.find((v) => v.lang?.startsWith('en')) ?? null;
+    },
+    say(text) {
+      if (!S.soundOn || !window.speechSynthesis) return;
+      try {
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = 'en-US';
+        u.voice = this.voice();
+        u.rate = 1;
+        u.volume = 1;
+        speechSynthesis.speak(u);
+      } catch {
+        /* no speech on this browser */
+      }
+    },
+    stop() {
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        /* nothing to stop */
+      }
     },
   };
 
@@ -1295,8 +1364,10 @@
       }
       if (now === 'idle' && route() === 'play') go('home');
       const ipsc = m.game.mode === IPSC;
-      // IPSC: a silent standby, then the shot timer beeps on every screen showing the game.
+      // IPSC: the range commands (Play.frame), then the shot timer's long beep on every
+      // screen showing the game, at the moment the hub starts the clock.
       if (now === 'running' && prev === 'countdown' && ipsc && route() === 'play') Sound.shotTimer();
+      if (prev === 'countdown' && now !== 'countdown') Speech.stop();
       if (now === 'countdown' && S.startedHere && !ipsc) {
         const total = S.hello?.game?.countdown_ms ?? 5000;
         Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
@@ -1985,7 +2056,7 @@
         ? `<div class="panel stack ipsc-rules">
             <h2>${t('กติกา')}</h2>
             <ol class="rules">
-              <li>${t('กด START แล้วรอสัญญาณ ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลา')}</li>
+              <li>${t('กด START แล้วฟังคำสั่ง Shooter → Are you ready → Stand by จากนั้นเสียงบี๊บยาว ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลาทันที')}</li>
               <li>${t('ยิงโดน 2 นัดในเป้าเดียวกัน ไฟเป้านั้นจึงดับ')}</li>
               <li>${t('จบเมื่อเป้าสุดท้ายดับ แล้วสรุปเวลารวม และเวลาห่างของแต่ละนัด แต่ละเป้า')}</li>
               <li>${t('ยิ่งเร็วยิ่งขึ้นอันดับ (เทียบกับรอบที่มีจำนวนเป้าเท่ากัน)')}</li>
@@ -2459,6 +2530,8 @@
 
   const Play = {
     lastCountdown: null,
+    callKey: null, // IPSC range calls: which countdown they belong to
+    callNext: 0, // and how many of RANGE_CALLS have been called
     raf: 0,
     html() {
       return `
@@ -2716,7 +2789,34 @@
       }
 
       const overlay = $('#countdown');
-      if (g.state === 'countdown') {
+      overlay.classList.toggle('ipsc', ipsc);
+      if (g.state === 'countdown' && ipsc) {
+        overlay.hidden = false;
+        const left = g.countdown_ends_at - now;
+        // A new countdown (or one restarted after a pause) starts the calls over.
+        const key = `${g.run}:${g.countdown_ends_at}`;
+        if (key !== this.callKey) {
+          this.callKey = key;
+          this.callNext = 0;
+          this.lastCountdown = null;
+        }
+        while (this.callNext < RANGE_CALLS.length && left <= RANGE_CALLS[this.callNext].before) {
+          const call = RANGE_CALLS[this.callNext++];
+          // A screen that opens late shows the call it missed but does not say it,
+          // so the calls never pile up on top of each other.
+          const next = RANGE_CALLS[this.callNext];
+          if (!(next && left <= next.before) && route() === 'play') Speech.say(call.text);
+        }
+        const text = RANGE_CALLS[this.callNext - 1]?.text ?? '';
+        if (text !== this.lastCountdown) {
+          this.lastCountdown = text;
+          const num = $('#countdown-num');
+          num.textContent = text;
+          num.style.animation = 'none';
+          void num.offsetWidth;
+          num.style.animation = '';
+        }
+      } else if (g.state === 'countdown') {
         const n = Math.max(1, Math.ceil((g.countdown_ends_at - now) / 1000));
         overlay.hidden = false;
         if (n !== this.lastCountdown) {
@@ -4351,7 +4451,7 @@
         <li><b>สัญญาณ (dBm)</b>: ยิ่งใกล้ 0 ยิ่งแรง · ดี = −67 ขึ้นไป · พอใช้ = −67 ถึง −78 · อ่อน = ต่ำกว่า −78 · แรงเกินไป = สูงกว่า −35 (หุ่นอยู่ใกล้ hub เกินไป ควรห่าง 1–2 เมตร)</li>
         <li><b>เชื่อมต่อไม่นิ่ง</b>: ใน 1 นาทีล่าสุดหุ่นเงียบเกิน 2 วินาที ไฟเหลือง/เขียวที่ hub จะสลับไปมา มักเกิดจาก WiFi อื่นในช่องเดียวกัน ให้เปลี่ยนช่องตามที่แนะนำ</li>
         <li><b>กระพริบไฟ</b>: ดูว่าหุ่นตัวไหนคือหมายเลขนี้</li>
-        <li><b>Calibrate</b>: หุ่นวัดค่าตอนเงียบใหม่ (จุดอ้างอิงของเซนเซอร์) ใช้เมื่อนับเพี้ยนหรือหลังย้ายหุ่น อย่าแตะหุ่น 2–3 วินาที</li>
+        <li><b>Calibrate</b>: ตั้งค่าเซนเซอร์ใหม่ โดยหุ่นจำว่าตอนไม่มีใครยิงอ่านค่าได้เท่าไร แล้วใช้ค่านั้นเป็นจุดเริ่มต้นในการนับ · กดเมื่อหุ่นขึ้นคะแนนเองทั้งที่ไม่มีใครยิง นับผิดจุด หรือหลังย้าย/ขยับหุ่น · หลังกด ห้ามแตะ ห้ามยิง และอย่าเดินชนหุ่นประมาณ 3 วินาที</li>
         <li><b>รีสตาร์ท</b>: ใช้เมื่อหุ่นค้าง</li>
       </ul>
       <p><b>หุ่นขาดการเชื่อมต่อ ทำอย่างไร:</b> ตรวจว่าเสียบไฟ → ดูไฟที่หุ่น ถ้าโซน 1 กระพริบสีฟ้าแปลว่ากำลังหา hub รอสักครู่ → ถ้าไม่หาย ถอดปลั๊กหุ่นแล้วเสียบใหม่</p>`,
