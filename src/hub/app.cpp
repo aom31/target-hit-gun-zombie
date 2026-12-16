@@ -273,7 +273,7 @@ const char* App::busyReason() const {
 }
 
 void App::tickOta(uint32_t nowMs) {
-  ota_.confirmBoot(storageOk_ && radioOk_, nowMs);
+  ota_.confirmBoot(storageOk_, radioOk_, nowMs);
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     const NodeStatus& n = registry_.node(node);
     ota_.setNode(node, n.online && !n.simulated, n.build);

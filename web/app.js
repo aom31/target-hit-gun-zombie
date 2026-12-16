@@ -815,7 +815,114 @@
   // Tap-to-shoot on a lane: demo, admin with the toggle, or anyone while that mannequin is simulated.
   const canTap = (lane) => DEMO || (can(ROLE.manager) && S.simTap) || !!S.nodes.find((n) => n.id === lane + 1)?.sim;
   const gameActive = () => ['countdown', 'running', 'paused'].includes(S.game?.state);
-  const send = (obj) => hub?.send(obj);
+  // ------------------------------------------------------------------ version lock
+  // The web UI and the hub firmware are installed together, but a new hub firmware that
+  // fails its first minute is rolled back while the new web UI stays. The page would then
+  // send commands the old firmware does not know, or knows with other meanings. So the page
+  // compares its own build (build.txt, written by tools/build_web.py) with the firmware's
+  // (hello.build; firmware from before this check sends none = older) and locks itself:
+  // customers see a "waiting for the update" screen, the owner can still sign in and install.
+  const VersionLock = {
+    pageBuild: 0, // build.txt as it was when this page loaded (0 = unknown: never lock)
+    // Still usable while locked: signing in, and what fixes it.
+    ALLOWED: new Set(['time', 'auth', 'logout', 'ota_check', 'ota_install', 'reboot_hub', 'get_settings']),
+    lastToast: 0,
+    async fetchBuild() {
+      try {
+        const r = await fetch('build.txt', { cache: 'no-store' });
+        return r.ok ? parseInt(await r.text(), 10) || 0 : 0;
+      } catch {
+        return 0;
+      }
+    },
+    async load() {
+      if (DEMO || CLOUD) return;
+      for (let i = 0; i < 5 && !this.pageBuild; i++) {
+        this.pageBuild = await this.fetchBuild();
+        if (!this.pageBuild) await new Promise((r) => setTimeout(r, 2000));
+      }
+      this.sync();
+    },
+    hubBuild: () => S.hello?.build ?? 0,
+    active() {
+      return !DEMO && !CLOUD && this.pageBuild > 0 && !!S.hello && this.hubBuild() !== this.pageBuild;
+    },
+    async onHello() {
+      // A phone that kept this page open through an update holds the old page: reload it.
+      if (this.pageBuild && this.hubBuild() !== this.pageBuild) {
+        const now = await this.fetchBuild();
+        if (now && now !== this.pageBuild) return location.reload();
+      }
+      this.sync();
+    },
+    blocks(obj) {
+      if (!this.active() || this.ALLOWED.has(obj.t)) return false;
+      if (Date.now() - this.lastToast > 3000) {
+        this.lastToast = Date.now();
+        toast(t('ระบบรออัปเดตให้ครบก่อน ตอนนี้ยังใช้งานไม่ได้'), 'bad');
+      }
+      return true;
+    },
+    sync() {
+      const box = $('#version-lock');
+      if (!box) return;
+      const on = this.active();
+      document.body.classList.toggle('version-locked', on);
+      box.hidden = !on;
+      if (!on) {
+        box.innerHTML = '';
+        return;
+      }
+      const fw = this.hubBuild();
+      const o = S.ota;
+      const builds = `${t('หน้าเว็บ')} #${this.pageBuild} · ${t('เฟิร์มแวร์ hub')} ${fw ? `#${fw}` : t('รุ่นเก่า')}`;
+      const rolledBack = o?.rollback_build
+        ? `<p class="vl-why">${t('เฟิร์มแวร์ใหม่')} #${o.rollback_build} ${t('ถูกย้อนกลับอัตโนมัติ')}: ${esc(o.rollback_reason || '')}</p>`
+        : '';
+      if (route() !== 'admin') {
+        box.className = 'version-lock full';
+        box.innerHTML = `
+          <div class="vl-card" role="alertdialog" aria-labelledby="vl-title">
+            ${icon('lock')}
+            <h2 id="vl-title">${t('ระบบกำลังรออัปเดตให้ครบ')}</h2>
+            <p>${t('หน้าเว็บกับเฟิร์มแวร์ hub เป็นคนละเวอร์ชัน จึงปิดการใช้งานไว้ก่อน เพื่อไม่ให้เกมหรือการชำระเงินทำงานผิดพลาด')}</p>
+            <p class="muted small">${builds}</p>
+            <p><b>${t('กรุณาแจ้งเจ้าของร้าน')}</b></p>
+            <button class="btn ghost small" id="vl-admin">${t('สำหรับเจ้าของร้าน: ไปหน้าอัปเดต')}</button>
+          </div>`;
+        $('#vl-admin', box).addEventListener('click', () => go('admin'));
+        return;
+      }
+      // On the admin page: a banner, so the owner can sign in and reinstall.
+      const working = o?.phase === 'installing' || o?.phase === 'restarting';
+      const canInstall = can(ROLE.director) && o?.supported && o?.checked && o.latest > fw && o.phase === 'idle';
+      box.className = 'version-lock banner';
+      box.innerHTML = `
+        <div class="vl-card">
+          <b>${icon('lock')} ${t('เวอร์ชันไม่ตรงกัน ลูกค้าใช้งานไม่ได้จนกว่าจะอัปเดตครบ')}</b>
+          <p class="small">${builds}</p>
+          ${rolledBack}
+          <p class="small muted">${
+            !S.admin
+              ? t('เข้าสู่ระบบด้วย PIN เจ้าของด้านล่าง แล้วกดติดตั้งอีกครั้ง')
+              : working
+                ? `${esc(o.step || t('กำลังติดตั้ง'))}${o.percent ? ` ${o.percent}%` : ''}`
+                : t('หลัง hub รีสตาร์ท ปล่อยไว้อย่างน้อย 1 นาที ห้ามถอดปลั๊กหรือกดรีสตาร์ท ถ้ายังไม่หายให้เสียบสายแล้ว make flash-hub')
+          }</p>
+          ${S.admin ? `<div class="row">
+            <button class="btn danger small" id="vl-install" ${canInstall ? '' : 'disabled'}>${t('ติดตั้งเฟิร์มแวร์ hub อีกครั้ง')}</button>
+            <button class="btn ghost small" id="vl-check" ${working ? 'disabled' : ''}>${t('ตรวจเวอร์ชัน')}</button>
+          </div>` : ''}
+        </div>`;
+      $('#vl-install', box)?.addEventListener('click', () =>
+        Dialog.confirm(t('ติดตั้งเฟิร์มแวร์ hub อีกครั้ง?'), { text: t('hub จะรีสตาร์ท หลังจากนั้นปล่อยไว้ 1 นาที ห้ามปิดเครื่อง'), ok: t('ติดตั้ง') }).then(
+          (yes) => yes && send({ t: 'ota_install' }),
+        ),
+      );
+      $('#vl-check', box)?.addEventListener('click', () => send({ t: 'ota_check' }));
+    },
+  };
+  const send = (obj) => (VersionLock.blocks(obj) ? false : hub?.send(obj));
   const can = (level) => S.admin && S.role >= level;
   const myOrder = () => (S.myOrder ? S.orders.find((o) => o.id === S.myOrder.id) ?? null : null);
   const memberById = (id) => S.members.find((m) => m.id === id) ?? null;
@@ -980,6 +1087,7 @@
     switch (m.t) {
       case 'hello':
         S.hello = m;
+        VersionLock.onHello();
         send({ t: 'time', epoch_ms: Date.now() });
         if (S.pin) send({ t: 'auth', pin: S.pin });
         // Drop members whose token went stale (PIN reset, account deleted).
@@ -1024,6 +1132,7 @@
       case 'ota':
         S.ota = m;
         if (route() === 'admin') Admin.updateOta();
+        VersionLock.sync();
         break;
       case 'storage':
         S.storage = m;
@@ -1048,6 +1157,7 @@
           toast(`เข้าสู่ระบบเป็น${ROLE_NAMES[S.role]}`, 'ok');
         }
         if (['admin', 'poster', 'setup', 'history', 'game', 'report'].includes(route())) render();
+        VersionLock.sync();
         break;
       }
       case 'error':
@@ -1307,6 +1417,7 @@
     document.body.dataset.route = name;
     Music.sync(); // stops when leaving the play screen
     $$('#tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === TABS[name]));
+    VersionLock.sync();
   }
 
   // ------------------------------------------------------------------ shared widgets
@@ -5272,6 +5383,7 @@
              <span class="muted small">${needs ? 'มีเวอร์ชันใหม่ให้ติดตั้ง' : 'เป็นเวอร์ชันล่าสุดแล้ว'} · ตรวจเมื่อ ${o.checked_ago_s < 60 ? 'เมื่อสักครู่' : `${Math.round(o.checked_ago_s / 60)} นาทีที่แล้ว`}</span>`
           : `<span class="muted small">${o.wifi ? (o.phase === 'checking' ? 'กำลังตรวจ…' : 'ยังไม่ได้ตรวจเวอร์ชัน') : 'hub ยังไม่ได้ต่อ WiFi ร้าน ตรวจเวอร์ชันไม่ได้'}</span>`}
         ${o.step ? `<div class="stack-sm"><b class="small">${esc(o.step)}${working && o.percent ? ` ${o.percent}%` : ''}</b>${working ? `<div class="progress"><i style="width:${o.percent}%"></i></div>` : ''}</div>` : ''}
+        ${o.rollback_build ? `<span class="small" style="color:var(--blood)">เฟิร์มแวร์ #${o.rollback_build} ถูกย้อนกลับอัตโนมัติ: ${esc(o.rollback_reason || '')}</span>` : ''}
         ${o.notice ? `<span class="small" style="color:var(--amber)">${esc(o.notice)}</span>` : ''}
         ${o.error ? `<span class="small" style="color:var(--blood)">${esc(o.error)}</span>` : ''}`;
       if (install) install.disabled = !o.supported || !needs || working || o.phase === 'checking' || gameActive();
@@ -5453,5 +5565,6 @@
   } else {
     hub = new HubSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     boot();
+    VersionLock.load();
   }
 })();

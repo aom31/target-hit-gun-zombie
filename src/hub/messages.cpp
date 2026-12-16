@@ -62,6 +62,9 @@ String hello(const HubSettings& s, bool admin) {
   JsonDocument doc;
   doc["t"] = "hello";
   doc["fw"] = kFirmwareVersion;
+  // The page compares this with its own build.txt and locks itself when they differ
+  // (a hub firmware rolled back under a new web UI). Hubs before this send none.
+  doc["build"] = kFirmwareBuild;
   doc["admin"] = admin;
   doc["zones"] = kZoneCount;
   doc["lanes"] = kLaneCount;
@@ -377,6 +380,8 @@ String ota(const OtaManager::Status& s) {
   doc["percent"] = s.percent;
   doc["error"] = s.error;
   doc["notice"] = s.notice;
+  doc["rollback_build"] = s.rollbackBuild;
+  doc["rollback_reason"] = s.rollbackReason;
   JsonArray nodes = doc["nodes"].to<JsonArray>();
   for (uint8_t i = 0; i < kLaneCount; ++i) {
     JsonObject o = nodes.add<JsonObject>();
