@@ -3578,6 +3578,10 @@
 
   // ------------------------------------------------------------------ views: ranking
 
+  // Ranking: a season leaderboard. Period tabs with the time left before the board
+  // resets, mode cards, a podium, rows with level and the gap to the row above, and a bar
+  // pinned at the bottom with where you stand (members signed in here, or the last name
+  // typed on this phone) and what it takes to climb.
   Views.ranking = {
     filter() {
       const f = S.ranking ?? { mode: S.setup.mode, difficulty: S.setup.difficulty, duration: S.setup.duration };
@@ -3596,37 +3600,76 @@
       const n = counts.includes(f.targets) ? f.targets : counts.includes(ipscTargetCount()) ? ipscTargetCount() : counts[0] ?? 0;
       return Stats.category(IPSC, 0, 0, n);
     },
+    // When the period's board starts over.
+    resetsAt(period) {
+      const start = new Date(Stats.periodStart(period));
+      if (period === 'day') start.setDate(start.getDate() + 1);
+      else if (period === 'week') start.setDate(start.getDate() + 7);
+      else if (period === 'month') start.setMonth(start.getMonth() + 1);
+      else return 0;
+      return start.getTime();
+    },
+    resetText(period) {
+      const at = this.resetsAt(period);
+      if (!at) return t('สถิติตลอดกาล ไม่มีรีเซ็ต');
+      const mins = Math.max(1, Math.round((at - Date.now()) / 60000));
+      const d = Math.floor(mins / 1440);
+      const h = Math.floor((mins % 1440) / 60);
+      const left = d ? t('{d} วัน {h} ชม.', { d, h }) : h ? t('{h} ชม. {m} นาที', { h, m: mins % 60 }) : t('{m} นาที', { m: mins });
+      return t('เริ่มใหม่ในอีก {left}', { left });
+    },
+    // Who "you" are on this phone: members signed in here, else the last name typed.
+    mine() {
+      const keys = new Set(S.members.map((m) => `m:${m.id}`));
+      const name = (S.setup.names?.[0] ?? '').trim();
+      if (name) keys.add(Stats.nameKey({ name }));
+      return keys;
+    },
     html() {
       const f = this.filter();
-      const chips = (group, items, value) =>
-        `<div class="chips compact" data-group="${group}">${items
+      const seg = (group, items, value, cls = '') =>
+        `<div class="rk-seg ${cls}" data-group="${group}">${items
           .map(([v, label]) => `<button class="chip" type="button" data-v="${v}" aria-pressed="${v === value}">${label}</button>`)
           .join('')}</div>`;
+      const modes = [
+        [POINTS, 'trophy', t('แต้มสะสม'), t('รวมทุกโหมด')],
+        [1, 'target', t('เล่นคนเดียว'), 'SOLO'],
+        [2, 'swords', t('ดวล 2 คน'), 'VERSUS'],
+        [IPSC, 'clock', 'IPSC', t('จับเวลา')],
+      ];
       return `
-        <h1 class="page-title">${t('อันดับ')}</h1>
-        <div class="panel stack-sm" id="rank-filters">
-          <div class="chips compact period-chips" data-group="period">${PERIODS.map(
-            (p) => `<button class="chip" type="button" data-v="${p}" aria-pressed="${p === f.period}">${periodName(p)}</button>`,
-          ).join('')}</div>
-          ${chips('mode', [[POINTS, `${icon('trophy')} ${t('แต้มสะสม')}`], [1, t('เล่นคนเดียว')], [2, t('ดวล 2 คน')], [IPSC, 'IPSC']], f.mode)}
-          <div class="chips compact" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
+        <section class="rk-hero">
+          <span class="eyebrow">${icon('trophy')} SEASON · ${periodName(f.period)}</span>
+          <h1 class="rk-title">${t('อันดับ')}</h1>
+          <span class="rk-reset">${icon('clock')} ${this.resetText(f.period)}</span>
+          ${seg('period', PERIODS.map((p) => [p, periodName(p)]), f.period, 'rk-tabs')}
+        </section>
+        <div class="rk-modes" data-group="mode">${modes
+          .map(
+            ([v, ic, label, sub]) => `<button class="rk-mode ${v === POINTS ? 'points' : ''}" type="button" data-v="${v}" aria-pressed="${v === f.mode}">
+              ${icon(ic)}<b>${label}</b><small>${sub}</small></button>`,
+          )
+          .join('')}</div>
+        <div class="rk-sub" id="rank-filters">
           ${
             f.mode === POINTS
               ? ''
               : f.mode === IPSC
-                ? chips('targets', this.ipscCounts().map((n) => [n, t('{n} เป้า', { n })]), Number(this.category(f).split('|')[1]))
-                : `${chips('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
-                   ${chips('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}`
+                ? seg('targets', this.ipscCounts().map((n) => [n, t('{n} เป้า', { n })]), Number(this.category(f).split('|')[1]))
+                : `${seg('difficulty', DIFFICULTY.map((d, i) => [i, t(d)]), f.difficulty)}
+                   ${seg('duration', DURATIONS.map((d) => [d, t('{s} วิ', { s: d })]), f.duration)}`
           }
+          <div class="rk-seg" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
         </div>
-        <div id="board">${loading()}</div>`;
+        <div id="board">${loading()}</div>
+        <div id="rk-me"></div>`;
     },
     async mount(root) {
       // The IPSC target counts come from the history.
       if (this.filter().mode === IPSC && !S.history) Stats.load().then(() => route() === 'ranking' && render());
-      // Both are rebuilt on every render (#view itself is not: no listener on root).
+      // Rebuilt on every render (#view itself is not: no listener on root).
       const onPick = (ev) => {
-        const chip = ev.target.closest('[data-group] .chip, [data-period]');
+        const chip = ev.target.closest('[data-group] [data-v], [data-period]');
         if (!chip) return;
         const f = this.filter();
         if (chip.dataset.period) f.period = chip.dataset.period;
@@ -3638,45 +3681,76 @@
         saved.set('ranking', f);
         render();
       };
-      $('#rank-filters', root).addEventListener('click', onPick);
-      $('#board', root).addEventListener('click', onPick);
+      for (const sel of ['.rk-hero', '.rk-modes', '#rank-filters', '#board']) $(sel, root).addEventListener('click', onPick);
       await Stats.load();
       if (route() !== 'ranking') return;
       const f = this.filter();
-      const box = $('#board', root);
-      if (f.mode === POINTS) return this.drawPoints(box, f);
+      // Lifetime points give each player's level chip.
+      this.levels = new Map(Stats.pointsBoard('all').map((p) => [Stats.who(p), Progress.level(p.points)]));
+      if (f.mode === POINTS) return this.drawPoints(root, f);
       const category = this.category(f);
       const board = Stats.membersOnly(Stats.periodBoard(category, f.period), f.members);
       const allTime = f.period === 'all' ? null : Stats.membersOnly(Stats.board(category), f.members)[0];
+      const box = $('#board', root);
       if (!board.length) {
-        box.innerHTML = `<div class="panel stack-sm"><b>${
-          allTime ? t('{period} ยังไม่มีใครเล่นโหมดนี้', { period: periodName(f.period) }) : t('ยังไม่มีใครเล่นโหมดนี้')
-        }</b><p class="muted">${t('ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด')}</p>
-          <div class="row"><a class="btn primary" href="#home">${t('เล่นเลย')}</a>${
-            allTime ? `<button class="btn ghost" type="button" data-period="all">${t('ดูอันดับตลอดกาล')}</button>` : ''
-          }</div></div>`;
+        box.innerHTML = this.empty(
+          allTime ? t('{period} ยังไม่มีใครเล่นโหมดนี้', { period: periodName(f.period) }) : t('ยังไม่มีใครเล่นโหมดนี้'),
+          allTime ? `<button class="btn ghost" type="button" data-period="all">${t('ดูอันดับตลอดกาล')}</button>` : '',
+          f,
+        );
+        return;
+      }
+      const timed = board[0].time_ms != null;
+      box.innerHTML = `
+        ${this.podium(board, { href: (r) => `#game/${r.id}`, value: (r) => Stats.value(r), unit: () => (timed ? t('วิ') : t('แต้ม')) })}
+        <button class="btn primary block rk-beat" type="button" id="beat-1">${icon('flame')} ${t('ท้าชิงอันดับ 1 · {score}', { score: Stats.valueText(board[0]) })}</button>
+        ${
+          allTime && board[0] !== allTime && Stats.beats(allTime, board[0])
+            ? `<a class="rk-record" href="#game/${allTime.id}">${icon('crown')}<span>${t('สถิติตลอดกาล {score} โดย {name}', {
+                score: Stats.valueText(allTime),
+                name: starName(allTime),
+              })}</span></a>`
+            : ''
+        }
+        ${this.rows(board, {
+          href: (r) => `#game/${r.id}`,
+          value: (r) => Stats.value(r),
+          sub: (r) => whenNo(r),
+          gap: (r, above) => (timed ? `+${fmtStopwatch(r.time_ms - above.time_ms)}` : `−${above.score - r.score}`),
+          extra: (r) => (timed ? '' : gradeBadge(Stats.grade(r), 'sm')),
+        })}
+        <p class="muted small rk-foot">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>${this.membersNote(f)}`;
+      $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
+      this.drawMe(root, board, {
+        gap: (me, above) => (timed ? t('เร็วขึ้นอีก {gap}', { gap: Stats.gap(me, above) }) : t('อีก {n} แต้ม', { n: above.score - me.score + 1 })),
+        challenge: true,
+      });
+    },
+    // Season points: every mode on one board.
+    drawPoints(root, f) {
+      const board = Stats.membersOnly(Stats.pointsBoard(f.period), f.members);
+      const box = $('#board', root);
+      const rules = `<div class="panel rk-rules"><b>${icon('trophy')} ${t('แต้มสะสมคิดยังไง')}</b><p class="muted small">${t(POINT_RULES)}</p></div>`;
+      if (!board.length) {
+        box.innerHTML = this.empty(t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) }), '', f) + rules;
         return;
       }
       box.innerHTML = `
-        ${this.podium(board, (r) => `#game/${r.id}`, (r) => Stats.value(r), (r) => (r.time_ms != null ? t('วิ') : `${r.accuracy_pct}%`))}
-        <button class="btn primary block" type="button" id="beat-1">${icon('flame')} ${t('ท้าชิงอันดับ 1 · {score}', { score: Stats.valueText(board[0]) })}</button>
-        ${
-          allTime && board[0] !== allTime && Stats.beats(allTime, board[0])
-            ? `<a class="panel record-line all-time" href="#game/${allTime.id}">${icon('crown')} ${t('สถิติตลอดกาล {score} โดย {name}', {
-                score: Stats.valueText(allTime),
-                name: nameOf(allTime),
-              })}</a>`
-            : ''
-        }
-        <ol class="board-list">${board
-          .slice(0, 50)
-          .map(
-            (r, i) => `<li><a href="#game/${r.id}">${rankChip(i + 1)}<span class="nm">${starName(r)}<small>${whenNo(r)}</small></span>
-              ${r.time_ms != null ? '' : gradeBadge(Stats.grade(r), 'sm')}<span class="num pts">${Stats.value(r)}</span></a></li>`,
-          )
-          .join('')}</ol>
-        <p class="muted small">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>${this.membersNote(f)}`;
-      $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
+        ${this.podium(board, { href: (p) => `#game/${p.last.id}`, value: (p) => p.points, unit: () => t('แต้ม') })}
+        ${this.rows(board, {
+          href: (p) => `#game/${p.last.id}`,
+          value: (p) => p.points,
+          sub: (p) => t('{n} เกม', { n: p.games }),
+          gap: (p, above) => `−${above.points - p.points}`,
+          extra: () => '',
+        })}
+        ${this.membersNote(f)}${rules}`;
+      this.drawMe(root, board, { gap: (me, above) => t('อีก {n} แต้ม', { n: above.points - me.points + 1 }), challenge: false });
+    },
+    empty(title, more, f) {
+      return `<div class="panel rk-empty stack-sm">${icon('trophy')}<b>${title}</b>
+        <p class="muted">${t('ไปเล่นเป็นคนแรก แล้วชื่อคุณจะอยู่บนสุด')}</p>
+        <div class="row"><a class="btn primary" href="#home">${t('เล่นเลย')}</a>${more}</div>${this.membersNote(f)}</div>`;
     },
     // Members only: why, and how a guest gets on the board.
     membersNote(f) {
@@ -3684,38 +3758,75 @@
         ? `<p class="muted small">⭐ ${t('อันดับนี้นับเฉพาะสมาชิก ชื่อที่แขกพิมพ์เองจึงแอบอ้างไม่ได้ สมัครสมาชิกฟรีที่หน้าเลือกโหมด')}</p>`
         : '';
     },
+    // A round badge with the player's initial, coloured from their name.
+    avatar(r) {
+      const name = playerName(r.name ?? '').trim();
+      let hue = 0;
+      for (const ch of name) hue = (hue * 31 + ch.codePointAt(0)) % 360;
+      return `<span class="rk-avatar" style="--hue:${hue}">${esc([...name][0] ?? '?')}</span>`;
+    },
+    levelOf(r) {
+      const lv = this.levels?.get(Stats.who(r));
+      return lv ? levelChip(lv) : '';
+    },
     // Second, first, third: the usual podium order.
-    podium(board, href, value, unit) {
-      return `<div class="podium">${[board[1], board[0], board[2]]
-        .map((r, i) =>
-          r
-            ? `<a class="podium-step step-${[2, 1, 3][i]}" href="${href(r)}">
-                 <span class="medal m${[2, 1, 3][i]}">${icon(i === 1 ? 'crown' : 'trophy')}<em>${[2, 1, 3][i]}</em></span><b class="nm">${starName(r)}</b>
-                 <span class="pts num">${value(r)}</span><span class="muted small">${unit(r)}</span></a>`
-            : '<span class="podium-step empty"></span>',
-        )
+    podium(board, { href, value, unit }) {
+      const mine = this.mine();
+      return `<div class="rk-podium">${[board[1], board[0], board[2]]
+        .map((r, i) => {
+          const place = [2, 1, 3][i];
+          if (!r) return `<span class="rk-step step-${place} empty"><em>${place}</em></span>`;
+          return `<a class="rk-step step-${place} ${mine.has(Stats.who(r)) ? 'me' : ''}" href="${href(r)}">
+              ${place === 1 ? `<span class="rk-crown">${icon('crown')}</span>` : ''}
+              ${this.avatar(r)}
+              <b class="nm">${starName(r)}</b>${this.levelOf(r)}
+              <span class="pts num">${value(r)}</span><span class="muted small">${unit(r)}</span>
+              <span class="rk-base"><em>${place}</em></span></a>`;
+        })
         .join('')}</div>`;
     },
-    // Season points: every mode on one board, for the period.
-    drawPoints(box, f) {
-      const board = Stats.membersOnly(Stats.pointsBoard(f.period), f.members);
-      const rules = `<p class="muted small">${t(POINT_RULES)}</p>${this.membersNote(f)}`;
-      if (!board.length) {
-        box.innerHTML = `<div class="panel stack-sm"><b>${t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) })}</b>${rules}
-          <a class="btn primary" href="#home">${t('เล่นเลย')}</a></div>`;
+    // Fourth place on (the podium has the first three).
+    rows(board, { href, value, sub, gap, extra }) {
+      const mine = this.mine();
+      const rest = board.slice(3, 50);
+      if (!rest.length) return '';
+      return `<ol class="rk-list">${rest
+        .map((r, k) => {
+          const i = k + 3;
+          const tier = i < 10 ? 'elite' : '';
+          return `<li class="${tier} ${mine.has(Stats.who(r)) ? 'me' : ''}"><a href="${href(r)}">
+              <span class="rk-rank num">${i + 1}</span>${this.avatar(r)}
+              <span class="nm">${starName(r)}<small>${this.levelOf(r)} ${sub(r)}</small></span>
+              ${extra(r)}<span class="rk-val"><b class="num pts">${value(r)}</b><small class="rk-gap num">${gap(r, board[i - 1])}</small></span></a></li>`;
+        })
+        .join('')}</ol>`;
+    },
+    // Pinned bar: where you stand and the gap to the next place.
+    drawMe(root, board, { gap, challenge }) {
+      const box = $('#rk-me', root);
+      const mine = this.mine();
+      const i = board.findIndex((r) => mine.has(Stats.who(r)));
+      if (i < 0) {
+        box.innerHTML = mine.size
+          ? `<div class="rk-me-bar"><span>${t('คุณยังไม่อยู่ในอันดับนี้')}</span><span class="spacer"></span><a class="btn primary small" href="#home">${t('เล่นเลย')}</a></div>`
+          : '';
         return;
       }
-      box.innerHTML = `
-        ${this.podium(board, (p) => `#game/${p.last.id}`, (p) => p.points, () => t('แต้ม'))}
-        <a class="btn primary block" href="#home">${icon('target')} ${t('เล่นเพื่อเก็บแต้ม')}</a>
-        <ol class="board-list">${board
-          .slice(0, 50)
-          .map(
-            (p, i) => `<li><a href="#game/${p.last.id}">${rankChip(i + 1)}<span class="nm">${starName(p)}<small>${t('{n} เกม', { n: p.games })}</small></span>
-              <span class="num pts">${p.points}</span></a></li>`,
-          )
-          .join('')}</ol>
-        <div class="panel stack-sm"><b>${t('แต้มสะสมคิดยังไง')}</b>${rules}</div>`;
+      const me = board[i];
+      const above = board[i - 1];
+      box.innerHTML = `<div class="rk-me-bar">
+          <span class="rk-rank num">${i + 1}</span>
+          <span class="nm"><b>${t('คุณ')} · ${starName(me)}</b><small>${
+            above ? t('{gap} จะแซง {name}', { gap: gap(me, above), name: starName(above) }) : t('คุณคืออันดับ 1! 👑')
+          }</small></span>
+          <span class="spacer"></span>
+          ${
+            challenge && above
+              ? `<button class="btn primary small" type="button" id="rk-chase">${icon('flame')} ${t('ท้าชิง #{n}', { n: i })}</button>`
+              : `<a class="btn primary small" href="#home">${t('เล่นเลย')}</a>`
+          }
+        </div>`;
+      $('#rk-chase', box)?.addEventListener('click', () => setChallenge(above));
     },
   };
 
