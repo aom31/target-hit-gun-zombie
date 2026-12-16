@@ -16,6 +16,7 @@
 #include "history_store.h"
 #include "hub_link.h"
 #include "hub_settings.h"
+#include "link_log.h"
 #include "member_store.h"
 #include "orders.h"
 #include "ota_manager.h"
@@ -111,7 +112,11 @@ class App : public game::GameListener {
   void stopCrosstalk();
   void lightCrosstalkZone();
 
-  void onNodesDropped(uint8_t dropped, uint32_t nowMs);
+  // real: they went silent (logged in linkLog_); false: test mode ended.
+  void onNodesDropped(uint8_t dropped, uint32_t nowMs, bool real = true);
+  // Once a second: the radio's channel and the shop Wi-Fi link, for linkLog_.
+  void watchRadio(uint32_t nowMs);
+  void sendLinkLog();
   void broadcastState(uint32_t nowMs, bool changed);
   uint64_t epochNow(uint32_t nowMs) const;
   const char* busyReason() const;
@@ -176,6 +181,12 @@ class App : public game::GameListener {
   uint32_t problemsTotal_ = 0;
   const JsonObjectConst* phoneCmd_ = nullptr;  // the phone command being handled, if any
   uint32_t lastAdminStatusMs_ = 0;
+  LinkLog linkLog_;
+  uint32_t sentLinkRev_ = 0;
+  uint32_t lastRadioCheckMs_ = 0;
+  uint8_t radioChannel_ = 0;
+  uint8_t channelCandidate_ = 0;  // a new channel seen once, not yet taken
+  bool routerUp_ = false;
   bool adminStatusDue_ = true;
 };
 

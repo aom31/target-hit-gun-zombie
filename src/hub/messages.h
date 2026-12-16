@@ -10,6 +10,7 @@
 #include "crosstalk_test.h"
 #include "game_types.h"
 #include "hub_settings.h"
+#include "link_log.h"
 #include "node_registry.h"
 #include "member_store.h"
 #include "orders.h"
@@ -45,6 +46,9 @@ String memberInvalid(uint32_t id);
 // Admin search results.
 String memberList(const std::vector<const game::Member*>& list);
 String nodesDetail(const NodeRegistry& nodes, const HubSettings& s);
+// Why mannequins lost the hub, newest last (link_log.h). epochOffsetMs: hub time to
+// wall clock, 0 = the hub has no clock yet (entries then carry only ago_s).
+String linkLog(const LinkLog& log, uint32_t nowMs, int64_t epochOffsetMs);
 String peaks(uint8_t nodeId, uint8_t zone, const uint16_t* peaks, bool fromHit);
 String crosstalk(const CrosstalkTest& t, const CrosstalkReport* report);
 String settings(const HubSettings& s);

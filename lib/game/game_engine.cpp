@@ -108,7 +108,7 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
 
   state_ = GameState::Countdown;
   ++run_;
-  countdownEndsAt_ = nowMs + settings_.countdownMs;
+  countdownEndsAt_ = nowMs + countdownMs();
   endsAt_ = 0;
   allLanesLeds(kCountdownLook);
   bump();
@@ -145,7 +145,7 @@ bool GameEngine::resume(uint32_t nowMs) {
   if (endsAt_ == 0) {
     // Paused during countdown: count down again.
     state_ = GameState::Countdown;
-    countdownEndsAt_ = nowMs + settings_.countdownMs;
+    countdownEndsAt_ = nowMs + countdownMs();
     allLanesLeds(kCountdownLook);
     bump();
     return true;

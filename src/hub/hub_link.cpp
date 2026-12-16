@@ -45,7 +45,10 @@ void HubLink::addPeer(const uint8_t* mac) {
   if (esp_now_is_peer_exist(mac)) return;
   esp_now_peer_info_t peer = {};
   std::memcpy(peer.peer_addr, mac, 6);
-  peer.channel = channel_;
+  // 0 = whatever channel the radio is on now. A fixed channel makes every send fail
+  // (ESP_ERR_ESPNOW_CHAN) once the hub follows the shop router to another channel,
+  // and the mannequins never hear the hub again until it restarts.
+  peer.channel = 0;
   peer.ifidx = WIFI_IF_AP;
   peer.encrypt = false;
   esp_now_add_peer(&peer);
@@ -59,6 +62,12 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
   if (h.type == MsgType::Hello) {
     HelloMsg m;
     if (!decodeHello(f.data, f.len, m)) return;
+    if (peer.known && std::memcmp(peer.mac, f.mac, 6) == 0 && peer.inbound.contains(h.seq)) {
+      // The same Hello again: our ack was lost. Ack it, but don't drop and re-queue the
+      // node's config and lights (or count it as another restart) every retry.
+      sendAck(h.nodeId, h.type, h.seq);
+      return;
+    }
     // A (re)booted node: remember where it is and start its streams afresh.
     if (!peer.known || std::memcmp(peer.mac, f.mac, 6) != 0) {
       if (peer.known) esp_now_del_peer(peer.mac);
@@ -175,7 +184,9 @@ bool HubLink::enqueue(uint8_t node, const void* msg, uint8_t len, MsgType type, 
   slot->len = len;
   slot->attempts = 0;
   slot->order = orderCounter_++;
-  slot->nextAtMs = 0;
+  // Due now. Not 0: poll() compares signed, and nowMs - 0 is negative once millis()
+  // passes 2^31 (24.8 days up), which would hold every command forever.
+  slot->nextAtMs = millis();
   std::memcpy(slot->data, msg, len);
   return true;
 }

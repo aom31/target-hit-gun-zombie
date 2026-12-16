@@ -2,9 +2,12 @@
 
 #include <esp_random.h>
 #include <esp_system.h>
+#include <WiFi.h>
+#include <esp_wifi.h>
 
 #include <algorithm>
 
+#include "channel_survey.h"
 #include "hub_pins.h"
 #include "messages.h"
 #include "storage.h"
@@ -128,6 +131,8 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   // Both callbacks run on other tasks and must never block them.
   radioOk_ = link_.begin(
       settings_.wifi.channel, [this](const HubLink::RawFrame& f) { xQueueSend(radioQueue_, &f, 0); }, h);
+  radioChannel_ = settings_.wifi.channel;
+  linkLog_.onHubEvent(HubEventKind::Boot, millis(), static_cast<int16_t>(esp_reset_reason()));
 
   WebServer::Callbacks cb;
   cb.onConnect = [this](uint32_t id) { postWeb(WebEventKind::Connect, id, nullptr, 0); };
@@ -211,6 +216,7 @@ void App::tick(uint32_t nowMs) {
   link_.poll(nowMs, static_cast<uint8_t>(engine_.state()));
 
   onNodesDropped(registry_.refresh(nowMs), nowMs);
+  watchRadio(nowMs);
 
   engine_.tick(nowMs);
   cloud_.setGameActive(engine_.isActive());
@@ -234,6 +240,7 @@ void App::tick(uint32_t nowMs) {
     lastNodesMs_ = nowMs;
     toAdmins(msg::nodesDetail(registry_, settings_));
     toAdmins(msg::cloudStatus(cloud_.status()));
+    if (linkLog_.revision() != sentLinkRev_) sendLinkLog();
   }
   if (!admins_.empty() && nowMs - lastStorageMs_ >= kStorageIntervalMs) {
     lastStorageMs_ = nowMs;
@@ -249,11 +256,17 @@ void App::tick(uint32_t nowMs) {
   if (rebootAtMs_ != 0 && static_cast<int32_t>(nowMs - rebootAtMs_) >= 0) ESP.restart();
 }
 
-void App::onNodesDropped(uint8_t dropped, uint32_t nowMs) {
+void App::onNodesDropped(uint8_t dropped, uint32_t nowMs, bool real) {
   if (dropped == 0) return;
   ++nodesRev_;
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     if ((dropped & (1u << node)) == 0) continue;
+    if (real) {
+      const bool inGame = engine_.isActive() && engine_.laneInUse(nodeIdToLane(node));
+      linkLog_.onDrop(node, registry_.node(node), nowMs, inGame, radioChannel_, channelSurvey().near(radioChannel_));
+      Serial.printf("# node %u offline (rssi %d, min %d)\n", node, registry_.node(node).rssi,
+                    NodeRegistry::recentRssiMin(registry_.node(node)));
+    }
     link_.forget(node);
     if (engine_.isActive() && engine_.laneInUse(nodeIdToLane(node))) {
       // An interruption the players didn't cause: anyone may restart the game for free.
@@ -266,6 +279,42 @@ void App::onNodesDropped(uint8_t dropped, uint32_t nowMs) {
     }
     if (crosstalk_.active() && crosstalk_.nodeId() == node) stopCrosstalk();
   }
+}
+
+void App::watchRadio(uint32_t nowMs) {
+  if (nowMs - lastRadioCheckMs_ < 1000) return;
+  lastRadioCheckMs_ = nowMs;
+  // With the cloud on, the radio follows the shop router: if the router changes channel
+  // (its "auto channel") the hub's Wi-Fi and the mannequins' link move with it.
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  const bool moved = esp_wifi_get_channel(&primary, &second) == ESP_OK && primary != 0 && primary != radioChannel_;
+  // Twice in a row: a scan (shop Wi-Fi reconnect) passes through every channel, and the
+  // beacons tell the mannequins to follow this one.
+  const bool settled = moved && primary == channelCandidate_;
+  channelCandidate_ = moved ? primary : 0;
+  if (settled) {
+    channelCandidate_ = 0;
+    Serial.printf("# radio moved from channel %u to %u\n", radioChannel_, primary);
+    linkLog_.onHubEvent(HubEventKind::Channel, nowMs, radioChannel_, primary);
+    radioChannel_ = primary;
+    link_.setChannel(primary);
+    setSurveyChannel(primary);
+  }
+  if (!cloud_.enabled()) return;
+  const bool up = WiFi.status() == WL_CONNECTED;
+  if (up == routerUp_) return;
+  routerUp_ = up;
+  if (up) {
+    linkLog_.onHubEvent(HubEventKind::RouterJoined, nowMs, radioChannel_);
+  } else {
+    linkLog_.onHubEvent(HubEventKind::RouterLost, nowMs, CloudLink::disconnectReason());
+  }
+}
+
+void App::sendLinkLog() {
+  sentLinkRev_ = linkLog_.revision();
+  toAdmins(msg::linkLog(linkLog_, millis(), hasClock_ ? epochOffsetMs_ : 0));
 }
 
 void App::broadcastState(uint32_t nowMs, bool changed) {
@@ -529,6 +578,7 @@ void App::publishAdminStatus(uint32_t nowMs) {
   s += ",\"nodes\":" + msg::nodesDetail(registry_, settings_);
   s += ",\"ota\":" + msg::ota(ota_.status());
   s += ",\"cloud\":" + msg::cloudStatus(cloud_.status());
+  s += ",\"link_log\":" + msg::linkLog(linkLog_, nowMs, hasClock_ ? epochOffsetMs_ : 0);
   s += ",\"storage\":" +
        msg::storageStatus(storage::dataUsage(), history_.count(), HistoryStore::kKeep, archive_.status());
   {
@@ -642,6 +692,7 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
       reply(client, msg::storageStatus(storage::dataUsage(), history_.count(), HistoryStore::kKeep, archive_.status()));
       reply(client, msg::cloudStatus(cloud_.status()));
       reply(client, msg::ota(ota_.status()));
+      reply(client, msg::linkLog(linkLog_, nowMs, hasClock_ ? epochOffsetMs_ : 0));
     }
   } else if (strcmp(type, "logout") == 0) {
     admins_.erase(std::remove_if(admins_.begin(), admins_.end(), [client](const AdminSession& a) { return a.client == client; }),
@@ -1158,7 +1209,7 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       reply(client, msg::ok(type, n == 0 ? String("หุ่นทุกตัวออนไลน์อยู่แล้ว ไม่ต้องจำลอง")
                                          : String("เปิดโหมดทดสอบ: จำลองหุ่น ") + n + " ตัว ทุกเครื่องแตะโซนเพื่อยิงได้"));
     } else {
-      onNodesDropped(registry_.clearSimulated(), nowMs);
+      onNodesDropped(registry_.clearSimulated(), nowMs, false);
       reply(client, msg::ok(type, "ปิดโหมดทดสอบแล้ว"));
     }
     toAdmins(msg::nodesDetail(registry_, settings_));
@@ -1327,6 +1378,9 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
 
 void App::onHello(uint8_t node, const proto::HelloMsg& m) {
   const uint32_t nowMs = millis();
+  const NodeStatus& before = registry_.node(node);
+  const bool known = before.everSeen && !before.simulated;
+  linkLog_.onHello(node, m.resetReason, nowMs, before.online, known);
   registry_.onHello(node, m, nowMs);
   welcome(node);
 }
@@ -1351,6 +1405,7 @@ void App::onHit(uint8_t node, const proto::HitMsg& m, uint32_t nowMs) {
 void App::onHeartbeat(uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi) {
   const bool wasOnline = registry_.node(node).online;
   const uint8_t repair = registry_.onHeartbeat(node, m, rssi, millis());
+  linkLog_.onBeat(node, millis(), m.uptimeS, m.rssi);
   if (!wasOnline) ++nodesRev_;
   if (repair != 0) pushDesiredLeds(node, repair);
 }
