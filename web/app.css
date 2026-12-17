@@ -956,7 +956,23 @@ body.version-locked:has(.version-lock.full) { overflow: hidden; }
 .next-goal { border-color: rgb(79 216 255 / 35%); background: linear-gradient(135deg, rgb(79 216 255 / 10%), var(--panel) 60%); }
 .next-goal .goal-text { font-family: var(--display); font-size: 20px; font-style: italic; line-height: 1.3; }
 .level-row { gap: 8px; align-items: center; flex-wrap: wrap; }
-.level-chip { display: inline-block; padding: 3px 12px; border-radius: 999px; border: 1px solid currentColor; font-family: var(--display); font-weight: 800; font-style: italic; letter-spacing: .04em; }
+.level-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 12px; border-radius: 999px; border: 1px solid currentColor; font-family: var(--display); font-weight: 800; font-style: italic; letter-spacing: .04em; }
+/* Level emblems (levelEmblem): shield + mark, coloured by .lv-<tone>. */
+.lv-emblem { flex: none; display: block; overflow: visible; }
+.lv-emblem .em-shield { fill: currentColor; fill-opacity: .16; }
+.lv-emblem .em-shine { stroke-width: 1.6; opacity: .45; }
+.lv-emblem .em-fill { fill: currentColor; fill-opacity: .35; }
+.lv-emblem .em-wing { stroke-width: 2.4; }
+.lv-emblem.sm { width: 1.25em; height: 1.25em; margin-left: -6px; }
+.lv-emblem.md { width: 40px; height: 40px; }
+.lv-emblem.lg { width: 64px; height: 64px; }
+.lv-emblem.lv-gold, .lv-emblem.lv-platinum { filter: drop-shadow(0 0 6px currentColor); }
+.lv-emblem.lv-legend { filter: drop-shadow(0 0 10px rgb(255 61 61 / 80%)); }
+/* .lv-gold etc. also tint a chip's background: not the emblem's. */
+.lv-emblem.lv-gold, .lv-emblem.lv-platinum, .lv-emblem.lv-legend { background: none; box-shadow: none; }
+.lv-emblem.em-up { animation: em-up 1.2s cubic-bezier(.2, 1.6, .4, 1) both; }
+@keyframes em-up { 0% { transform: scale(.3) rotate(-20deg); opacity: 0; } 100% { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .lv-emblem.em-up { animation: none; } }
 .lv-rookie { color: var(--muted); }
 .lv-bronze { color: var(--bronze); }
 .lv-silver { color: var(--silver); }
@@ -974,15 +990,18 @@ body.version-locked:has(.version-lock.full) { overflow: hidden; }
 .lad-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 8px; }
 @media (min-width: 640px) { .lad-strip { grid-template-columns: repeat(6, 1fr); } }
 .lad-strip > span { display: grid; justify-items: center; gap: 2px; flex: none; }
+.lad-badge { display: flex; align-items: center; gap: 8px; }
 .lad-strip .level-chip { font-size: 11px; padding: 1px 8px; }
 .lad-strip small { font-size: 11px; color: var(--muted); }
 .level-box[open] .lad-more { display: none; }
 .level-ladder { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
-.level-ladder li { display: grid; grid-template-columns: 96px 1fr auto; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: var(--panel-2); border: 1px solid transparent; }
+.level-ladder li { display: grid; grid-template-columns: auto 1fr; row-gap: 2px; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: var(--panel-2); border: 1px solid transparent; }
 .level-ladder li .level-chip { justify-self: start; font-size: 12px; }
 .level-ladder li.done { opacity: .6; }
 .level-ladder li.here { border-color: var(--toxic); background: rgb(124 255 79 / 8%); }
-.lad-range { font-size: 14px; }
+.lad-badge { grid-row: span 2; }
+.lad-range { font-size: 14px; justify-self: end; white-space: nowrap; }
+.lad-state { justify-self: end; }
 .lad-state { font-size: 12px; color: var(--muted); text-align: right; }
 .lad-state.done { color: var(--toxic); }
 .lad-state.here { color: var(--toxic); font-weight: 700; }

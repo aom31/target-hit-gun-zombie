@@ -2282,7 +2282,26 @@
       </div>`;
     },
   };
-  const levelChip = (lv) => `<span class="level-chip lv-${lv.tone}">${lv.name}</span>`;
+  // Each level's emblem: a shield in the level's colour (currentColor, from .lv-<tone>) with
+  // a mark that grows with the level: 1, 2, 3 chevrons, a star, a gem, a crown with wings.
+  const EMBLEM_MARKS = {
+    rookie: '<path d="M15 21l9 6 9-6"/>',
+    bronze: '<path d="M15 17l9 6 9-6M15 25l9 6 9-6"/>',
+    silver: '<path d="M15 14l9 6 9-6M15 21l9 6 9-6M15 28l9 6 9-6"/>',
+    gold: '<path class="em-fill" d="M24 12.5l3.3 6.8 7.4 1-5.4 5.2 1.3 7.4L24 29.4l-6.6 3.5 1.3-7.4-5.4-5.2 7.4-1z"/>',
+    platinum: '<path class="em-fill" d="M16 19l4-6h8l4 6-8 14z"/><path d="M16 19h16M20 13l4 6 4-6M24 19v14"/>',
+    legend:
+      '<path class="em-fill" d="M15 30l-1.5-12 5.5 5 5-8 5 8 5.5-5L33 30z"/><path d="M15 34h18"/>' +
+      '<path class="em-wing" d="M6 14c-4 6-3 14 3 19M42 14c4 6 3 14-3 19M3 20c0 5 2 9 5 11M45 20c0 5-2 9-5 11"/>',
+  };
+  const levelEmblem = (lv, cls = '') =>
+    `<svg class="lv-emblem lv-${lv.tone} ${cls}" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path class="em-shield" d="M24 4l16 6v11c0 10.5-6.8 18.5-16 23-9.2-4.5-16-12.5-16-23V10z"/>
+      <path class="em-shine" d="M24 8.5l12 4.5v3"/>
+      ${EMBLEM_MARKS[lv.tone] ?? ''}</svg>`;
+  // The level's name; with its small emblem unless the big one is already next to it.
+  const levelChip = (lv, emblem = true) =>
+    `<span class="level-chip lv-${lv.tone}">${emblem ? levelEmblem(lv, 'sm') : ''}${lv.name}</span>`;
   const levelBar = (lv) =>
     `<div class="level-bar"><i style="width:${lv.pct}%"></i></div><span class="muted small">${
       lv.next ? t('อีก {n} แต้มถึง {level}', { n: lv.toNext, level: lv.next.name }) : t('ระดับสูงสุดแล้ว')
@@ -2306,7 +2325,7 @@
           cls = 'here';
         } else state = `<span class="lad-state">${t('อีก {n} แต้ม', { n: l.min - lv.points })}</span>`;
       }
-      return `<li class="${cls}">${levelChip(l)}<span class="lad-range num">${range}</span>${state}
+      return `<li class="${cls}"><span class="lad-badge">${levelEmblem(l, 'md')}${levelChip(l, false)}</span><span class="lad-range num">${range}</span>${state}
         ${cls === 'here' && lv.next ? `<div class="lad-bar">${levelBar(lv)}</div>` : ''}</li>`;
     }).join('');
     return `<ol class="level-ladder">${rows}</ol>
@@ -2324,7 +2343,7 @@
   // Folded: one row of every level with its points; open for the full ladder.
   const levelLadderBox = (lv, open = false) => `<details class="panel level-box" ${open ? 'open' : ''}>
       <summary><span class="lad-sum-title">${icon('trophy')} ${t('ระดับผู้เล่น')}</span>
-        <span class="lad-strip">${Progress.LEVELS.map((l) => `<span>${levelChip(l)}<small class="num">${l.min}</small></span>`).join('')}</span>
+        <span class="lad-strip">${Progress.LEVELS.map((l) => `<span>${levelEmblem(l, 'md')}${levelChip(l, false)}<small class="num">${l.min}</small></span>`).join('')}</span>
         <span class="lad-more muted small">${t('แตะดูว่าต้องได้กี่แต้ม')}</span></summary>
       ${levelLadderHtml(lv)}
     </details>`;
@@ -3458,7 +3477,7 @@
           ${goal ? `<span class="eyebrow">${icon('target')} ${t('เป้าหมายต่อไป')}</span><b class="goal-text">${who}${goal.text}</b>` : ''}
           ${
             pr
-              ? `<div class="row level-row">${levelChip(pr.now)}<span class="tag good">+${pr.earned} ${t('แต้มสะสม')}</span>${
+              ? `<div class="row level-row">${levelEmblem(pr.now, `lg ${pr.now.idx > pr.was.idx ? 'em-up' : ''}`)}${levelChip(pr.now, false)}<span class="tag good">+${pr.earned} ${t('แต้มสะสม')}</span>${
                   pr.now.idx > pr.was.idx ? '<span class="tag hot">LEVEL UP!</span>' : ''
                 }</div>${levelBar(pr.now)}`
               : ''
@@ -4845,7 +4864,7 @@
       const lv = Progress.level(rows.reduce((n, r) => n + Stats.points(r), 0));
       const have = new Set(Progress.badges(rows.map((r) => ({ ...r, record: records.has(r.id) }))).map((b) => b.id));
       const progress = `<div class="panel stack-sm">
-          <div class="row level-row">${levelChip(lv)}<b class="num">${lv.points}</b><span class="muted">${t('แต้มสะสม')}</span></div>
+          <div class="row level-row">${levelEmblem(lv, 'lg')}<div class="stack-sm">${levelChip(lv, false)}<span><b class="num">${lv.points}</b> <span class="muted">${t('แต้มสะสม')}</span></span></div></div>
           ${levelBar(lv)}
           <span class="eyebrow">${t('เหรียญ {n}/{total}', { n: have.size, total: Progress.BADGES.length })}</span>
           <div class="badge-shelf">${Progress.BADGES.map((b) => badgeHtml(b, have.has(b.id))).join('')}</div>
