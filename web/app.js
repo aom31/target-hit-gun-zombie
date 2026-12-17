@@ -64,15 +64,52 @@
   const MIN_GAP_MS = 1000; // lib/game/game_types.h kMinGapMs
   const MIN_TARGETS_PER_MIN = 6; // kMinTargetsPerMin
   const MAX_TARGETS_PER_MIN = 40; // kMaxTargetsPerMin
+  const HARD = 2; // Difficulty::Hard: always lit at random (hard_random)
 
   // Admin rules form: under each level, the targets every play time on the price list
   // gives, or why the values can't be saved.
+  // The hard level's random lights from the rules form (seconds in the form, ms on the wire).
+  function readHardRandom() {
+    const ms = (id) => Math.round(Number(document.getElementById(id)?.value) * 1000);
+    return {
+      min_ms: ms('hr-min'),
+      max_ms: ms('hr-max'),
+      pair_min_ms: ms('hr-pair'),
+      pair_pct: Number(document.getElementById('hr-pct')?.value),
+    };
+  }
+  // Same check as RandomLights::isValid (lib/game/game_types.h): the hard pace must leave
+  // each target its longest time plus the 1 s dark spell (a pair shares one dark spell).
+  function showHardRandomPreview() {
+    const out = document.getElementById('hr-preview');
+    if (!out) return;
+    const r = readHardRandom();
+    const tpm = Number(document.getElementById('tpm-2')?.value);
+    const slot = tpm > 0 ? Math.floor(60000 / tpm) : 0;
+    const pairMax = r.pair_min_ms + (r.max_ms - r.min_ms);
+    const need = Math.max(r.max_ms + MIN_GAP_MS, r.pair_pct ? Math.ceil((pairMax + MIN_GAP_MS) / 2) : 0);
+    const s = (ms) => (ms / 1000).toFixed(1);
+    if (!(r.min_ms >= 300 && r.max_ms <= 20000 && r.pair_min_ms >= 300 && r.pair_pct >= 0 && r.pair_pct <= 100)) {
+      out.textContent = 'เวลาต้องอยู่ระหว่าง 0.3–20 วินาที และโอกาสติด 2 ดวงต้องอยู่ระหว่าง 0–100%';
+    } else if (r.min_ms > r.max_ms) {
+      out.textContent = 'เวลาติดต่ำสุดต้องไม่มากกว่าสูงสุด';
+    } else if (pairMax > 20000) {
+      out.textContent = 'ตอนติด 2 ดวง ไฟติดนานได้ไม่เกิน 20 วินาที';
+    } else if (need > slot) {
+      out.textContent = `นานเกินไป: ระดับยาก ${tpm} เป้า/นาที ให้เวลาเป้าละ ${s(slot)} วิ (รวมไฟดับ 1 วิ) แต่ค่านี้ต้องใช้ ${s(need)} วิ · ลดเวลาติดสูงสุด, เวลาตอนติด 2 ดวง หรือลดเป้าต่อนาทีของระดับยาก`;
+    } else {
+      out.textContent = `ดวงเดียว: ติด ${s(r.min_ms)}–${s(r.max_ms)} วิ · ${r.pair_pct ? `2 ดวงพร้อมกัน (โอกาส ${r.pair_pct}%): แต่ละดวงติด ${s(r.pair_min_ms)}–${s(pairMax)} วิ และดับไม่พร้อมกัน` : 'ไม่ติด 2 ดวงพร้อมกัน'}`;
+    }
+  }
+
   function showPacePreview() {
+    showHardRandomPreview();
     [0, 1, 2].forEach((i) => {
       const out = document.getElementById(`pace-${i}`);
       if (!out) return;
       const tpm = Number(document.getElementById(`tpm-${i}`)?.value);
-      const active = Number(document.getElementById(`act-${i}`)?.value);
+      // Hard: the longest random light stands in for the fixed time (the hub keeps them equal).
+      const active = i === HARD ? readHardRandom().max_ms : Number(document.getElementById(`act-${i}`)?.value);
       const maxActive = tpm > 0 ? Math.floor(60000 / tpm) - MIN_GAP_MS : 0;
       if (!(tpm >= MIN_TARGETS_PER_MIN && tpm <= MAX_TARGETS_PER_MIN)) {
         out.textContent = `เป้าต่อนาทีต้องอยู่ระหว่าง ${MIN_TARGETS_PER_MIN}–${MAX_TARGETS_PER_MIN}`;
@@ -97,6 +134,7 @@
     const s = Math.max(0, Math.ceil(ms / 1000));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   };
+  const secs = (ms) => (ms / 1000).toFixed(1); // 1500 -> "1.5"
   const fmtSeconds = (ms) => (ms ? t('{s} วิ', { s: (ms / 1000).toFixed(2) }) : '–');
   // How good a mannequin's radio link is, from the hub's numbers (smoothed dBm, the last
   // minute's range and longest silence, drops since the hub started), with what to do.
@@ -551,18 +589,30 @@
     last: 0,
     loading: false,
     url: (track) => `sounds/hits/${String(track).padStart(3, '0')}.mp3`,
-    // Files are numbered 001, 002, … with no gaps: load until the first missing one.
+    // How many files there are (001, 002, … with no gaps): sounds/hits/hits.json, kept in
+    // step with the files by tools/hit_sounds.py. null: no list (a web UI from before it).
+    async count() {
+      try {
+        const r = await fetch('sounds/hits/hits.json', { cache: 'no-cache' });
+        const n = r.ok ? (await r.json()).count : null;
+        return Number.isInteger(n) ? clamp(n, 0, this.MAX_TRACKS) : null;
+      } catch {
+        return null;
+      }
+    },
     async preload() {
       const ctx = Sound.ctx;
       if (!S.soundOn || !ctx || this.loading || this.buffers.size) return;
       this.loading = true;
-      for (let track = 1; track <= this.MAX_TRACKS; track++) {
+      const listed = await this.count();
+      // Without the list: load until the first missing file (the browser logs that 404).
+      for (let track = 1; track <= (listed ?? this.MAX_TRACKS); track++) {
         try {
           const r = await fetch(this.url(track));
           if (!r.ok) break;
           this.buffers.set(track, await ctx.decodeAudioData(await r.arrayBuffer()));
         } catch {
-          break;
+          if (listed == null) break;
         }
       }
       this.loading = false;
@@ -1591,7 +1641,10 @@
     if (e.kind !== 'miss') {
       S.flashes[`${e.lane}:${e.zone}`] = { kind: e.kind, until: performance.now() + FLASH_MS[e.kind] };
     }
-    if (route() === 'play') Play.onEvent(e);
+    if (route() === 'play') {
+      Play.onEvent(e);
+      Play.onAnyEvent(e);
+    }
   }
 
   // IPSC: each round that lands rings like steel; the feed shows its time and split.
@@ -2061,6 +2114,59 @@
     $('#dare-btn', root)?.addEventListener('click', () => Dare.share(Dare.rowOf(g)));
   }
 
+  // Result cards this phone has opened (scanned from the big screen, or from its own result
+  // page), kept in the browser. On the public site this is how a guest, member or not,
+  // finds their cards again from home: History > My cards (#me). Each entry is the card
+  // link's data, so it opens without the hub or the cloud.
+  const CardBook = {
+    MAX: 60,
+    list() {
+      return saved
+        .get('cards', [])
+        .filter((c) => c && typeof c.d === 'string')
+        .map((c) => ({ ...c, g: CardLink.decode(c.d) }))
+        .filter((c) => c.g);
+    },
+    // Newest first; the same game opened twice stays one entry.
+    add(g, data = CardLink.encode(g)) {
+      if (!g?.id) return;
+      const key = `${g.id}|${g.ts || 0}`;
+      const rest = saved.get('cards', []).filter((c) => c && `${c.id}|${c.ts || 0}` !== key);
+      saved.set('cards', [{ id: g.id, ts: g.ts || 0, d: data }, ...rest].slice(0, this.MAX));
+    },
+    remove(id, ts) {
+      saved.set('cards', saved.get('cards', []).filter((c) => !(c && c.id === id && (c.ts || 0) === (ts || 0))));
+    },
+    html() {
+      const cards = this.list();
+      const head = `<div class="row"><b>${icon('download')} ${t('การ์ดของฉัน')}</b><span class="spacer"></span>${
+        cards.length ? `<span class="muted small">${t('{n} ใบ', { n: cards.length })}</span>` : ''
+      }</div>`;
+      if (!cards.length) {
+        return `<div class="panel stack-sm">${head}<p class="muted small">${t(
+          'เล่นจบแล้วสแกน QR บนจอกลางสนาม การ์ดผลการเล่นจะเก็บไว้ที่นี่ในมือถือเครื่องนี้ กลับบ้านแล้วเปิดดูได้อีก',
+        )}</p></div>`;
+      }
+      return `<div class="panel stack-sm">${head}
+        <div class="game-list">${cards
+          .map(({ g, d }) => {
+            const who = g.players
+              .map((p) => {
+                const r = Stats.rowOf(g, p);
+                return `<span>${nameOf(p)} <b class="num">${Stats.value(r)}</b>${r.time_ms != null ? ` ${t('วิ')}` : ''}</span>`;
+              })
+              .join('');
+            return `<a class="panel game-row" href="#r/${d}">
+              <div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts)}</span></div>
+              <div class="players">${who}</div>
+            </a>`;
+          })
+          .join('')}</div>
+        <p class="muted small">${t('การ์ดเก็บไว้ในเบราว์เซอร์ของมือถือเครื่องนี้ ถ้าล้างข้อมูลเบราว์เซอร์การ์ดจะหายไป บันทึกรูปเก็บไว้ด้วยก็ได้')}</p>
+      </div>`;
+    },
+  };
+
   const gradeBadge = (g, size = '') => `<span class="grade grade-${g} ${size}">${g}</span>`;
   const medallion = (g) => `<span class="medallion m-${g}">${gradeBadge(g, 'lg')}</span>`;
   const confetti = () =>
@@ -2085,9 +2191,13 @@
     // A card opened from a QR link carries the rank it had at the range.
     const carried = game.standings?.[playerIndex];
     if (carried) return { p, category, rank: carried.rank, total: carried.total, record: carried.record, pb: null, grade: Stats.grade(p) };
-    const board = Stats.board(category);
-    const rank = Stats.rankFor(board, p, game.id);
-    const others = board.filter((r) => r.id !== game.id || r.player !== playerIndex);
+    // Everyone else on the board, the other player of this same game included (a duel's
+    // loser is not first because of the winner), whether or not history has this game yet.
+    const mates = game.ended === 'finished' ? game.players.map((q, i) => ({ ...Stats.rowOf(game, q), id: game.id, player: i })) : [];
+    const others = Stats.board(category)
+      .filter((r) => r.id !== game.id)
+      .concat(mates.filter((r) => r.player !== playerIndex));
+    const rank = 1 + others.filter((r) => Stats.beats(r, p)).length;
     const pb = Stats.personalBest(p, category, game.id);
     return { p, category, rank, total: others.length + 1, record: rank === 1 && others.length > 0, pb, grade: Stats.grade(p) };
   }
@@ -2229,11 +2339,71 @@
       </div>`;
     },
   };
-  const levelChip = (lv) => `<span class="level-chip lv-${lv.tone}">${lv.name}</span>`;
+  // Each level's emblem: a shield in the level's colour (currentColor, from .lv-<tone>) with
+  // a mark that grows with the level: 1, 2, 3 chevrons, a star, a gem, a crown with wings.
+  const EMBLEM_MARKS = {
+    rookie: '<path d="M15 21l9 6 9-6"/>',
+    bronze: '<path d="M15 17l9 6 9-6M15 25l9 6 9-6"/>',
+    silver: '<path d="M15 14l9 6 9-6M15 21l9 6 9-6M15 28l9 6 9-6"/>',
+    gold: '<path class="em-fill" d="M24 12.5l3.3 6.8 7.4 1-5.4 5.2 1.3 7.4L24 29.4l-6.6 3.5 1.3-7.4-5.4-5.2 7.4-1z"/>',
+    platinum: '<path class="em-fill" d="M16 19l4-6h8l4 6-8 14z"/><path d="M16 19h16M20 13l4 6 4-6M24 19v14"/>',
+    legend:
+      '<path class="em-fill" d="M15 30l-1.5-12 5.5 5 5-8 5 8 5.5-5L33 30z"/><path d="M15 34h18"/>' +
+      '<path class="em-wing" d="M6 14c-4 6-3 14 3 19M42 14c4 6 3 14-3 19M3 20c0 5 2 9 5 11M45 20c0 5-2 9-5 11"/>',
+  };
+  const levelEmblem = (lv, cls = '') =>
+    `<svg class="lv-emblem lv-${lv.tone} ${cls}" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path class="em-shield" d="M24 4l16 6v11c0 10.5-6.8 18.5-16 23-9.2-4.5-16-12.5-16-23V10z"/>
+      <path class="em-shine" d="M24 8.5l12 4.5v3"/>
+      ${EMBLEM_MARKS[lv.tone] ?? ''}</svg>`;
+  // The level's name; with its small emblem unless the big one is already next to it.
+  const levelChip = (lv, emblem = true) =>
+    `<span class="level-chip lv-${lv.tone}">${emblem ? levelEmblem(lv, 'sm') : ''}${lv.name}</span>`;
   const levelBar = (lv) =>
     `<div class="level-bar"><i style="width:${lv.pct}%"></i></div><span class="muted small">${
       lv.next ? t('อีก {n} แต้มถึง {level}', { n: lv.toNext, level: lv.next.name }) : t('ระดับสูงสุดแล้ว')
     }</span>`;
+  // Every level, the points it takes, and where this person stands (lv: their level, or
+  // null for someone the page doesn't know). Levels count lifetime points: they never reset,
+  // unlike the weekly and monthly boards.
+  function levelLadderHtml(lv) {
+    const L = Progress.LEVELS;
+    const rows = L.map((l, i) => {
+      const next = L[i + 1];
+      const range = next ? t('{a}–{b} แต้ม', { a: l.min, b: next.min - 1 }) : t('{a} แต้มขึ้นไป', { a: l.min });
+      let state = '';
+      let cls = '';
+      if (lv) {
+        if (i < lv.idx) {
+          state = `<span class="lad-state done">✓ ${t('ผ่านแล้ว')}</span>`;
+          cls = 'done';
+        } else if (i === lv.idx) {
+          state = `<span class="lad-state here">${t('คุณอยู่ตรงนี้')} · <b class="num">${lv.points}</b></span>`;
+          cls = 'here';
+        } else state = `<span class="lad-state">${t('อีก {n} แต้ม', { n: l.min - lv.points })}</span>`;
+      }
+      return `<li class="${cls}"><span class="lad-badge">${levelEmblem(l, 'md')}${levelChip(l, false)}</span><span class="lad-range num">${range}</span>${state}
+        ${cls === 'here' && lv.next ? `<div class="lad-bar">${levelBar(lv)}</div>` : ''}</li>`;
+    }).join('');
+    return `<ol class="level-ladder">${rows}</ol>
+      <div class="lad-how stack-sm">
+        <b>${t('เก็บแต้มยังไง')}</b>
+        <ul class="lad-points">
+          <li><b class="num">+10</b><span>${t('เล่นจบ 1 เกม')}</span></li>
+          <li><b class="num">+15 / +10 / +6 / +3</b><span>${t('โบนัสเกรด S / A / B / C')}</span></li>
+          <li><b class="num">+5</b><span>${t('ชนะดวล')}</span></li>
+          <li><b class="num">20</b><span>${t('IPSC เคลียร์ครบทุกเป้า')}</span></li>
+        </ul>
+        <p class="muted small">${t('ระดับนับจากแต้มสะสมตลอดกาล ไม่รีเซ็ต ส่วนอันดับรายวัน/สัปดาห์/เดือนเริ่มนับใหม่ทุกรอบ · เกมที่หยุดก่อนหมดเวลาไม่ได้แต้ม')}</p>
+      </div>`;
+  }
+  // Folded: one row of every level with its points; open for the full ladder.
+  const levelLadderBox = (lv, open = false) => `<details class="panel level-box" ${open ? 'open' : ''}>
+      <summary><span class="lad-sum-title">${icon('trophy')} ${t('ระดับผู้เล่น')}</span>
+        <span class="lad-strip">${Progress.LEVELS.map((l) => `<span>${levelEmblem(l, 'md')}${levelChip(l, false)}<small class="num">${l.min}</small></span>`).join('')}</span>
+        <span class="lad-more muted small">${t('แตะดูว่าต้องได้กี่แต้ม')}</span></summary>
+      ${levelLadderHtml(lv)}
+    </details>`;
   const badgeHtml = (b, on = true) =>
     `<span class="badge-item ${on ? '' : 'locked'}" title="${esc(t(b.how))}"><span class="badge-ico">${b.icon}</span><b>${t(b.name)}</b><small>${t(b.how)}</small></span>`;
 
@@ -2551,7 +2721,17 @@
       const diff = S.hello?.game?.difficulty ?? [];
       diff.forEach((d, i) => {
         const el = $(`#diff-info-${i}`, root);
-        if (el) el.textContent = t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: (d.active_ms / 1000).toFixed(1) });
+        // Hard lights at random (a hub from before that sends no hard_random: its fixed time).
+        const hr = i === HARD ? S.hello?.game?.hard_random : null;
+        if (el) {
+          el.textContent = hr
+            ? t(hr.pair_pct > 0 ? '{n} เป้า · ไฟสุ่ม {a}–{b} วิ · ติดพร้อมกันได้ 2 ดวง' : '{n} เป้า · ไฟสุ่ม {a}–{b} วิ', {
+                n: targetCount(i, seconds),
+                a: secs(hr.min_ms),
+                b: secs(hr.max_ms),
+              })
+            : t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: secs(d.active_ms) });
+        }
       });
     },
     mount(root) {
@@ -3002,6 +3182,7 @@
     callNext: 0, // and how many of RANGE_CALLS have been called
     raf: 0,
     html() {
+      if (S.kiosk) return Arena.html();
       return `
         <div class="hud">
           <button class="sound-btn" id="sound-btn" type="button"></button>
@@ -3009,7 +3190,16 @@
           <div class="muted small num" id="target-count"></div>
           <div class="time-bar"><i id="time-fill"></i></div>
         </div>
-        <div class="panel paused-panel stack" id="paused" hidden>
+        ${this.pausedHtml()}
+        <div id="challenge-bar"></div>
+        <div class="scoreboard" id="scoreboard"></div>
+        ${this.figuresHtml()}
+        <ul class="feed" id="feed"></ul>
+        ${this.holdHtml()}
+        <div class="combo-pop" id="combo-pop" aria-hidden="true"></div>`;
+    },
+    pausedHtml() {
+      return `<div class="panel paused-panel stack" id="paused" hidden>
           <b>${t('เกมหยุดชั่วคราว')}</b>
           <span class="muted small" id="paused-why"></span>
           <button class="btn primary block" id="resume-btn" type="button" ${CLOUD ? 'hidden' : ''}>${t('เล่นต่อ')}</button>
@@ -3018,15 +3208,17 @@
             <button class="btn block" id="restart-btn" type="button">${icon('replay')} ${t('เริ่มเล่นใหม่ (ไม่คิดเงิน)')}</button>
             <span class="muted small" id="restart-why"></span>
           </div>
-        </div>
-        <div id="challenge-bar"></div>
-        <div class="scoreboard" id="scoreboard"></div>
-        <div class="figures" id="figures">
+        </div>`;
+    },
+    // extra: more inside the box (the big screen's hit pop-up layer).
+    figuresHtml(extra = '') {
+      return `<div class="figures" id="figures">
           ${[0, 1].map((l) => `<div class="panel figure" data-lane="${l}"><div class="label" id="fig-label-${l}">${t('หุ่น {n}', { n: l + 1 })}</div>${figureSvg(l)}<div class="target-call" id="call-${l}" aria-live="polite"></div></div>`).join('')}
-        </div>
-        <ul class="feed" id="feed"></ul>
-        <button class="btn block hold" id="stop-btn" type="button" ${CLOUD ? 'hidden' : ''}><span class="fill"></span><span class="label">${t('กดค้างเพื่อพักเกม')}</span></button>
-        <div class="combo-pop" id="combo-pop" aria-hidden="true"></div>`;
+          ${extra}
+        </div>`;
+    },
+    holdHtml() {
+      return `<button class="btn block hold" id="stop-btn" type="button" ${CLOUD ? 'hidden' : ''}><span class="fill"></span><span class="label">${t('กดค้างเพื่อพักเกม')}</span></button>`;
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
@@ -3144,11 +3336,12 @@
     },
     update() {
       const g = S.game;
-      if (!g || !$('#scoreboard')) return;
+      if (!g || !$('#figures')) return;
       const duel = g.mode === 2;
       const ipsc = g.mode === IPSC;
 
-      $('#scoreboard').innerHTML = ipsc ? this.ipscBoard(g) : (g.players ?? [])
+      if (S.kiosk) Arena.update(g);
+      else $('#scoreboard').innerHTML = ipsc ? this.ipscBoard(g) : (g.players ?? [])
         .map((p, i) => {
           const c = this.climb(p);
           const combo = S.combos[i]?.streak ?? 0;
@@ -3232,6 +3425,10 @@
         pop.classList.add('show');
       }
     },
+    // Every event (hits and misses alike) for the big screen's pop-ups.
+    onAnyEvent(e) {
+      if (S.kiosk) Arena.onEvent(e);
+    },
     frame() {
       const g = S.game;
       if (!g) return;
@@ -3250,6 +3447,7 @@
           ? `${g.targets ? clamp(((g.targets_shown ?? 0) / g.targets) * 100, 0, 100) : 0}%`
           : `${clamp((remaining / (g.duration_s * 1000)) * 100, 0, 100)}%`;
       }
+      if (S.kiosk) Arena.frame(g, remaining);
       const count = $('#target-count');
       if (count) {
         count.textContent = !g.targets
@@ -3304,7 +3502,8 @@
         const zone = Number(el.dataset.zone);
         const flash = S.flashes[`${lane}:${zone}`];
         const l = g.lanes?.[lane];
-        const lit = g.state === 'running' && (ipsc ? Boolean(l?.lit & (1 << zone)) : l?.phase === 'active' && l.target === zone);
+        // Every mode: the hub's lit mask (the hard level can light two zones at once).
+        const lit = g.state === 'running' && Boolean(l?.lit & (1 << zone));
         const flashing = flash && flash.until > nowPerf ? flash.kind : null;
         // IPSC: a first round stays lit (gold) and waits for the second.
         const tapped = ipsc && lit && (flashing === 'tap' || Boolean(l?.tapped & (1 << zone)));
@@ -3318,9 +3517,10 @@
         const ret = $(`#ret-${lane}`);
         if (!ret) continue;
         const l = g.lanes?.[lane];
-        const on = !ipsc && g.state === 'running' && l?.phase === 'active' && l.target >= 0;
+        const litZones = !ipsc && g.state === 'running' ? [0, 1, 2, 3, 4].filter((z) => l?.lit & (1 << z)) : [];
+        const on = litZones.length > 0;
         if (on) {
-          const c = zoneCenter(l.target);
+          const c = zoneCenter(litZones[0]);
           ret.setAttribute('transform', `translate(${c.x} ${c.y})`);
         }
         ret.classList.toggle('on', on);
@@ -3328,7 +3528,7 @@
         const call = $(`#call-${lane}`);
         if (call) {
           const left = ipsc && g.state === 'running' && laneUsed(lane) ? bits(l?.lit ?? 0) : 0;
-          const text = on ? `${l.target + 1} · ${zoneName(l.target)}` : left ? t('เหลือ {n} เป้า', { n: left }) : '';
+          const text = on ? litZones.map((z) => `${z + 1} · ${zoneName(z)}`).join(' + ') : left ? t('เหลือ {n} เป้า', { n: left }) : '';
           if (call.textContent !== text) call.textContent = text;
           call.classList.toggle('on', on || left > 0);
         }
@@ -3336,6 +3536,219 @@
     },
   };
   Views.play = Play;
+
+  // ------------------------------------------------------------------ big screen while a game runs
+
+  // The range's TV during a game, styled like a game broadcast: the players' cards and
+  // the clock across the top, the mannequins big in the middle, each hit or miss popping
+  // up on the spot it hit, the last 10 seconds in red, overtakes and lead changes called
+  // out. Display only: scores come from the hub as on every phone.
+  const AR_LIGHTNING_MS = 500; // a hit this fast after the light: LIGHTNING
+  const AR_QUICK_MS = 800; // this fast: QUICK
+  const AR_POPS_MAX = 8; // pop-ups on screen at once (a burst of hits stays readable)
+  const Arena = {
+    run: null, // the game these call-outs belong to (its run number)
+    ranks: [], // each player's last live rank this week (overtake call-outs)
+    leader: null, // duel: who leads (-1 level, null not known yet: no call-out on opening mid-game)
+    calls: new Set(), // one-off call-outs already made this run
+    lastTick: 0, // the last of the final 5 seconds beeped
+
+    html() {
+      return `<div class="arena">
+        <div class="ar-flash" id="ar-flash" aria-hidden="true"></div>
+        <div class="ar-top">
+          <div class="ar-slot" id="ar-left"></div>
+          <div class="ar-clock hud">
+            <div class="ar-mode" id="ar-mode"></div>
+            <div class="clock num" id="clock">0:00</div>
+            <div class="time-bar"><i id="time-fill"></i></div>
+            <div class="ar-count num" id="target-count"></div>
+            <button class="sound-btn" id="sound-btn" type="button"></button>
+          </div>
+          <div class="ar-slot" id="ar-right"></div>
+        </div>
+        <div class="ar-tug" id="ar-tug" hidden aria-hidden="true"><i id="ar-tug-0"></i><b>VS</b><i id="ar-tug-1"></i></div>
+        ${Play.pausedHtml()}
+        <div id="challenge-bar"></div>
+        ${Play.figuresHtml('<div class="ar-pops" id="ar-pops" aria-hidden="true"></div>')}
+        <ul class="feed ar-feed" id="feed"></ul>
+        <div class="ar-call" id="ar-call" aria-live="polite"></div>
+        ${Play.holdHtml()}
+        <div class="combo-pop" id="combo-pop" aria-hidden="true"></div>
+      </div>`;
+    },
+
+    reset(g) {
+      this.run = g.run;
+      this.ranks = [];
+      this.leader = null;
+      this.calls.clear();
+      this.lastTick = 0;
+      $('#ar-pops')?.replaceChildren();
+    },
+
+    update(g) {
+      if (g.run !== this.run) this.reset(g);
+      const duel = g.mode === 2;
+      const ipsc = g.mode === IPSC;
+      const players = g.players ?? [];
+      const running = g.state === 'running';
+      $('#ar-mode').textContent = Stats.categoryLabel(Stats.categoryOf(g));
+
+      if (ipsc) {
+        $('#ar-left').innerHTML = Play.ipscBoard(g);
+        $('#ar-right').innerHTML = this.boardCard(g, null);
+      } else {
+        const lead = duel && players.length === 2 && players[0].score !== players[1].score ? (players[0].score > players[1].score ? 0 : 1) : -1;
+        const cards = players.map((p, i) => this.playerCard(g, p, i, lead === i));
+        $('#ar-left').innerHTML = cards[0] ?? '';
+        $('#ar-right').innerHTML = duel ? cards[1] ?? '' : players[0] ? this.boardCard(g, players[0]) : '';
+        if (duel && running && this.leader !== null && lead >= 0 && lead !== this.leader) {
+          this.say(t('{name} ขึ้นนำ!', { name: nameOf(players[lead]) }), lead === 0 ? 'lane-0' : 'lane-1');
+        }
+        // A level score keeps who led last, so a draw and back is no new lead.
+        if (lead >= 0 || this.leader === null) this.leader = lead;
+      }
+
+      const tug = $('#ar-tug');
+      tug.hidden = !duel || players.length < 2;
+      if (!tug.hidden) {
+        // How far each side pulls: the score share, never quite all of it.
+        const [a, b] = players.map((p) => Math.max(0, p.score) + 2);
+        $('#ar-tug-0').style.flexGrow = String(a / (a + b));
+        $('#ar-tug-1').style.flexGrow = String(b / (a + b));
+      }
+    },
+
+    // One player's card: big score, live rank this week, combo, hits/misses/wrong.
+    playerCard(g, p, i, lead) {
+      const duel = g.mode === 2;
+      const c = Play.climb(p);
+      if (g.state === 'running' && this.ranks[i] != null && c.rank < this.ranks[i]) {
+        this.say(t('{name} ขึ้นอันดับ {n}!', { name: nameOf(p), n: c.rank }), 'up');
+      }
+      this.ranks[i] = c.rank;
+      const combo = S.combos[i]?.streak ?? 0;
+      const pips = Array.from({ length: 10 }, (_, k) => `<i class="${k < combo % 10 || (combo >= 10 && combo % 10 === 0) ? 'on' : ''}"></i>`).join('');
+      return `<div class="panel ar-card ${duel ? `lane-${i}` : 'solo'} ${lead ? 'lead' : ''}" id="score-${i}">
+        <div class="ar-who"><span class="ar-name">${p.member ? '⭐ ' : ''}${nameOf(p)}</span>${rankChip(c.rank)}</div>
+        <div class="ar-score num">${p.score}</div>
+        <div class="ar-combo ${combo >= 2 ? 'on' : ''} ${combo >= 5 ? 'fire' : ''}"><span class="ar-pips">${pips}</span><b>${combo >= 2 ? `COMBO ×${combo}` : 'COMBO'}</b></div>
+        <div class="ar-stats">
+          <span class="h">${icon('bolt')}<b class="num">${p.hits}</b>${t('โดน')}</span>
+          <span class="m">${icon('clock')}<b class="num">${p.misses}</b>${t('หลุด')}</span>
+          <span class="w">${icon('x')}<b class="num">${p.wrong}</b>${t('ผิด')}</span>
+        </div>
+        <div class="ar-climb">${c.rank > 1 ? icon('up') : icon('crown')}${c.text}</div>
+      </div>`;
+    },
+
+    // This week's board for the game's category with the player slotted in live, and how
+    // far it is to pass the next one up. you null (IPSC): the board alone.
+    boardCard(g, you) {
+      const cat = Stats.categoryOf(g);
+      const others = (period) => Stats.periodBoard(cat, period).filter((r) => !you || Stats.nameKey(r) !== Stats.nameKey(you));
+      // Nobody this week yet: the all-time records are still something to chase.
+      const period = others('week').length ? 'week' : 'all';
+      const board = others(period);
+      const rows = board.map((r) => ({ row: r }));
+      let rank = 0;
+      if (you) {
+        rank = board.length ? Stats.rankFor(board, { score: you.score }) : 1;
+        rows.splice(rank - 1, 0, { row: you, you: true });
+      }
+      const show = rank > 5 ? [0, 1, 2, -1, rank - 2, rank - 1] : rows.slice(0, 5).map((_, i) => i);
+      const above = you && rank > 1 ? board[rank - 2] : null;
+      const value = (r, mine) => (mine ? String(r.score) : Stats.value(r));
+      const list = show
+        .map((i) => {
+          if (i < 0) return '<li class="gap">⋯</li>';
+          const { row, you: mine } = rows[i];
+          return `<li class="${mine ? 'you' : ''}">${rankChip(i + 1)}<span class="nm">${mine ? `${nameOf(row)} <small>LIVE</small>` : nameOf(row)}</span><b class="num">${value(row, mine)}</b></li>`;
+        })
+        .join('');
+      const next = !you
+        ? ''
+        : above
+          ? `<div class="ar-next">${icon('up')}${t('อีก {n} แต้ม แซง {name}', { n: above.score - you.score + 1, name: nameOf(above) })}</div>
+             <div class="progress"><i style="width:${clamp((Math.max(0, you.score) / (above.score + 1)) * 100, 0, 100)}%"></i></div>`
+          : `<div class="ar-next top">${icon('crown')}${board.length ? (period === 'week' ? t('นำอันดับ 1 สัปดาห์นี้!') : t('นำสถิติตลอดกาล!')) : t('ยังไม่มีใครในตาราง ทำสถิติแรกเลย!')}</div>`;
+      return `<div class="panel ar-card ar-beat">
+        <span class="eyebrow">${icon('trophy')} LIVE RANK · ${periodName(period)}</span>
+        ${list ? `<ol class="ar-board">${list}</ol>` : `<p class="muted">${t('ยังไม่มีสถิติสัปดาห์นี้')}</p>`}
+        ${next}
+      </div>`;
+    },
+
+    // A pop-up where the round hit (or where the target went out unshot).
+    onEvent(e) {
+      const layer = $('#ar-pops');
+      const zone = $(`#figures .zone[data-lane="${e.lane}"][data-zone="${e.zone}"]`);
+      if (!layer || !zone) return;
+      const box = layer.getBoundingClientRect();
+      const z = zone.getBoundingClientRect();
+      const tags = [];
+      let main;
+      let sub;
+      if (e.kind === 'hit') {
+        main = `+${e.points}`;
+        if (e.zone === 0) tags.push('HEADSHOT');
+        if (e.rt_ms != null && e.rt_ms <= AR_LIGHTNING_MS) tags.push('LIGHTNING');
+        else if (e.rt_ms != null && e.rt_ms <= AR_QUICK_MS) tags.push('QUICK');
+        sub = tags.join(' · ') || zoneName(e.zone);
+      } else if (e.kind === 'wrong') {
+        main = e.points < 0 ? String(e.points) : '✕';
+        sub = t('ผิดจุด');
+      } else if (e.kind === 'miss') {
+        main = 'MISS';
+        sub = zoneName(e.zone);
+      } else return;
+      while (layer.childElementCount >= AR_POPS_MAX) layer.firstElementChild.remove();
+      const pop = document.createElement('div');
+      pop.className = `ar-pop ${e.kind} ${tags.length ? 'big' : ''}`;
+      pop.style.left = `${z.left - box.left + z.width / 2}px`;
+      pop.style.top = `${z.top - box.top + z.height / 2}px`;
+      pop.innerHTML = `<b>${esc(main)}</b><span>${esc(sub)}</span>${e.kind === 'hit' && e.rt_ms != null ? `<small class="num">${fmtSeconds(e.rt_ms)}</small>` : ''}`;
+      pop.addEventListener('animationend', () => pop.remove());
+      layer.append(pop);
+      const flash = $('#ar-flash');
+      flash.className = `ar-flash ${e.kind}`;
+      void flash.offsetWidth;
+      flash.classList.add('go');
+    },
+
+    // Every frame: the last 10 seconds (red, beeps for the final 5) and the last target.
+    frame(g, remaining) {
+      if (g.run !== this.run) this.reset(g);
+      const running = g.state === 'running';
+      const timed = running && g.mode !== IPSC;
+      const final = timed && remaining > 0 && remaining <= 10000;
+      document.body.classList.toggle('ar-final', final);
+      if (final && !this.calls.has('final')) {
+        this.calls.add('final');
+        this.say(t('10 วินาทีสุดท้าย!'), 'final');
+      }
+      const sec = Math.ceil(remaining / 1000);
+      if (final && sec <= 5 && sec !== this.lastTick) {
+        this.lastTick = sec;
+        Sound.tick();
+      }
+      if (timed && g.targets && (g.targets_shown ?? 0) >= g.targets && !this.calls.has('last')) {
+        this.calls.add('last');
+        this.say(t('เป้าสุดท้าย!'), 'final');
+      }
+    },
+
+    // A call-out across the middle of the screen.
+    say(text, kind = '') {
+      const el = $('#ar-call');
+      if (!el) return;
+      el.className = `ar-call ${kind}`;
+      el.innerHTML = text;
+      void el.offsetWidth;
+      el.classList.add('show');
+    },
+  };
 
   // ------------------------------------------------------------------ game detail (result, history entry)
 
@@ -3364,7 +3777,7 @@
           ${goal ? `<span class="eyebrow">${icon('target')} ${t('เป้าหมายต่อไป')}</span><b class="goal-text">${who}${goal.text}</b>` : ''}
           ${
             pr
-              ? `<div class="row level-row">${levelChip(pr.now)}<span class="tag good">+${pr.earned} ${t('แต้มสะสม')}</span>${
+              ? `<div class="row level-row">${levelEmblem(pr.now, `lg ${pr.now.idx > pr.was.idx ? 'em-up' : ''}`)}${levelChip(pr.now, false)}<span class="tag good">+${pr.earned} ${t('แต้มสะสม')}</span>${
                   pr.now.idx > pr.was.idx ? '<span class="tag hot">LEVEL UP!</span>' : ''
                 }</div>${levelBar(pr.now)}`
               : ''
@@ -3645,9 +4058,88 @@
       </div>`;
   }
 
+  // The big screen in the middle of the range after a game: big numbers to read from the
+  // firing line, and the card QR large enough to scan from a few steps away. The phone
+  // page's buttons are not here: nobody touches the screen. Back to the idle boards after
+  // SCREEN_RESULT_MS (Views.result.mount).
+  const SCREEN_RESULT_MS = 120000;
+  function screenResultHtml(g) {
+    const ipsc = g.mode === 'ipsc';
+    const duel = g.mode === 'duel';
+    const done = g.ended === 'finished';
+    let celebrate = false;
+    const players = g.players
+      .map((p, i) => {
+        const s = standing(g, i);
+        let rank;
+        if (g.test) rank = `<span class="tag">${t('เกมทดสอบ · ไม่บันทึก ไม่ลงอันดับ')}</span>`;
+        else if (!done) rank = `<span class="tag">${t('ไม่นับอันดับ (หยุดก่อนหมดเวลา)')}</span>`;
+        else if (s.record) {
+          rank = `<span class="tag hot sr-record">${icon('flame')} ${t('สถิติใหม่ อันดับ 1!')}</span>`;
+          celebrate = true;
+        } else rank = `<div class="rank-big">${rankChip(s.rank)}<span class="muted">${t('จาก {n}', { n: s.total })}</span></div>`;
+        const total = p.hits + p.misses;
+        const stats = ipsc
+          ? [[`${p.hits}/${total}`, t('เป้าที่เคลียร์')], [(g.shots ?? []).length, t('นัด')]]
+          : [[p.hits, t('ยิงโดน')], [`${p.accuracy_pct}%`, t('ความแม่น')], [fmtSeconds(p.rt_avg_ms), t('เวลาเฉลี่ย')]];
+        const winner = duel && done && g.winner === i;
+        return `<div class="panel sr-player ${duel ? `lane-${i}` : ''} ${winner ? 'is-winner' : ''}">
+          ${winner ? `<span class="eyebrow sr-crown">${icon('crown')} WINNER</span>` : ''}
+          <div class="row"><b class="sr-name">${p.member ? '⭐ ' : ''}${nameOf(p)}</b><span class="spacer"></span>${ipsc ? '' : medallion(s.grade)}</div>
+          <div class="sr-score num">${ipsc ? fmtStopwatch(g.elapsed_ms) : `<span class="sr-count" data-to="${p.score}">${p.score}</span>`}<small>${ipsc ? t('วิ') : t('แต้ม')}</small></div>
+          ${rank}
+          <div class="sr-stats">${stats.map(([v, label]) => `<div><b class="num">${v}</b><span>${label}</span></div>`).join('')}</div>
+        </div>`;
+      })
+      .join('');
+    const tie = duel && done && g.winner < 0 ? `<div class="winner-banner">${icon('crown', 'crown')}<b>${t('เสมอ!')}</b></div>` : '';
+    const onData = Boolean(CardLink.publicBase());
+    const qr =
+      g.id && !g.test
+        ? `<div class="panel sr-qr">
+             ${qrSvg(CardLink.url(g), 520)}
+             <b>${t('สแกนรับการ์ดผลการเล่น')}</b>
+             <ol class="sr-steps">
+               <li>${onData ? t('ปิด WiFi สนาม ใช้เน็ตมือถือ') : t('ใช้มือถือที่ต่อ WiFi สนาม')}</li>
+               <li>${t('เปิดกล้องมือถือ สแกน QR นี้')}</li>
+               <li>${t('บันทึกรูป · แชร์ท้าเพื่อน')}</li>
+               ${onData ? `<li>${t('กลับบ้านแล้วเปิดดูได้อีกที่ ประวัติ › การ์ดของฉัน')}</li>` : ''}
+             </ol>
+           </div>`
+        : '';
+    return `<div class="screen-result">
+      ${celebrate ? confetti() : ''}
+      <div class="sr-head">
+        <span class="eyebrow">${icon('target')} ${done ? 'GAME OVER' : t('หยุดเกม')}${g.id ? ` · ${t('เกม #{id}', { id: g.id })}` : ''}</span>
+        <h1 class="page-title">${t('สรุปผล')}</h1>
+        <p class="muted">${Stats.categoryLabel(Stats.categoryOf(g))}</p>
+      </div>
+      <div class="sr-body ${qr ? '' : 'no-qr'}">
+        <div class="sr-players ${duel ? 'duel' : ''}">${tie}${players}</div>
+        ${qr}
+      </div>
+      <div class="sr-timer" aria-hidden="true"><i style="animation-duration:${SCREEN_RESULT_MS}ms"></i></div>
+    </div>`;
+  }
+
+  const SR_COUNT_MS = 1400; // the big screen's score counting up from 0
   Views.result = {
+    // Big screen: each score runs up from 0 like a game's tally, then the grade lands.
+    countUp(root) {
+      const els = $$('.sr-count', root);
+      if (!els.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const start = performance.now();
+      const step = (now) => {
+        const k = Math.min(1, (now - start) / SR_COUNT_MS);
+        const ease = 1 - (1 - k) ** 3;
+        els.forEach((el) => (el.textContent = String(Math.round(Number(el.dataset.to) * ease))));
+        if (k < 1 && els[0].isConnected) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    },
     html() {
       if (!S.result) return `<h1 class="page-title">${t('ยังไม่มีผลการเล่น')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
+      if (S.kiosk) return screenResultHtml(S.result);
       const mine = S.result.players.map((p) => memberById(p.member)).filter(Boolean);
       return (
         gameDetailHtml(S.result, true) +
@@ -3660,7 +4152,8 @@
       if (S.kiosk) {
         // Big screen: leave the card QR up for 2 minutes, then back to the idle screen.
         clearTimeout(this.backTimer);
-        this.backTimer = setTimeout(() => route() === 'result' && go('screen'), 120000);
+        this.backTimer = setTimeout(() => route() === 'result' && go('screen'), SCREEN_RESULT_MS);
+        this.countUp(root);
       }
       $('#again-btn', root)?.addEventListener('click', () => {
         // Same players, same rules, straight back into the countdown (or the payment page).
@@ -3781,6 +4274,7 @@
           }
           <div class="rk-seg" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
         </div>
+        <div id="rk-levels"></div>
         <div id="board">${loading()}</div>
         <div id="rk-me"></div>`;
     },
@@ -3807,6 +4301,9 @@
       const f = this.filter();
       // Lifetime points give each player's level chip.
       this.levels = new Map(Stats.pointsBoard('all').map((p) => [Stats.who(p), Progress.level(p.points)]));
+      // Which levels there are and the points each takes, with this phone's player on it.
+      const myLevel = [...this.mine()].map((k) => this.levels.get(k)).find(Boolean) ?? null;
+      $('#rk-levels', root).innerHTML = levelLadderBox(myLevel);
       if (f.mode === POINTS) return this.drawPoints(root, f);
       const category = this.category(f);
       const board = Stats.membersOnly(Stats.periodBoard(category, f.period), f.members);
@@ -3936,7 +4433,7 @@
       const above = board[i - 1];
       box.innerHTML = `<div class="rk-me-bar">
           <span class="rk-rank num">${i + 1}</span>
-          <span class="nm"><b>${t('คุณ')} · ${starName(me)}</b><small>${
+          <span class="nm"><b>${t('คุณ')} · ${starName(me)} ${this.levelOf(me)}</b><small>${
             above ? t('{gap} จะแซง {name}', { gap: gap(me, above), name: starName(above) }) : t('คุณคืออันดับ 1! 👑')
           }</small></span>
           <span class="spacer"></span>
@@ -4534,24 +5031,77 @@
 
   // ------------------------------------------------------------------ views: big screen
 
-  // A tablet or TV on the range Wi-Fi. Idle: how to join + today's top 5. When a game
-  // starts it follows the play screen like every phone, then shows the result with a
-  // big card QR that customers scan on mobile data.
+  // A tablet or TV on the range Wi-Fi. Idle, it plays like an arcade cabinet's attract
+  // mode: a mannequin lighting up and being shot, the score to beat, the boards taking
+  // turns, the ranks to climb and the last games running past, so people walking by want
+  // a go (staff take the money and start it). When a game starts it follows the play
+  // screen (Arena), then shows the result with a big card QR that customers scan.
+  const ATTRACT_LANE = 2; // the attract mannequin's ids must not clash with the play screen's lanes 0 and 1
+  const ATTRACT_SHOT_MS = 1500; // one light + shot of the attract mannequin
+  const SLIDE_MS = 9000;
   Views.screen = {
     html() {
       const join = `${location.origin}${location.pathname}`;
       const w = S.settings?.wifi;
       const slides = this.slides();
-      return `<div class="screen stack">
-        <div class="screen-head"><span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span><h1 class="title">ZOMBIE <em>BLASTER</em></h1></div>
-        <div class="screen-join">
-          ${w?.password ? `<div class="screen-qr">${qrSvg(wifiQrText(w.ssid, w.password), 240)}<b>${t('① สแกนต่อ WiFi')}</b><span>${esc(w.ssid)}</span></div>` : ''}
-          <div class="screen-qr">${qrSvg(join, 240)}<b>${t('② สแกนเปิดเกม')}</b><span>${esc(join)}</span></div>
-        </div>
-        <div class="panel screen-board" id="screen-board">${slides[0]}</div>
-        ${slides.length > 1 ? `<div class="screen-dots" id="screen-dots">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
-        <p class="muted small center">${t('เล่นจบแล้ว QR การ์ดผลคะแนนจะขึ้นที่จอนี้ สแกนด้วยมือถือที่มีอินเทอร์เน็ต (ปิด WiFi สนามก่อนสแกน)')}
-          · <button class="linklike" id="screen-exit" type="button">${t('ออกจากโหมดจอ')}</button></p>
+      const beat = this.beat();
+      const modes = [
+        ['target', 'SOLO', t('เล่นคนเดียว'), t('ยิงให้ไว ไต่อันดับ')],
+        ['flame', 'DUEL', t('ดวล 2 คน'), t('เป้าเดียวกัน ใครไวกว่าชนะ')],
+        ['clock', 'IPSC', 'IPSC test speed', t('เคลียร์ทุกเป้า จับเวลา')],
+      ];
+      return `<div class="attract">
+        <section class="at-main">
+          <div class="at-head">
+            <span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span>
+            <h1 class="title at-title">ZOMBIE <em>BLASTER</em></h1>
+          </div>
+          <div class="at-stage">
+            <div class="at-fig figure">${figureSvg(ATTRACT_LANE)}<div class="ar-pops" id="at-pops" aria-hidden="true"></div></div>
+            <div class="at-info">
+              <div class="at-beat">
+                <span class="eyebrow">${icon('flame')} SCORE TO BEAT</span>
+                ${
+                  beat
+                    ? `<b class="num">${Stats.value(beat.row)}</b>
+                       <span class="at-beat-who">${icon('crown')}${nameOf(beat.row)}</span>
+                       <small>${Stats.categoryLabel(beat.cat)} · ${periodName(beat.period)}</small>`
+                    : `<b>${t('ว่างอยู่!')}</b><small>${t('ยังไม่มีใครทำสถิติ เป็นคนแรกเลย')}</small>`
+                }
+              </div>
+              <div class="at-modes">${modes
+                .map(([ic, tag, name, sub]) => `<div class="at-mode">${icon(ic)}<span><small>${tag}</small><b>${name}</b><span>${sub}</span></span></div>`)
+                .join('')}</div>
+            </div>
+          </div>
+          <div class="at-cta"><b>${t('พร้อมยิงหรือยัง?')}</b><span>${t('แจ้งพนักงานเพื่อเริ่มเล่น')}</span></div>
+        </section>
+        <aside class="at-aside">
+          <div class="panel at-board">
+            <div id="screen-board" class="screen-board">${slides[0]}</div>
+            ${slides.length > 1 ? `<div class="screen-dots" id="screen-dots">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
+            <div class="at-slide-bar"><i id="at-slide-fill" style="animation-duration:${SLIDE_MS}ms"></i></div>
+          </div>
+          <div class="panel at-levels">
+            <span class="eyebrow">${icon('trophy')} ${t('เล่นสะสมแต้ม ไต่แรงก์')}</span>
+            <div class="at-lv">${Progress.LEVELS.map((l) => `<span>${levelEmblem(l, 'md')}<b>${l.name}</b><small class="num">${l.min}+</small></span>`).join('')}</div>
+          </div>
+          <div class="panel at-how">
+            <span class="eyebrow">${icon('target')} ${t('วิธีเล่น')}</span>
+            <ol>
+              <li><b>1</b><span>${t('แจ้งพนักงาน เลือกโหมด ชำระเงิน')}</span></li>
+              <li><b>2</b><span>${t('ไฟติดตรงไหน ยิงตรงนั้น ยิ่งไวยิ่งได้แต้ม')}</span></li>
+              <li><b>3</b><span>${t('สแกน QR บนจอนี้ รับการ์ดผล แชร์ท้าเพื่อน')}</span></li>
+            </ol>
+          </div>
+          <div class="panel at-join">
+            ${w?.password ? `<div class="screen-qr">${qrSvg(wifiQrText(w.ssid, w.password), 160)}<b>${t('① สแกนต่อ WiFi')}</b><span>${esc(w.ssid)}</span></div>` : ''}
+            <div class="screen-qr">${qrSvg(join, 160)}<b>${w?.password ? t('② สแกนเปิดเกม') : t('สแกนเปิดเกม')}</b><span>${esc(join)}</span></div>
+            <p class="small">${t('ดูเกมสด อันดับ และการ์ดผลคะแนนบนมือถือ')}</p>
+          </div>
+        </aside>
+        ${this.tickerHtml()}
+        <button class="linklike at-exit" id="screen-exit" type="button">${t('ออกจากโหมดจอ')}</button>
       </div>`;
     },
     mount(root) {
@@ -4568,19 +5118,87 @@
         document.exitFullscreen?.().catch(() => {});
         go('home');
       });
+      // The big screen's idle page also shows on #home (render() swaps it in).
+      const idle = () => document.body.dataset.route === 'screen';
       // Idle: the boards take turns, so people walking past see names and want theirs up.
       clearInterval(this.timer);
       let at = 0;
       this.timer = setInterval(() => {
-        // The big screen's idle page also shows on #home (render() swaps it in).
-        if (document.body.dataset.route !== 'screen') return clearInterval(this.timer);
+        if (!idle()) return clearInterval(this.timer);
         const slides = this.slides();
         at = (at + 1) % slides.length;
         const board = $('#screen-board');
         if (board) board.innerHTML = slides[at];
         $$('#screen-dots i').forEach((d, i) => d.classList.toggle('on', i === at));
-      }, 9000);
-      if (!S.history) Stats.load().then(() => document.body.dataset.route === 'screen' && render());
+        const fill = $('#at-slide-fill');
+        if (fill) {
+          fill.style.animation = 'none';
+          void fill.offsetWidth;
+          fill.style.animation = '';
+        }
+      }, SLIDE_MS);
+      // The attract mannequin: a spot lights, gets shot, the points pop up.
+      clearInterval(this.shotTimer);
+      this.shotTimer = setInterval(() => {
+        if (!idle()) return clearInterval(this.shotTimer);
+        this.attractShot();
+      }, ATTRACT_SHOT_MS);
+      if (!S.history) Stats.load().then(() => idle() && render());
+    },
+    attractShot() {
+      const zone = Math.floor(Math.random() * ZONES.length);
+      const plates = $$(`.at-fig .zone[data-zone="${zone}"]`);
+      const ret = $(`#ret-${ATTRACT_LANE}`);
+      if (!plates.length || !ret) return;
+      const c = zoneCenter(zone);
+      ret.setAttribute('transform', `translate(${c.x} ${c.y})`);
+      ret.classList.add('on');
+      plates.forEach((p) => p.classList.add('lit'));
+      setTimeout(() => {
+        plates.forEach((p) => p.classList.replace('lit', 'hit'));
+        ret.classList.remove('on');
+        const layer = $('#at-pops');
+        if (layer) {
+          const box = layer.getBoundingClientRect();
+          const z = plates[0].getBoundingClientRect();
+          const points = S.hello?.game?.zone_points?.[zone];
+          const pop = document.createElement('div');
+          pop.className = `ar-pop hit ${zone === 0 ? 'big' : ''}`;
+          pop.style.left = `${z.left - box.left + z.width / 2}px`;
+          pop.style.top = `${z.top - box.top + z.height / 2}px`;
+          pop.innerHTML = `<b>${points != null ? `+${points}` : '✓'}</b><span>${zone === 0 ? 'HEADSHOT' : esc(zoneName(zone))}</span>`;
+          pop.addEventListener('animationend', () => pop.remove());
+          layer.replaceChildren(pop);
+        }
+        setTimeout(() => plates.forEach((p) => p.classList.remove('hit')), 350);
+      }, 300 + Math.random() * 500);
+    },
+    // The best result of this week on the most played board (all time if the week has
+    // none yet): what the next player has to beat.
+    beat() {
+      const cats = Stats.categories().filter((c) => !Stats.timed(c));
+      for (const period of ['week', 'all']) {
+        for (const cat of cats) {
+          const row = Stats.periodBoard(cat, period)[0];
+          if (row) return { cat, row, period };
+        }
+      }
+      return null;
+    },
+    // The last finished games running along the bottom, best player of each.
+    tickerHtml() {
+      const games = (S.history ?? []).filter((g) => g.ended === 'finished' && !g.test).slice(-12).reverse();
+      const items = games
+        .map((g) => {
+          const best = g.players.map((p) => Stats.rowOf(g, p)).sort((a, b) => Stats.compare(a, b))[0];
+          if (!best) return '';
+          const grade = best.time_ms == null ? gradeBadge(Stats.grade(best)) : '';
+          return `<span class="at-tick">${grade}<b>${nameOf(best)}</b><span class="num">${Stats.valueText(best)}</span><small>${Stats.categoryLabel(Stats.categoryOf(g))}</small></span>`;
+        })
+        .join('');
+      if (!items) return '';
+      // Twice in a row so the loop has no gap; the speed stays the same however many.
+      return `<div class="at-ticker" aria-hidden="true"><div class="at-track" style="animation-duration:${games.length * 6}s">${items}${items}</div></div>`;
     },
     SLIDE_TOP: 5,
     // What the idle screen cycles through: today's king, this week's points, this week's
@@ -4619,7 +5237,8 @@
   // From home (cloud): the private link #me/<key>, which the page then remembers.
   Views.me = {
     html() {
-      return `<h1 class="page-title">${t('ประวัติของฉัน')}</h1>${CLOUD ? '' : historyTabs('me')}<div id="me-body" class="stack">${loading()}</div>`;
+      // From home the cards this phone scanned come first: guests have nothing else.
+      return `<h1 class="page-title">${t('ประวัติของฉัน')}</h1>${historyTabs('me')}<div class="stack">${CLOUD ? CardBook.html() : ''}<div id="me-body" class="stack">${loading()}</div></div>`;
     },
     async mount(root) {
       const box = $('#me-body', root);
@@ -4627,7 +5246,7 @@
       if (CLOUD) {
         const key = routeParam() || saved.get('cloudMember', null)?.key;
         if (!key) {
-          box.innerHTML = `<div class="panel"><p class="muted">${t('เปิดลิงก์ "ดูจากบ้าน" จากหน้าประวัติของฉันที่สนาม แล้วหน้านี้จะจำไว้ให้')}</p></div>`;
+          box.innerHTML = `<div class="panel stack-sm"><b>⭐ ${t('สมาชิก')}</b><p class="muted small">${t('เปิดลิงก์ "ดูจากบ้าน" จากหน้าประวัติของฉันที่สนาม แล้วหน้านี้จะจำไว้ให้')}</p></div>`;
           return;
         }
         who = { key };
@@ -4681,11 +5300,12 @@
       const lv = Progress.level(rows.reduce((n, r) => n + Stats.points(r), 0));
       const have = new Set(Progress.badges(rows.map((r) => ({ ...r, record: records.has(r.id) }))).map((b) => b.id));
       const progress = `<div class="panel stack-sm">
-          <div class="row level-row">${levelChip(lv)}<b class="num">${lv.points}</b><span class="muted">${t('แต้มสะสม')}</span></div>
+          <div class="row level-row">${levelEmblem(lv, 'lg')}<div class="stack-sm">${levelChip(lv, false)}<span><b class="num">${lv.points}</b> <span class="muted">${t('แต้มสะสม')}</span></span></div></div>
           ${levelBar(lv)}
           <span class="eyebrow">${t('เหรียญ {n}/{total}', { n: have.size, total: Progress.BADGES.length })}</span>
           <div class="badge-shelf">${Progress.BADGES.map((b) => badgeHtml(b, have.has(b.id))).join('')}</div>
-        </div>`;
+        </div>
+        ${levelLadderBox(lv)}`;
       const switcher =
         !CLOUD && S.members.length > 1
           ? `<div class="chips compact">${S.members
@@ -5041,7 +5661,7 @@
         root.innerHTML = `<h1 class="page-title">${t('ไม่พบเกมนี้')}</h1><p class="muted">${t('มือถือต้องต่อ WiFi ของสนามจึงจะเปิดการ์ดได้')}</p>`;
         return;
       }
-      await showCard(root, g, true);
+      await showCard(root, g);
     },
   };
 
@@ -5054,7 +5674,7 @@
         root.innerHTML = `<h1 class="page-title">${t('ลิงก์การ์ดไม่ถูกต้อง')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
         return;
       }
-      await showCard(root, g, false);
+      await showCard(root, g, routeParam());
     },
   };
 
@@ -5094,29 +5714,78 @@
     },
   };
 
-  async function showCard(root, g, withDetail) {
-    {
-      const canvas = await renderCard(g);
-      const url = canvas.toDataURL('image/png');
-      const file = `target-range-${g.id}.png`;
-      root.innerHTML = `
-        <h1 class="page-title">${t('การ์ดผลการเล่น')}</h1>
-        <img class="card-img" src="${url}" alt="${t('สรุปผลเกม #{id}', { id: g.id })}">
-        <p class="muted small" style="text-align:center">${t('กดค้างที่รูปเพื่อบันทึกลงเครื่อง หรือใช้ปุ่มด้านล่าง')}</p>
+  // The card a player gets after scanning: the image to save or share, a dare to send a
+  // friend, and how to see it again from home. Opening it keeps it in CardBook.
+  // data: the card link's data when the card came from one (#r/<data>).
+  async function showCard(root, g, data) {
+    CardBook.add(g, data);
+    const canvas = await renderCard(g);
+    if (!root.isConnected) return;
+    const url = canvas.toDataURL('image/png');
+    const file = `zombie-blaster-${g.id}.png`;
+    const dare = Dare.rowOf(g);
+    // At the range (hub Wi-Fi) the same card on the public site, to open later on mobile data.
+    const webLink = CLOUD || DEMO ? '' : CardLink.publicBase() ? CardLink.url(g) : '';
+    const keep = CLOUD
+      ? `<p class="muted small">${t('เก็บการ์ดนี้ไว้ในมือถือเครื่องนี้แล้ว กลับบ้านแล้วเปิดเว็บนี้ ไปที่ ประวัติ › การ์ดของฉัน ก็เจอ')}</p>
+         <div class="row">
+           <a class="btn small" href="#me">${icon('history')} ${t('การ์ดของฉัน')}</a>
+           <a class="btn small ghost" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>
+           ${Install.available() ? `<button class="btn small ghost" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
+         </div>`
+      : webLink
+        ? `<p class="muted small">${t('ลิงก์นี้เปิดด้วยเน็ตมือถือได้ทุกที่ กดเปิดแล้วการ์ดจะเก็บไว้ใน ประวัติ › การ์ดของฉัน บนเว็บ')}</p>
+           <div class="row">
+             <a class="btn small" href="${esc(webLink)}" target="_blank" rel="noopener">${t('เปิดบนเว็บ (เน็ตมือถือ)')}</a>
+             <button class="btn small ghost" type="button" id="copy-card">${t('คัดลอกลิงก์')}</button>
+             <a class="btn small ghost" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>
+           </div>`
+        : `<p class="muted small">${t('บันทึกรูปเก็บไว้ หรือดูรายละเอียดเกมได้ที่ ประวัติ')}</p>
+           <a class="btn small ghost" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>`;
+    root.innerHTML = `
+      <h1 class="page-title">${t('การ์ดผลการเล่น')}</h1>
+      <p class="muted">${Stats.categoryLabel(Stats.categoryOf(g))}${g.ts ? ` · ${fmtDate(g.ts)}` : ''}</p>
+      <img class="card-img" src="${url}" alt="${t('สรุปผลเกม #{id}', { id: g.id })}">
+      <p class="muted small center">${t('กดค้างที่รูปเพื่อบันทึกลงเครื่อง หรือใช้ปุ่มด้านล่าง')}</p>
+      <div class="stack">
         <div class="row two-btn">
           <a class="btn primary" href="${url}" download="${file}">${icon('download')} ${t('บันทึกรูป')}</a>
-          <button class="btn" type="button" id="share-btn" hidden>${icon('share')} ${t('แชร์')}</button>
+          <button class="btn" type="button" id="share-btn" hidden>${icon('share')} ${t('แชร์รูป')}</button>
         </div>
-        ${withDetail ? `<a class="btn ghost block" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>` : ''}`;
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        const shareFile = new File([blob], file, { type: 'image/png' });
-        if (!navigator.canShare?.({ files: [shareFile] })) return;
-        const btn = $('#share-btn', root);
-        btn.hidden = false;
-        btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'Zombie Blaster' }).catch(() => {}));
-      });
-    }
+        ${
+          dare
+            ? `<div class="panel challenge-panel stack-sm card-dare">
+                 <span class="eyebrow">${icon('flame')} ${t('ท้าเพื่อน')}</span>
+                 <b>${t('{name} ทำได้ {score} · ใครกล้ามาล้มสถิติ?', { name: nameOf(dare), score: Stats.valueText(dare) })}</b>
+                 <span class="muted small">${t('ส่งลิงก์ให้เพื่อนทาง LINE หรือแชทไหนก็ได้ เพื่อนมาที่สนามแล้วกดรับคำท้า ระบบตั้งโหมดให้เหมือนรอบนี้')}</span>
+                 <button class="btn primary block" type="button" id="dare-btn">${icon('swords')} ${t('ส่งคำท้าให้เพื่อน')}</button>
+               </div>`
+            : ''
+        }
+        <div class="panel stack-sm card-keep">
+          <b>${icon('history')} ${t('ดูย้อนหลังได้ทุกเมื่อ')}</b>
+          ${keep}
+        </div>
+      </div>`;
+    bindDare(root, g);
+    $('#install-icon', root)?.addEventListener('click', () => Install.run());
+    $('#copy-card', root)?.addEventListener('click', () =>
+      navigator.clipboard?.writeText(webLink).then(
+        () => toast(t('คัดลอกลิงก์แล้ว'), 'ok'),
+        () => Dialog.prompt(t('คัดลอกลิงก์นี้'), { value: webLink, ok: t('ปิด') }),
+      ) ?? Dialog.prompt(t('คัดลอกลิงก์นี้'), { value: webLink, ok: t('ปิด') }),
+    );
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const shareFile = new File([blob], file, { type: 'image/png' });
+      if (!navigator.canShare?.({ files: [shareFile] })) return;
+      const btn = $('#share-btn', root);
+      if (!btn) return;
+      btn.hidden = false;
+      // Sharing the picture carries the dare link along, so a friend can take it up.
+      const text = dare ? `${Dare.text(dare)} ${Dare.url(dare)}` : 'ZOMBIE BLASTER';
+      btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'ZOMBIE BLASTER', text }).catch(() => {}));
+    });
   }
 
   // ------------------------------------------------------------------ backup / restore
@@ -5490,14 +6159,30 @@
               </div>
               <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
               <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
-              ${DIFFICULTY.map(
-                (d, i) => `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที · ไฟแต่ละเป้าติดนานกี่มิลลิวินาที</span>
-                  <div class="grid-2">
-                    <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
-                    <input type="number" min="300" max="20000" id="act-${i}" required>
-                  </div>
-                  <p class="muted small" id="pace-${i}"></p></div>`,
+              ${DIFFICULTY.map((d, i) =>
+                i === HARD
+                  ? `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที (ไฟติดนานเท่าไรตั้งที่ "ยาก: ไฟสุ่ม" ด้านล่าง)</span>
+                      <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
+                      <p class="muted small" id="pace-${i}"></p></div>`
+                  : `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที · ไฟแต่ละเป้าติดนานกี่มิลลิวินาที</span>
+                      <div class="grid-2">
+                        <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
+                        <input type="number" min="300" max="20000" id="act-${i}" required>
+                      </div>
+                      <p class="muted small" id="pace-${i}"></p></div>`,
               ).join('')}
+              <fieldset class="panel stack-sm hard-random">
+                <b>ยาก: ไฟสุ่ม (เดาไม่ได้ว่าไฟจะติดตอนไหน ติดจุดไหน ติดนานแค่ไหน)</b>
+                <p class="muted small">ระดับยากติดไฟแบบสุ่มเสมอ · ติดทีละ 1 หรือ 2 ดวงพร้อมกัน (ไม่เกิน 2) แต่ละดวงติดนานไม่เท่ากัน
+                  และเวลาที่ไฟดวงถัดไปจะติดก็สุ่ม (ไฟดับอย่างน้อย 1 วินาทีเสมอ) · จำนวนเป้าต่อเกมยังเท่าเดิมตามเป้าต่อนาทีของระดับยาก อันดับจึงยังยุติธรรม</p>
+                <div class="grid-2">
+                  <label class="field small">ไฟติดดวงเดียว ต่ำสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-min" required></label>
+                  <label class="field small">ไฟติดดวงเดียว สูงสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-max" required></label>
+                  <label class="field small">ติด 2 ดวงพร้อมกัน: แต่ละดวงติดไม่ต่ำกว่า (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-pair" required></label>
+                  <label class="field small">โอกาสที่ไฟจะติด 2 ดวงพร้อมกัน (%)<input type="number" min="0" max="100" step="1" id="hr-pct" required></label>
+                </div>
+                <p class="muted small" id="hr-preview"></p>
+              </fieldset>
               <p class="muted small">จำนวนเป้าในเกมขึ้นกับระดับและเวลาเล่นเท่านั้น ยิงเร็วหรือช้าก็ได้จำนวนเป้าเท่ากัน (ดวล: คนละเท่านี้ · คนเดียว: รวมทั้ง 2 หุ่น)
                 · ลูกค้าเห็นจำนวนเป้าก่อนจ่ายเงิน และรายการที่จ่ายแล้วจะเล่นตามกติกาตอนจ่าย
                 · ระหว่างเป้าแต่ละลูกต้องมีช่วงไฟดับอย่างน้อย ${MIN_GAP_MS / 1000} วินาที ไฟจึงติดได้นานสุด 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} มิลลิวินาที</p>
@@ -5730,9 +6415,11 @@
             wrong_penalty: Number($('#penalty').value),
             grace_ms: Number($('#grace').value),
             difficulty: DIFFICULTY.map((_, i) => ({
-              active_ms: Number($(`#act-${i}`).value),
+              // Hard: the longest a target stays lit, which the hub keeps equal to max_ms.
+              active_ms: i === HARD ? readHardRandom().max_ms : Number($(`#act-${i}`).value),
               targets_per_min: Number($(`#tpm-${i}`).value),
             })),
+            hard_random: readHardRandom(),
           },
         });
       });
@@ -6568,9 +7255,16 @@
         set('penalty', s.game.wrong_penalty);
         set('grace', s.game.grace_ms);
         s.game.difficulty.forEach((d, i) => {
-          set(`act-${i}`, d.active_ms);
+          if (i !== HARD) set(`act-${i}`, d.active_ms);
           set(`tpm-${i}`, d.targets_per_min);
         });
+        const hr = s.game.hard_random;
+        if (hr) {
+          set('hr-min', hr.min_ms / 1000);
+          set('hr-max', hr.max_ms / 1000);
+          set('hr-pair', hr.pair_min_ms / 1000);
+          set('hr-pct', hr.pair_pct);
+        }
         showPacePreview();
       }
       set('hw-lock', s.hardware.lockout_ms);

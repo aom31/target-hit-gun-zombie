@@ -41,6 +41,9 @@ jobs:
           node --check web/app.js
           node --check web/demo.js
 
+      - name: Check the hit sound list matches web/sounds/hits
+        run: python3 tools/hit_sounds.py --check
+
       - name: Check Firebase rules are valid JSON
         run: python3 -m json.tool firebase/database.rules.json > /dev/null
 

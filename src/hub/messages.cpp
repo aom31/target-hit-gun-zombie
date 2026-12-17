@@ -43,6 +43,8 @@ void gameSettings(JsonObject g, const GameSettings& s) {
     o["active_ms"] = d.activeMs;
     o["targets_per_min"] = d.targetsPerMin;
   }
+  // How the hard level lights (always at random): the setup page shows the ranges.
+  hardRandomToJson(g["hard_random"].to<JsonObject>(), s.hardRandom);
 }
 
 // Zones each mannequin plays (bit z = zone z), so every screen can grey out the rest.
