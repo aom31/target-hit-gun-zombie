@@ -45,7 +45,6 @@
   // Ranking page: the season-points board (every mode together) in place of a game mode.
   const POINTS = 0;
   const PERIODS = ['day', 'week', 'month', 'all'];
-  const POINT_RULES = 'เล่นจบ 1 เกม = 10 แต้ม · เกรด S +15 · A +10 · B +6 · C +3 · ชนะดวล +5 · IPSC เคลียร์ครบ = 20';
   // Targets a game shows (per player in a duel): the level's pace times the play
   // time, whatever the shooting speed. Same formula as targetCount() in lib/game/game_types.h.
   const targetCount = (level, seconds) => {
@@ -1248,10 +1247,7 @@
     if (route() === 'pay') Views.pay.update();
     if (route() === 'admin') Admin.renderOrders();
     if (route() === 'admin') Admin.renderStatus();
-    if (route() === 'home') {
-      const box = $('#my-order-link');
-      if (box) box.innerHTML = myOrder() ? `<a class="btn primary block" href="#pay">${t('กลับไปหน้าชำระเงิน')}</a>` : '';
-    }
+    syncOrderDock();
   }
 
   // ------------------------------------------------------------------ rankings and stats
@@ -1377,7 +1373,7 @@
       return this.bestEach(this.board(category, history).filter((r) => this.inPeriod(r, period)));
     },
     // Season points: one board for every mode. Playing earns them, playing well earns
-    // more (POINT_RULES says the same in words on the ranking page).
+    // more (rankInfoHtml and levelLadderHtml show the same on the ranking page).
     points(r) {
       if (r.category && this.timed(r.category)) return 20; // an IPSC run is only saved as finished when every target is out
       const bonus = { S: 15, A: 10, B: 6, C: 3, D: 0 }[this.grade(r)] ?? 0;
@@ -1783,6 +1779,25 @@
     Music.sync(); // stops when leaving the play screen
     $$('#tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === TABS[name]));
     VersionLock.sync();
+    syncOrderDock();
+  }
+
+  // This phone's open order rides above the tab bar on the browsing pages, like an
+  // ongoing order in a delivery app: seen from every page, in thumb reach, and the top of
+  // each page stays the page's own. Not where the order is already the subject (pay), where
+  // a bottom bar of its own sits (setup), nor in the game, the big screen or staff pages.
+  const DOCK_ROUTES = new Set(['home', 'ranking', 'challenge', 'dare', 'history', 'players', 'me', 'game', 'card', 'result']);
+  function syncOrderDock() {
+    const dock = $('#order-dock');
+    if (!dock) return;
+    const html = !S.kiosk && DOCK_ROUTES.has(document.body.dataset.route) ? orderNotice() : '';
+    const show = Boolean(html);
+    if (show && dock.innerHTML !== html) dock.innerHTML = html;
+    if (dock.hidden === show) dock.hidden = !show;
+    document.body.classList.toggle('has-dock', show);
+    // The demo's own bar sits where the dock would; stand on top of it.
+    const bar = document.body.classList.contains('demo') && $('.demo-bar');
+    if (bar) dock.style.setProperty('--demo-h', `${bar.offsetHeight}px`);
   }
 
   // ------------------------------------------------------------------ shared widgets
@@ -2433,6 +2448,30 @@
         <p class="muted small">${t('ระดับนับจากแต้มสะสมตลอดกาล ไม่รีเซ็ต ส่วนอันดับรายวัน/สัปดาห์/เดือนเริ่มนับใหม่ทุกรอบ · เกมที่หยุดก่อนหมดเวลาไม่ได้แต้ม')}</p>
       </div>`;
   }
+  // Top of the ranking page, seen on arrival: how season points come (Stats.points), the
+  // levels lifetime points lead to, and this phone's player on them. Open for the full ladder.
+  const rankInfoHtml = (lv) => `<details class="panel rk-info">
+      <summary>
+        <div class="ri-row">
+          <span class="ri-label">${icon('flame')} ${t('แต้มสะสม')}</span>
+          <span class="ri-chips">
+            <span class="pt">${t('จบเกม')} <b>+10</b></span>
+            <span class="pt g-s">S <b>+15</b></span><span class="pt g-a">A <b>+10</b></span><span class="pt g-b">B <b>+6</b></span><span class="pt g-c">C <b>+3</b></span>
+            <span class="pt duel">${t('ชนะดวล')} <b>+5</b></span>
+            <span class="pt ipsc">IPSC <b>20</b></span>
+          </span>
+        </div>
+        <div class="ri-row">
+          <span class="ri-label">${icon('trophy')} ${t('ระดับ')}</span>
+          <span class="ri-levels">${Progress.LEVELS.map(
+            (l, i) => `<span class="${lv && lv.idx === i ? 'here' : ''}" title="${l.name}">${levelEmblem(l, 'md')}<em>${l.name}</em><small class="num">${l.min}</small></span>`,
+          ).join('')}</span>
+        </div>
+        ${lv ? `<div class="ri-me">${levelChip(lv)}<span>${t('คุณมี {n} แต้ม', { n: lv.points })}</span>${levelBar(lv)}</div>` : ''}
+        <span class="ri-more">${t('แตะดูรายละเอียด')} ›</span>
+      </summary>
+      ${levelLadderHtml(lv)}
+    </details>`;
   // Folded: one row of every level with its points; open for the full ladder.
   const levelLadderBox = (lv, open = false) => `<details class="panel level-box" ${open ? 'open' : ''}>
       <summary><span class="lad-sum-title">${icon('trophy')} ${t('ระดับผู้เล่น')}</span>
@@ -2506,7 +2545,13 @@
   Views.home = {
     html() {
       const active = gameActive();
+      // What concerns this customer now comes first, above the logo: their game, their
+      // payment, who just overtook them.
       return `
+        <div class="home-alerts">
+          ${active ? `<a class="btn primary huge block pulse" href="#play">${t('กลับไปที่เกม')}</a>` : ''}
+          <div id="rivals"></div>
+        </div>
         <section class="hero">
           <svg class="hero-reticle" viewBox="0 0 200 200" aria-hidden="true">
             <circle cx="100" cy="100" r="92" class="r1"/><circle cx="100" cy="100" r="64" class="r2"/><circle cx="100" cy="100" r="34" class="r3"/>
@@ -2516,8 +2561,6 @@
           <h1 class="title">ZOMBIE<br><em>BLASTER</em></h1>
           <p class="tagline">${t('ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ')}</p>
         </section>
-        ${active ? `<a class="btn primary huge block pulse" href="#play">${t('กลับไปที่เกม')}</a>` : ''}
-        <div id="my-order-link">${myOrder() ? `<a class="btn primary block" href="#pay">${t('กลับไปหน้าชำระเงิน')}</a>` : ''}</div>
         <div class="mode-grid">
           <button class="mode" data-mode="1" type="button">
             <span class="mode-badge">${icon('target')}</span>
@@ -2537,7 +2580,6 @@
         </div>
         <p class="hint status-pill" id="node-hint"></p>
         <div id="how-to-box">${CLOUD ? '' : howToHtml()}</div>
-        <div id="rivals"></div>
         <div id="home-record">${loading()}</div>
         <div class="links">
           ${Install.available() ? `<button class="btn ghost small" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
@@ -2599,6 +2641,23 @@
   };
 
   // Under each mode on the home page: who plays, how long, and the lowest price.
+  // Home: this phone's open order as a small ticket (what, how much, where it stands) that
+  // leads back to the pay page. Empty when there is none.
+  function orderNotice() {
+    const o = myOrder();
+    if (!o) return '';
+    const ico = o.mode === IPSC ? 'clock' : o.mode === 2 ? 'swords' : 'target';
+    const what = o.mode === IPSC ? modeName(o.mode) : `${modeName(o.mode)} · ${t('{s} วิ', { s: o.duration_s })}`;
+    return `<a class="order-ticket ${o.paid ? 'paid' : 'due'}" href="#pay">
+        <span class="ot-ico">${icon(ico)}</span>
+        <span class="ot-text">
+          <span class="ot-state"><i></i>${o.paid ? t('จ่ายแล้ว · รอพนักงานเริ่มเกม') : t('รอชำระเงิน')}</span>
+          <b>${what}</b>
+        </span>
+        <span class="ot-go"><b class="num">${baht(o.total)}</b><small>${o.paid ? t('ดูรายการ') : t('ไปจ่าย')} ›</small></span>
+      </a>`;
+  }
+
   function modeMeta(mode) {
     const p = pricingOn() ? pricing() : null;
     const durs = durationsOffered();
@@ -4534,6 +4593,7 @@
           <span class="rk-reset">${icon('clock')} ${this.resetText(f.period)}</span>
           ${seg('period', PERIODS.map((p) => [p, periodName(p)]), f.period, 'rk-tabs')}
         </section>
+        <div id="rk-levels">${rankInfoHtml(null)}</div>
         <div class="rk-modes" data-group="mode">${modes
           .map(
             ([v, ic, label, sub]) => `<button class="rk-mode ${v === POINTS ? 'points' : ''}" type="button" data-v="${v}" aria-pressed="${v === f.mode}">
@@ -4551,9 +4611,8 @@
           }
           <div class="rk-seg" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
         </div>
-        <div id="board">${loading()}</div>
         <div id="rk-me"></div>
-        <div id="rk-levels"></div>`;
+        <div id="board">${loading()}</div>`;
     },
     async mount(root) {
       // The IPSC target counts come from the history.
@@ -4573,6 +4632,24 @@
         render();
       };
       for (const sel of ['.rk-hero', '.rk-modes', '#rank-filters', '#board']) $(sel, root).addEventListener('click', onPick);
+      // A long board: find a name, see more, jump to your own place.
+      this.q = '';
+      this.shown = RK_PAGE;
+      $('#board', root).addEventListener('input', (ev) => {
+        if (ev.target.id !== 'rk-q') return;
+        this.q = ev.target.value;
+        this.drawRows(root);
+      });
+      $('#board', root).addEventListener('click', (ev) => {
+        if (ev.target.closest('#rk-more')) {
+          this.shown += RK_PAGE;
+          this.drawRows(root);
+        }
+      });
+      $('#rk-me', root).addEventListener('click', (ev) => {
+        if (!ev.target.closest('#rk-find-me')) return;
+        $('#board .rk-list li.me', root)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
       await Stats.load();
       if (route() !== 'ranking') return;
       const f = this.filter();
@@ -4580,7 +4657,7 @@
       this.levels = new Map(Stats.pointsBoard('all').map((p) => [Stats.who(p), Progress.level(p.points)]));
       // Which levels there are and the points each takes, with this phone's player on it.
       const myLevel = [...this.mine()].map((k) => this.levels.get(k)).find(Boolean) ?? null;
-      $('#rk-levels', root).innerHTML = levelLadderBox(myLevel);
+      if (myLevel) $('#rk-levels', root).innerHTML = rankInfoHtml(myLevel);
       if (f.mode === POINTS) return this.drawPoints(root, f);
       const category = this.category(f);
       const board = Stats.membersOnly(Stats.periodBoard(category, f.period), f.members);
@@ -4614,6 +4691,7 @@
           extra: (r) => (timed ? '' : gradeBadge(Stats.grade(r), 'sm')),
         })}
         <p class="muted small rk-foot">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>${this.membersNote(f)}`;
+      this.drawRows(root);
       $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
       this.drawMe(root, board, {
         gap: (me, above) => (timed ? t('เร็วขึ้นอีก {gap}', { gap: Stats.gap(me, above) }) : t('อีก {n} แต้ม', { n: above.score - me.score + 1 })),
@@ -4624,9 +4702,8 @@
     drawPoints(root, f) {
       const board = Stats.membersOnly(Stats.pointsBoard(f.period), f.members);
       const box = $('#board', root);
-      const rules = `<div class="panel rk-rules"><b>${icon('trophy')} ${t('แต้มสะสมคิดยังไง')}</b><p class="muted small">${t(POINT_RULES)}</p></div>`;
       if (!board.length) {
-        box.innerHTML = this.empty(t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) }), '', f) + rules;
+        box.innerHTML = this.empty(t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) }), '', f);
         return;
       }
       box.innerHTML = `
@@ -4638,7 +4715,8 @@
           gap: (p, above) => `−${above.points - p.points}`,
           extra: () => '',
         })}
-        ${this.membersNote(f)}${rules}`;
+        ${this.membersNote(f)}`;
+      this.drawRows(root);
       this.drawMe(root, board, { gap: (me, above) => t('อีก {n} แต้ม', { n: above.points - me.points + 1 }), challenge: false });
     },
     empty(title, more, f) {
@@ -4679,21 +4757,55 @@
         })
         .join('')}</div>`;
     },
-    // Fourth place on (the podium has the first three).
-    rows(board, { href, value, sub, gap, extra }) {
+    // Fourth place on (the podium has the first three). Drawn into #rk-rows by drawRows:
+    // a page at a time, a name search over the whole board, and your own place with the
+    // players around it even when it is far down a board of thousands.
+    rows(board, opts) {
+      this.rowArgs = { board, opts };
+      if (board.length <= 3) return '';
+      return `<div class="rk-rows">
+          ${board.length > 10 ? `<input type="search" id="rk-q" class="rk-q" autocomplete="off" placeholder="${t('ค้นหาชื่อในอันดับ ({n} คน)', { n: board.length })}" value="${esc(this.q ?? '')}">` : ''}
+          <div id="rk-rows"></div>
+        </div>`;
+    },
+    rowHtml(r, i, { href, value, sub, gap, extra }, board, mine) {
+      const tier = i < 10 ? 'elite' : '';
+      return `<li class="${tier} ${mine.has(Stats.who(r)) ? 'me' : ''}"><a href="${href(r)}">
+          <span class="rk-rank num">${i + 1}</span>${this.avatar(r)}
+          <span class="nm">${starName(r)}<small>${this.levelOf(r)} ${sub(r)}</small></span>
+          ${extra(r)}<span class="rk-val"><b class="num pts">${value(r)}</b>${i > 0 ? `<small class="rk-gap num">${gap(r, board[i - 1])}</small>` : ''}</span></a></li>`;
+    },
+    drawRows(root) {
+      const box = $('#rk-rows', root);
+      if (!box || !this.rowArgs) return;
+      const { board, opts } = this.rowArgs;
       const mine = this.mine();
-      const rest = board.slice(3, 50);
-      if (!rest.length) return '';
-      return `<ol class="rk-list">${rest
-        .map((r, k) => {
-          const i = k + 3;
-          const tier = i < 10 ? 'elite' : '';
-          return `<li class="${tier} ${mine.has(Stats.who(r)) ? 'me' : ''}"><a href="${href(r)}">
-              <span class="rk-rank num">${i + 1}</span>${this.avatar(r)}
-              <span class="nm">${starName(r)}<small>${this.levelOf(r)} ${sub(r)}</small></span>
-              ${extra(r)}<span class="rk-val"><b class="num pts">${value(r)}</b><small class="rk-gap num">${gap(r, board[i - 1])}</small></span></a></li>`;
-        })
-        .join('')}</ol>`;
+      const q = (this.q ?? '').trim().toLowerCase();
+      let items;
+      if (q) {
+        items = board.map((_, i) => i).filter((i) => playerName(board[i].name ?? '').toLowerCase().includes(q)).slice(0, RK_PAGE);
+      } else {
+        const end = Math.min(board.length, this.shown ?? RK_PAGE);
+        items = [];
+        for (let i = 3; i < end; i++) items.push(i);
+        // Your place beyond this page: a gap, then you with two either side.
+        const me = board.findIndex((r) => mine.has(Stats.who(r)));
+        if (me >= end) {
+          items.push('gap');
+          for (let i = Math.max(end, me - 2); i <= Math.min(board.length - 1, me + 2); i++) items.push(i);
+        }
+      }
+      const list = items
+        .map((i) => (i === 'gap' ? `<li class="rk-gap-row" aria-hidden="true">⋮</li>` : this.rowHtml(board[i], i, opts, board, mine)))
+        .join('');
+      const end = Math.min(board.length, this.shown ?? RK_PAGE);
+      box.innerHTML = q && !items.length
+        ? `<p class="muted center">${t('ไม่พบชื่อนี้ในอันดับ')}</p>`
+        : `<ol class="rk-list">${list}</ol>${
+            !q && board.length > end
+              ? `<button class="btn ghost block" type="button" id="rk-more">${t('ดูอันดับ {a}–{b}', { a: end + 1, b: Math.min(board.length, end + RK_PAGE) })}</button>`
+              : ''
+          }`;
     },
     // Pinned bar: where you stand and the gap to the next place.
     drawMe(root, board, { gap, challenge }) {
@@ -4709,7 +4821,7 @@
       const me = board[i];
       const above = board[i - 1];
       box.innerHTML = `<div class="rk-me-bar">
-          <span class="rk-rank num">${i + 1}</span>
+          <button class="rk-rank num" type="button" id="rk-find-me" title="${t('ดูตำแหน่งของฉันในตาราง')}">${i + 1}<small>/${board.length}</small></button>
           <span class="nm"><b>${t('คุณ')} · ${starName(me)} ${this.levelOf(me)}</b><small>${
             above ? t('{gap} จะแซง {name}', { gap: gap(me, above), name: starName(above) }) : t('คุณคืออันดับ 1! 👑')
           }</small></span>
@@ -4723,6 +4835,8 @@
       $('#rk-chase', box)?.addEventListener('click', () => setChallenge(above));
     },
   };
+
+  const RK_PAGE = 50; // ranking rows drawn at a time
 
   // ------------------------------------------------------------------ views: challenge
 
@@ -5295,17 +5409,50 @@
     async mount(root) {
       await Stats.load();
       if (route() !== 'players') return;
-      const players = Stats.players();
-      $('#players-body', root).innerHTML = players.length
-        ? `<ol class="board-list">${players
+      this.players = Stats.players();
+      this.shown = RK_PAGE;
+      this.q = '';
+      const body = $('#players-body', root);
+      if (!this.players.length) {
+        body.innerHTML = `<div class="panel"><p class="muted">${t('ยังไม่มีผู้เล่น')}</p></div>`;
+        return;
+      }
+      const mine = Views.ranking.mine();
+      const me = this.players.findIndex((p) => mine.has(Stats.who(p)));
+      body.innerHTML = `
+        ${me >= 0 ? `<div class="rk-me-bar"><span class="rk-rank num">${me + 1}<small>/${this.players.length}</small></span><span class="nm"><b>${t('คุณ')} · ${starName(this.players[me])}</b><small>${t('{n} เกม', { n: this.players[me].games })}</small></span></div>` : ''}
+        ${this.players.length > 10 ? `<input type="search" id="pl-q" class="rk-q" autocomplete="off" placeholder="${t('ค้นหาชื่อ ({n} คน)', { n: this.players.length })}">` : ''}
+        <div id="pl-list"></div>
+        <p class="muted small">${t('เรียงตามคะแนนสูงสุดของแต่ละคน (ทุกโหมดรวมกัน) แตะชื่อเพื่อดูเกมที่ดีที่สุด')}</p>`;
+      $('#pl-q', root)?.addEventListener('input', (ev) => {
+        this.q = ev.target.value;
+        this.draw(root);
+      });
+      body.addEventListener('click', (ev) => {
+        if (!ev.target.closest('#pl-more')) return;
+        this.shown += RK_PAGE;
+        this.draw(root);
+      });
+      this.draw(root);
+    },
+    draw(root) {
+      const q = (this.q ?? '').trim().toLowerCase();
+      const mine = Views.ranking.mine();
+      const rows = this.players.map((p, i) => ({ p, i })).filter(({ p }) => !q || playerName(p.name ?? '').toLowerCase().includes(q));
+      const shown = rows.slice(0, q ? RK_PAGE : this.shown);
+      $('#pl-list', root).innerHTML = shown.length
+        ? `<ol class="board-list">${shown
             .map(
-              (p, i) => `<li><a href="#game/${p.best.id}">${rankChip(i + 1)}
+              ({ p, i }) => `<li class="${mine.has(Stats.who(p)) ? 'me' : ''}"><a href="#game/${p.best.id}">${rankChip(i + 1)}
                 <span class="nm">${starName(p)}<small>${t('{n} เกม', { n: p.games })} · ${t('แม่น {n}%', { n: p.shots ? Math.round((p.hits / p.shots) * 100) : 0 })}${p.wins ? ` · ${t('ชนะ {n}', { n: p.wins })}` : ''}</small></span>
                 <span class="num pts">${Stats.value(p.best)}</span></a></li>`,
             )
-            .join('')}</ol>
-           <p class="muted small">${t('เรียงตามคะแนนสูงสุดของแต่ละคน (ทุกโหมดรวมกัน) แตะชื่อเพื่อดูเกมที่ดีที่สุด')}</p>`
-        : `<div class="panel"><p class="muted">${t('ยังไม่มีผู้เล่น')}</p></div>`;
+            .join('')}</ol>${
+            !q && rows.length > shown.length
+              ? `<button class="btn ghost block" type="button" id="pl-more">${t('ดูเพิ่มอีก {n} คน', { n: Math.min(RK_PAGE, rows.length - shown.length) })}</button>`
+              : ''
+          }`
+        : `<p class="muted center">${t('ไม่พบชื่อนี้')}</p>`;
     },
   };
 
