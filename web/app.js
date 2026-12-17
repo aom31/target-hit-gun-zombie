@@ -151,6 +151,18 @@
   const { t, tHub, playerName } = window.I18N;
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  // Trusted UI text (from t()) with each space-separated phrase kept whole, so Thai lines
+  // break between phrases, not inside a word. A number stays with the word after it, and
+  // a "·" with the phrase before it. CSS: .ph.
+  const phrases = (s) => {
+    const out = [];
+    for (const w of String(s).split(' ')) {
+      const prev = out.at(-1);
+      if (prev != null && (/^[\d.,–-]+$/.test(prev.split(' ').at(-1)) || /^[·›]$/.test(w))) out[out.length - 1] = `${prev} ${w}`;
+      else out.push(w);
+    }
+    return out.map((w) => `<span class="ph">${w}</span>`).join(' ');
+  };
   const esc = (v) =>
     String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -2518,7 +2530,7 @@
         }),
       };
     }
-    return { above: null, text: t('คุณคือเจ้าของสถิติตลอดกาล 👑 รักษาไว้ให้ได้') };
+    return { above: null, text: phrases(t('คุณคือเจ้าของสถิติตลอดกาล 👑 รักษาไว้ให้ได้')) };
   }
 
   // The setup that plays a game again: same players, same rules.
@@ -2559,22 +2571,22 @@
           </svg>
           <span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span>
           <h1 class="title">ZOMBIE<br><em>BLASTER</em></h1>
-          <p class="tagline">${t('ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ')}</p>
+          <p class="tagline">${phrases(t('ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ'))}</p>
         </section>
         <div class="mode-grid">
           <button class="mode" data-mode="1" type="button">
             <span class="mode-badge">${icon('target')}</span>
-            <span class="mode-text"><small>SOLO</small><b>${t('เล่นคนเดียว')}</b><span>${t('ยิงหุ่นทั้ง 2 ตัว เป้าขึ้นพร้อมกันได้ 2 จุด')}</span>${modeMeta(1)}</span>
+            <span class="mode-text"><small>SOLO</small><b>${t('เล่นคนเดียว')}</b><span>${phrases(t('ยิงหุ่นทั้ง 2 ตัว เป้าขึ้นพร้อมกันได้ 2 จุด'))}</span>${modeMeta(1)}</span>
             ${icon('chevron', 'go')}
           </button>
           <button class="mode duel" data-mode="2" type="button">
             <span class="mode-badge">${icon('swords')}</span>
-            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${t('คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ')}</span>${modeMeta(2)}</span>
+            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${phrases(t('คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ'))}</span>${modeMeta(2)}</span>
             ${icon('chevron', 'go')}
           </button>
           <button class="mode ipsc" data-mode="${IPSC}" type="button">
             <span class="mode-badge">${icon('clock')}</span>
-            <span class="mode-text"><small>SPORT</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ')}</span>${modeMeta(IPSC)}</span>
+            <span class="mode-text"><small>SPORT</small><b>IPSC test speed</b><span>${phrases(t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ'))}</span>${modeMeta(IPSC)}</span>
             ${icon('chevron', 'go')}
           </button>
         </div>

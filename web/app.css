@@ -1549,3 +1549,33 @@ body.demo.has-dock .toasts { bottom: calc(240px + env(safe-area-inset-bottom, 0p
 @keyframes dock-in { from { transform: translate(-50%, 24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .order-dock { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .ot-state i { animation: none; } }
+
+/* ---------- polish pass: wrapping, alignment, breathing room ---------- */
+/* Lines break where they read best: no word left alone on the last line. */
+p, small, .muted, .tagline, .mode-text span, .how-to li, .gun-chips .chip.gun small, .lad-how li span { text-wrap: pretty; }
+h1, h2, h3 { text-wrap: balance; }
+/* segmented controls: equal slots, label centred */
+.rk-seg .chip { flex: 1 1 0; justify-content: center; text-align: center; white-space: nowrap; }
+.rk-seg[data-group="members"] .chip { flex: 0 0 auto; }
+/* ranking filters: shorter mode tiles so the board shows sooner */
+.rk-mode { padding: 8px 4px 7px; gap: 1px; }
+.rk-mode .ico { width: 21px; height: 21px; }
+.rk-mode[aria-pressed="true"] { transform: none; }
+.rk-sub { gap: 8px; }
+/* gun cards: price sits on the bottom line in every card */
+.gun-chips .chip.gun .gc-price { margin-top: auto; padding-top: 6px; }
+/* challenge: the dare buttons share the row evenly */
+.challenge-cat > .row:last-child { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 8px; }
+.challenge-cat > .row:last-child .btn { width: 100%; justify-content: center; padding: 0 8px; font-size: 13px; }
+/* game rows: title, then the date on its own line, the same in every card */
+.game-row > .row:first-child { flex-direction: column; align-items: flex-start; gap: 2px; }
+.game-row > .row:first-child .spacer { display: none; }
+.game-row > .row:first-child b { line-height: 1.3; }
+.hp-line + .hp-line { padding-top: 6px; border-top: 1px dashed var(--line); }
+/* notes under lists get room to breathe */
+.board-list + p, .list + p, #pl-list + p, .rk-rows + p, .game-list + p { margin-top: 12px; }
+.history-tabs .chip { font-size: 13.5px; }
+body { text-wrap: pretty; }
+/* Thai has no spaces between words, so a browser may break a line inside one
+   ("ตลอด|กาล"). phrases() wraps each space-separated phrase: lines break between them. */
+.ph { white-space: nowrap; }
