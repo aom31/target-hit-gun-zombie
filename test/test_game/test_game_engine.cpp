@@ -147,6 +147,305 @@ uint32_t startIpsc(const StartRequest& req) {
   return t;
 }
 
+// ---------------------------------------------------------------- hard level, random lights
+
+// Every target a random-hard game lights, watched from the listener's LED calls.
+struct RandomTarget {
+  uint8_t lane;
+  uint8_t zone;
+  uint32_t on;
+  uint32_t off = 0;
+};
+struct RandomGame {
+  std::vector<RandomTarget> targets;
+  uint8_t mostLitAtOnce = 0;   // per player
+  uint32_t endsAt = 0;
+};
+
+// Plays a whole game; hitAfterMs < 0 never shoots. Watches the snapshot every 10 ms.
+// jitterMs > 0: ticks come 1..jitterMs ms apart at random, like a busy hub loop.
+RandomGame playRandom(const StartRequest& req, int32_t hitAfterMs, uint32_t jitterMs = 0) {
+  RandomGame g;
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(req, 0)));
+  uint8_t was[kLaneCount] = {0, 0};
+  std::vector<size_t> open[kLaneCount][kZoneCount];
+  uint32_t jitter = req.seed | 1;
+  const auto step = [&]() -> uint32_t {
+    if (jitterMs == 0) return 10;
+    jitter ^= jitter << 13;
+    jitter ^= jitter >> 17;
+    jitter ^= jitter << 5;
+    return 1 + jitter % jitterMs;
+  };
+  for (uint32_t t = 0; engine->state() != GameState::Finished; t += step()) {
+    engine->tick(t);
+    const auto s = engine->snapshot(t);
+    if (s.endsAt) g.endsAt = s.endsAt;
+    for (uint8_t l = 0; l < kLaneCount; ++l) {
+      const uint8_t lit = s.lanes[l].litMask;
+      uint8_t n = 0;
+      for (uint8_t z = 0; z < kZoneCount; ++z) {
+        const bool on = lit & (1u << z);
+        const bool before = was[l] & (1u << z);
+        n += on;
+        if (on && !before) {
+          open[l][z].push_back(g.targets.size());
+          g.targets.push_back({l, z, t});
+        } else if (!on && before) {
+          g.targets[open[l][z].back()].off = t;
+        }
+        if (on && hitAfterMs >= 0 && t - g.targets[open[l][z].back()].on >= static_cast<uint32_t>(hitAfterMs)) {
+          engine->onHit(l, z, t, t);
+        }
+      }
+      if (req.mode == GameMode::Duel) g.mostLitAtOnce = n > g.mostLitAtOnce ? n : g.mostLitAtOnce;
+      was[l] = engine->snapshot(t).lanes[l].litMask;
+    }
+    if (req.mode != GameMode::Duel) {
+      const uint8_t n = static_cast<uint8_t>(__builtin_popcount(s.lanes[0].litMask) + __builtin_popcount(s.lanes[1].litMask));
+      g.mostLitAtOnce = n > g.mostLitAtOnce ? n : g.mostLitAtOnce;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(t < 700000, "game never finished");
+  }
+  return g;
+}
+
+StartRequest hardRequest(uint16_t seconds, uint32_t seed) {
+  StartRequest r = soloRequest(seconds);
+  r.difficulty = Difficulty::Hard;
+  r.useLane[1] = true;
+  r.seed = seed;
+  return r;
+}
+
+// Same number of targets as the fixed hard level (what is sold), one or two lit at a
+// time, each for its own time inside the ranges, and the game never runs out of time.
+void test_random_hard_keeps_the_target_count_and_the_ranges() {
+  const RandomLights rl = engine->settings().hardRandom;
+  int pairs = 0;
+  for (uint32_t seed = 1; seed <= 20; ++seed) {
+    for (int32_t hitAfter : {-1, 300}) {
+      const uint16_t seconds = seed % 2 ? 60 : 30;
+      const int expected = seconds == 60 ? 24 : 12;
+      tearDown();
+      setUp();
+      const RandomGame g = playRandom(hardRequest(seconds, seed), hitAfter);
+      TEST_ASSERT_EQUAL(expected, static_cast<int>(g.targets.size()));
+      TEST_ASSERT_EQUAL_UINT16(expected, listener->results.back().targets);
+      TEST_ASSERT_EQUAL_UINT16(expected, listener->results.back().targetsShown);
+      TEST_ASSERT_TRUE(g.mostLitAtOnce <= kMaxLitAtOnce);
+      const PlayerStats& p = listener->results.back().players[0];
+      TEST_ASSERT_EQUAL(expected, p.hits + p.misses);
+      if (hitAfter >= 0) TEST_ASSERT_EQUAL(expected, p.hits);  // 0.3 s: every one is hit in time
+      if (hitAfter >= 0) continue;
+      // Missing every one: each target is lit for its whole time (10 ms ticks).
+      for (size_t i = 0; i < g.targets.size(); ++i) {
+        const RandomTarget& t = g.targets[i];
+        TEST_ASSERT_TRUE_MESSAGE(t.off != 0 && t.off <= g.endsAt, "target still lit at the end");
+        bool together = false;
+        for (const RandomTarget& o : g.targets) together |= &o != &t && o.on == t.on;
+        const uint32_t lo = together ? rl.pairMinMs : rl.minMs;
+        const uint32_t hi = together ? rl.pairMaxMs() : rl.maxMs;
+        TEST_ASSERT_UINT32_WITHIN((hi - lo) / 2 + 10, (lo + hi) / 2, t.off - t.on);
+        if (together && i + 1 < g.targets.size() && g.targets[i + 1].on == t.on) ++pairs;
+      }
+    }
+  }
+  TEST_ASSERT_TRUE_MESSAGE(pairs > 20, "two at once almost never happened");
+}
+
+// The dark spell between turns is at least kMinGapMs, and its length varies.
+void test_random_hard_turns_come_at_unpredictable_moments() {
+  const RandomGame g = playRandom(hardRequest(120, 7), -1);
+  uint32_t lastOff = 0;
+  uint32_t shortest = UINT32_MAX;
+  uint32_t longest = 0;
+  for (size_t i = 0; i < g.targets.size(); ++i) {
+    const RandomTarget& t = g.targets[i];
+    if (i > 0 && t.on != g.targets[i - 1].on) {
+      const uint32_t dark = t.on - lastOff;
+      TEST_ASSERT_TRUE(dark >= kMinGapMs);
+      shortest = dark < shortest ? dark : shortest;
+      longest = dark > longest ? dark : longest;
+    }
+    lastOff = t.off > lastOff ? t.off : lastOff;
+  }
+  TEST_ASSERT_TRUE_MESSAGE(longest - shortest >= 500, "the dark spells all look the same");
+}
+
+// A duel's two players get the same zones at the same moments for the same times.
+void test_random_hard_duel_is_the_same_for_both_players() {
+  StartRequest r = duelRequest();
+  r.difficulty = Difficulty::Hard;
+  r.durationS = 60;
+  r.seed = 99;
+  const RandomGame g = playRandom(r, -1);
+  std::vector<RandomTarget> a, b;
+  for (const RandomTarget& t : g.targets) (t.lane == 0 ? a : b).push_back(t);
+  TEST_ASSERT_EQUAL(24, static_cast<int>(a.size()));
+  TEST_ASSERT_EQUAL(a.size(), b.size());
+  for (size_t i = 0; i < a.size(); ++i) {
+    TEST_ASSERT_EQUAL(a[i].zone, b[i].zone);
+    TEST_ASSERT_EQUAL_UINT32(a[i].on, b[i].on);
+    TEST_ASSERT_EQUAL_UINT32(a[i].off, b[i].off);
+  }
+  TEST_ASSERT_TRUE(g.mostLitAtOnce <= kMaxLitAtOnce);
+}
+
+// Hitting one of two lit targets leaves the other lit until its own time is up.
+void test_random_hard_hit_one_of_two_keeps_the_other() {
+  GameSettings s;
+  s.hardRandom.pairPct = 100;  // every turn lights two
+  TEST_ASSERT_TRUE(engine->setSettings(s));
+  StartRequest r = hardRequest(60, 3);
+  r.useLane[1] = false;  // both on one mannequin
+  const uint32_t t = startAndLight(r);
+  const uint8_t lit = engine->snapshot(t).lanes[0].litMask;
+  TEST_ASSERT_EQUAL(2, __builtin_popcount(lit));
+  const uint8_t z = static_cast<uint8_t>(__builtin_ctz(lit));
+  engine->onHit(0, z, t + 100, t + 100);
+  const auto after = engine->snapshot(t + 100);
+  TEST_ASSERT_EQUAL(static_cast<int>(LanePhase::Active), static_cast<int>(after.lanes[0].phase));
+  TEST_ASSERT_EQUAL(lit & ~(1u << z), after.lanes[0].litMask);
+  TEST_ASSERT_EQUAL(1, after.players[0].hits);
+}
+
+// The ranges must fit the hard pace (a target and its 1 s dark spell per slot), else the
+// rules can't be saved.
+void test_random_hard_ranges_must_fit_the_pace() {
+  GameSettings s;
+  s.hardRandom.maxMs = 1600;  // 24 a minute = 2.5 s each: 1.6 s + 1 s dark is too long
+  TEST_ASSERT_FALSE(engine->setSettings(s));
+  s = GameSettings{};
+  s.hardRandom.pairMinMs = 3500;  // a pair of 3.5–4.5 s takes 5.5 s: over two slots of 2.5 s
+  TEST_ASSERT_FALSE(engine->setSettings(s));
+  s.hardRandom.pairPct = 0;  // never two at once: the pair range doesn't matter
+  TEST_ASSERT_TRUE(engine->setSettings(s));
+  s = GameSettings{};
+  s.hardRandom.minMs = 1600;  // min above max
+  s.hardRandom.maxMs = 1500;
+  TEST_ASSERT_FALSE(engine->setSettings(s));
+}
+
+// fittedTo cuts ranges that are too long for a pace down until they fit, and leaves
+// ranges that fit alone. Every pace a level may have leaves room.
+void test_random_hard_ranges_fit_any_pace() {
+  const RandomLights def;
+  const RandomLights same = def.fittedTo(DifficultyTiming{1500, 24});
+  TEST_ASSERT_EQUAL_UINT32(def.minMs, same.minMs);
+  TEST_ASSERT_EQUAL_UINT32(def.maxMs, same.maxMs);
+  TEST_ASSERT_EQUAL_UINT32(def.pairMinMs, same.pairMinMs);
+  for (uint16_t tpm = kMinTargetsPerMin; tpm <= kMaxTargetsPerMin; ++tpm) {
+    const DifficultyTiming pace{300, tpm};
+    TEST_ASSERT_TRUE(pace.isValid());
+    for (const RandomLights& r : {def, RandomLights{2000, 9000, 4000, 100}, RandomLights{300, 300, 300, 0}}) {
+      const RandomLights f = r.fittedTo(pace);
+      TEST_ASSERT_TRUE_MESSAGE(f.isValid(pace), "fitted ranges still don't fit");
+      TEST_ASSERT_TRUE(f.maxMs <= r.maxMs && f.minMs <= f.maxMs);
+    }
+  }
+}
+
+// A paid order keeps its pace; if the admin made the hard pace faster meanwhile, the order
+// still plays at random, in ranges cut to fit the pace it was sold with.
+void test_random_hard_order_pace_keeps_random_lights() {
+  GameSettings s;
+  s.difficulty[2] = DifficultyTiming{1000, 30};  // 2 s a target; activeMs = maxMs as the hub keeps it
+  s.hardRandom = RandomLights{400, 1000, 1200, 40};
+  TEST_ASSERT_TRUE(engine->setSettings(s));
+  StartRequest r = hardRequest(60, 11);
+  r.timing = DifficultyTiming{2000, 20};  // sold at 20 a minute (3 s each)
+  const RandomGame slow = playRandom(r, -1);
+  TEST_ASSERT_EQUAL(20, static_cast<int>(slow.targets.size()));
+
+  tearDown();
+  setUp();
+  GameSettings wide;
+  wide.difficulty[2] = DifficultyTiming{1500, 24};
+  TEST_ASSERT_TRUE(engine->setSettings(wide));
+  StartRequest fast = hardRequest(60, 12);
+  fast.timing = DifficultyTiming{1000, 30};  // sold faster than the ranges allow: 2 s each
+  const RandomGame g = playRandom(fast, -1);
+  TEST_ASSERT_EQUAL(30, static_cast<int>(g.targets.size()));
+  bool together = false;
+  for (size_t i = 1; i < g.targets.size(); ++i) together |= g.targets[i].on == g.targets[i - 1].on;
+  TEST_ASSERT_TRUE_MESSAGE(together || g.targets.size() < 3, "no pair in a whole game");
+  for (const RandomTarget& t : g.targets) TEST_ASSERT_TRUE(t.off != 0 && t.off <= g.endsAt);
+}
+
+// Late ticks must not add up: with ranges right at the pace's limit (no time to spare)
+// and an uneven tick, every paid target is still lit, for its whole time, before the end.
+void test_random_hard_late_ticks_keep_every_target() {
+  GameSettings s;
+  s.hardRandom = RandomLights{1500, 1500, 1500, 0};  // 1.5 s + 1 s dark = the 2.5 s slot
+  TEST_ASSERT_TRUE(engine->setSettings(s));
+  for (uint32_t seed = 1; seed <= 10; ++seed) {
+    tearDown();
+    setUp();
+    TEST_ASSERT_TRUE(engine->setSettings(s));
+    const RandomGame g = playRandom(hardRequest(600, seed), -1, 20);
+    TEST_ASSERT_EQUAL(240, static_cast<int>(g.targets.size()));
+    const PlayerStats& p = listener->results.back().players[0];
+    TEST_ASSERT_EQUAL(240, p.misses);
+    for (const RandomTarget& t : g.targets) TEST_ASSERT_TRUE(t.off != 0 && t.off - t.on >= 1500);
+  }
+}
+
+// Pausing mid-turn freezes every lit target's time; resuming relights both of a pair.
+void test_random_hard_pause_resume_keeps_both_lit() {
+  GameSettings s;
+  s.hardRandom.pairPct = 100;
+  TEST_ASSERT_TRUE(engine->setSettings(s));
+  StartRequest r = hardRequest(60, 5);
+  r.useLane[1] = false;
+  const uint32_t t = startAndLight(r);
+  const uint8_t lit = engine->snapshot(t).lanes[0].litMask;
+  TEST_ASSERT_EQUAL(2, __builtin_popcount(lit));
+  engine->pause(t + 100);
+  runUntil(t + 110, t + 20000);  // a long pause: nothing may go out
+  TEST_ASSERT_EQUAL(0, engine->snapshot(t + 20000).players[0].misses);
+  listener->leds.clear();
+  TEST_ASSERT_TRUE(engine->resume(t + 20000));
+  uint8_t relit = 0;
+  for (const LedCall& c : listener->leds) {
+    if (c.lane == 0 && c.steady.color == LedColor::Green) relit |= c.zoneMask;
+  }
+  TEST_ASSERT_EQUAL(lit, relit);
+  TEST_ASSERT_EQUAL(lit, engine->snapshot(t + 20000).lanes[0].litMask);
+  // Both go out within the pair's longest time after the resume, not before the 100 ms lit.
+  runUntil(t + 20000, t + 20000 + s.hardRandom.pairMaxMs());
+  TEST_ASSERT_EQUAL(0, engine->snapshot(t + 20000 + s.hardRandom.pairMaxMs()).lanes[0].litMask & lit);
+  TEST_ASSERT_EQUAL(2, engine->snapshot(t + 20000 + s.hardRandom.pairMaxMs()).players[0].misses);
+}
+
+// A round that lands just after one of a pair went out still counts (grace), while the
+// other stays lit; a burst on the one just hit is ignored, not wrong.
+void test_random_hard_grace_and_burst_per_target() {
+  GameSettings s;
+  s.hardRandom.pairPct = 100;
+  TEST_ASSERT_TRUE(engine->setSettings(s));
+  StartRequest r = hardRequest(60, 8);
+  r.useLane[1] = false;
+  uint32_t t = startAndLight(r);
+  const uint8_t lit = engine->snapshot(t).lanes[0].litMask;
+  const uint8_t a = static_cast<uint8_t>(__builtin_ctz(lit));
+  const uint8_t b = static_cast<uint8_t>(31 - __builtin_clz(lit));
+  engine->onHit(0, a, t + 200, t + 200);           // hit a
+  engine->onHit(0, a, t + 260, t + 260);           // burst on a: ignored
+  auto snap = engine->snapshot(t + 260);
+  TEST_ASSERT_EQUAL(1, snap.players[0].hits);
+  TEST_ASSERT_EQUAL(0, snap.players[0].wrong);
+  TEST_ASSERT_EQUAL(1u << b, snap.lanes[0].litMask);
+  // Let b go out, then a round on it inside the grace window.
+  while (engine->snapshot(t).lanes[0].litMask != 0) engine->tick(t += 10);
+  TEST_ASSERT_EQUAL(1, engine->snapshot(t).players[0].misses);
+  engine->onHit(0, b, t + 50, t + 60);
+  snap = engine->snapshot(t + 60);
+  TEST_ASSERT_EQUAL(2, snap.players[0].hits);
+  TEST_ASSERT_EQUAL(0, snap.players[0].misses);
+  TEST_ASSERT_EQUAL(0, snap.players[0].wrong);
+}
+
 }  // namespace
 
 void setUp() {
@@ -578,12 +877,13 @@ void test_settings_locked_during_game_and_validated() {
 void test_gap_between_targets_is_at_least_one_second() {
   for (const auto& d : engine->settings().difficulty) TEST_ASSERT_TRUE(d.slotMs() >= d.activeMs + kMinGapMs);
   GameSettings s;
-  s.difficulty[2].activeMs = 2000;  // 24 a minute = 2.5 s each: 2 s lit leaves only 0.5 s
+  s.difficulty[1].activeMs = 2500;  // 20 a minute = 3 s each: 2.5 s lit leaves only 0.5 s
   TEST_ASSERT_FALSE(engine->setSettings(s));
 
-  // Measure real gaps on the hardest level, target out -> next target lit, missing every one.
+  // Measure real gaps on a fixed-time level (hard lights at random: its own test), target
+  // out -> next target lit, missing every one.
   StartRequest r = soloRequest(120);
-  r.difficulty = Difficulty::Hard;
+  r.difficulty = Difficulty::Normal;
   r.useLane[1] = true;
   TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 0)));
   uint32_t offAt = 0;
@@ -600,7 +900,7 @@ void test_gap_between_targets_is_at_least_one_second() {
       ++gaps;
     }
   }
-  TEST_ASSERT_EQUAL(47, gaps);  // 48 targets in 120 s, 47 gaps between them
+  TEST_ASSERT_EQUAL(39, gaps);  // 40 targets in 120 s, 39 gaps between them
 }
 
 // What the customer buys: the level and the play time decide the number of targets,
@@ -609,7 +909,7 @@ void test_target_count_is_fixed_by_level_and_time() {
   struct Case { GameMode mode; Difficulty level; uint16_t seconds; int expected; };
   const Case cases[] = {
       {GameMode::Solo, Difficulty::Easy, 30, 7},    {GameMode::Solo, Difficulty::Easy, 60, 15},
-      {GameMode::Solo, Difficulty::Normal, 30, 10}, {GameMode::Solo, Difficulty::Hard, 60, 24},
+      {GameMode::Solo, Difficulty::Normal, 30, 10},  // hard: test_random_hard_keeps_the_target_count_*
   };
   for (const Case& c : cases) {
     for (int32_t hitAfter : {-1, 100, 900}) {  // never shoots, very fast, slow
@@ -827,5 +1127,15 @@ int main(int, char**) {
   RUN_TEST(test_ipsc_stopped_early_counts_targets_left);
   RUN_TEST(test_restart_is_a_new_run_that_points_to_the_paid_game);
   RUN_TEST(test_sale_is_carried_into_the_result);
+  RUN_TEST(test_random_hard_keeps_the_target_count_and_the_ranges);
+  RUN_TEST(test_random_hard_turns_come_at_unpredictable_moments);
+  RUN_TEST(test_random_hard_duel_is_the_same_for_both_players);
+  RUN_TEST(test_random_hard_hit_one_of_two_keeps_the_other);
+  RUN_TEST(test_random_hard_ranges_must_fit_the_pace);
+  RUN_TEST(test_random_hard_ranges_fit_any_pace);
+  RUN_TEST(test_random_hard_order_pace_keeps_random_lights);
+  RUN_TEST(test_random_hard_late_ticks_keep_every_target);
+  RUN_TEST(test_random_hard_pause_resume_keeps_both_lit);
+  RUN_TEST(test_random_hard_grace_and_burst_per_target);
   return UNITY_END();
 }

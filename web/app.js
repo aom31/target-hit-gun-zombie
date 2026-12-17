@@ -64,15 +64,52 @@
   const MIN_GAP_MS = 1000; // lib/game/game_types.h kMinGapMs
   const MIN_TARGETS_PER_MIN = 6; // kMinTargetsPerMin
   const MAX_TARGETS_PER_MIN = 40; // kMaxTargetsPerMin
+  const HARD = 2; // Difficulty::Hard: always lit at random (hard_random)
 
   // Admin rules form: under each level, the targets every play time on the price list
   // gives, or why the values can't be saved.
+  // The hard level's random lights from the rules form (seconds in the form, ms on the wire).
+  function readHardRandom() {
+    const ms = (id) => Math.round(Number(document.getElementById(id)?.value) * 1000);
+    return {
+      min_ms: ms('hr-min'),
+      max_ms: ms('hr-max'),
+      pair_min_ms: ms('hr-pair'),
+      pair_pct: Number(document.getElementById('hr-pct')?.value),
+    };
+  }
+  // Same check as RandomLights::isValid (lib/game/game_types.h): the hard pace must leave
+  // each target its longest time plus the 1 s dark spell (a pair shares one dark spell).
+  function showHardRandomPreview() {
+    const out = document.getElementById('hr-preview');
+    if (!out) return;
+    const r = readHardRandom();
+    const tpm = Number(document.getElementById('tpm-2')?.value);
+    const slot = tpm > 0 ? Math.floor(60000 / tpm) : 0;
+    const pairMax = r.pair_min_ms + (r.max_ms - r.min_ms);
+    const need = Math.max(r.max_ms + MIN_GAP_MS, r.pair_pct ? Math.ceil((pairMax + MIN_GAP_MS) / 2) : 0);
+    const s = (ms) => (ms / 1000).toFixed(1);
+    if (!(r.min_ms >= 300 && r.max_ms <= 20000 && r.pair_min_ms >= 300 && r.pair_pct >= 0 && r.pair_pct <= 100)) {
+      out.textContent = 'เวลาต้องอยู่ระหว่าง 0.3–20 วินาที และโอกาสติด 2 ดวงต้องอยู่ระหว่าง 0–100%';
+    } else if (r.min_ms > r.max_ms) {
+      out.textContent = 'เวลาติดต่ำสุดต้องไม่มากกว่าสูงสุด';
+    } else if (pairMax > 20000) {
+      out.textContent = 'ตอนติด 2 ดวง ไฟติดนานได้ไม่เกิน 20 วินาที';
+    } else if (need > slot) {
+      out.textContent = `นานเกินไป: ระดับยาก ${tpm} เป้า/นาที ให้เวลาเป้าละ ${s(slot)} วิ (รวมไฟดับ 1 วิ) แต่ค่านี้ต้องใช้ ${s(need)} วิ · ลดเวลาติดสูงสุด, เวลาตอนติด 2 ดวง หรือลดเป้าต่อนาทีของระดับยาก`;
+    } else {
+      out.textContent = `ดวงเดียว: ติด ${s(r.min_ms)}–${s(r.max_ms)} วิ · ${r.pair_pct ? `2 ดวงพร้อมกัน (โอกาส ${r.pair_pct}%): แต่ละดวงติด ${s(r.pair_min_ms)}–${s(pairMax)} วิ และดับไม่พร้อมกัน` : 'ไม่ติด 2 ดวงพร้อมกัน'}`;
+    }
+  }
+
   function showPacePreview() {
+    showHardRandomPreview();
     [0, 1, 2].forEach((i) => {
       const out = document.getElementById(`pace-${i}`);
       if (!out) return;
       const tpm = Number(document.getElementById(`tpm-${i}`)?.value);
-      const active = Number(document.getElementById(`act-${i}`)?.value);
+      // Hard: the longest random light stands in for the fixed time (the hub keeps them equal).
+      const active = i === HARD ? readHardRandom().max_ms : Number(document.getElementById(`act-${i}`)?.value);
       const maxActive = tpm > 0 ? Math.floor(60000 / tpm) - MIN_GAP_MS : 0;
       if (!(tpm >= MIN_TARGETS_PER_MIN && tpm <= MAX_TARGETS_PER_MIN)) {
         out.textContent = `เป้าต่อนาทีต้องอยู่ระหว่าง ${MIN_TARGETS_PER_MIN}–${MAX_TARGETS_PER_MIN}`;
@@ -97,6 +134,7 @@
     const s = Math.max(0, Math.ceil(ms / 1000));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   };
+  const secs = (ms) => (ms / 1000).toFixed(1); // 1500 -> "1.5"
   const fmtSeconds = (ms) => (ms ? t('{s} วิ', { s: (ms / 1000).toFixed(2) }) : '–');
   // How good a mannequin's radio link is, from the hub's numbers (smoothed dBm, the last
   // minute's range and longest silence, drops since the hub started), with what to do.
@@ -2664,7 +2702,17 @@
       const diff = S.hello?.game?.difficulty ?? [];
       diff.forEach((d, i) => {
         const el = $(`#diff-info-${i}`, root);
-        if (el) el.textContent = t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: (d.active_ms / 1000).toFixed(1) });
+        // Hard lights at random (a hub from before that sends no hard_random: its fixed time).
+        const hr = i === HARD ? S.hello?.game?.hard_random : null;
+        if (el) {
+          el.textContent = hr
+            ? t(hr.pair_pct > 0 ? '{n} เป้า · ไฟสุ่ม {a}–{b} วิ · ติดพร้อมกันได้ 2 ดวง' : '{n} เป้า · ไฟสุ่ม {a}–{b} วิ', {
+                n: targetCount(i, seconds),
+                a: secs(hr.min_ms),
+                b: secs(hr.max_ms),
+              })
+            : t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: secs(d.active_ms) });
+        }
       });
     },
     mount(root) {
@@ -3417,7 +3465,8 @@
         const zone = Number(el.dataset.zone);
         const flash = S.flashes[`${lane}:${zone}`];
         const l = g.lanes?.[lane];
-        const lit = g.state === 'running' && (ipsc ? Boolean(l?.lit & (1 << zone)) : l?.phase === 'active' && l.target === zone);
+        // Every mode: the hub's lit mask (the hard level can light two zones at once).
+        const lit = g.state === 'running' && Boolean(l?.lit & (1 << zone));
         const flashing = flash && flash.until > nowPerf ? flash.kind : null;
         // IPSC: a first round stays lit (gold) and waits for the second.
         const tapped = ipsc && lit && (flashing === 'tap' || Boolean(l?.tapped & (1 << zone)));
@@ -3431,9 +3480,10 @@
         const ret = $(`#ret-${lane}`);
         if (!ret) continue;
         const l = g.lanes?.[lane];
-        const on = !ipsc && g.state === 'running' && l?.phase === 'active' && l.target >= 0;
+        const litZones = !ipsc && g.state === 'running' ? [0, 1, 2, 3, 4].filter((z) => l?.lit & (1 << z)) : [];
+        const on = litZones.length > 0;
         if (on) {
-          const c = zoneCenter(l.target);
+          const c = zoneCenter(litZones[0]);
           ret.setAttribute('transform', `translate(${c.x} ${c.y})`);
         }
         ret.classList.toggle('on', on);
@@ -3441,7 +3491,7 @@
         const call = $(`#call-${lane}`);
         if (call) {
           const left = ipsc && g.state === 'running' && laneUsed(lane) ? bits(l?.lit ?? 0) : 0;
-          const text = on ? `${l.target + 1} · ${zoneName(l.target)}` : left ? t('เหลือ {n} เป้า', { n: left }) : '';
+          const text = on ? litZones.map((z) => `${z + 1} · ${zoneName(z)}`).join(' + ') : left ? t('เหลือ {n} เป้า', { n: left }) : '';
           if (call.textContent !== text) call.textContent = text;
           call.classList.toggle('on', on || left > 0);
         }
@@ -5723,14 +5773,30 @@
               </div>
               <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
               <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
-              ${DIFFICULTY.map(
-                (d, i) => `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที · ไฟแต่ละเป้าติดนานกี่มิลลิวินาที</span>
-                  <div class="grid-2">
-                    <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
-                    <input type="number" min="300" max="20000" id="act-${i}" required>
-                  </div>
-                  <p class="muted small" id="pace-${i}"></p></div>`,
+              ${DIFFICULTY.map((d, i) =>
+                i === HARD
+                  ? `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที (ไฟติดนานเท่าไรตั้งที่ "ยาก: ไฟสุ่ม" ด้านล่าง)</span>
+                      <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
+                      <p class="muted small" id="pace-${i}"></p></div>`
+                  : `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที · ไฟแต่ละเป้าติดนานกี่มิลลิวินาที</span>
+                      <div class="grid-2">
+                        <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
+                        <input type="number" min="300" max="20000" id="act-${i}" required>
+                      </div>
+                      <p class="muted small" id="pace-${i}"></p></div>`,
               ).join('')}
+              <fieldset class="panel stack-sm hard-random">
+                <b>ยาก: ไฟสุ่ม (เดาไม่ได้ว่าไฟจะติดตอนไหน ติดจุดไหน ติดนานแค่ไหน)</b>
+                <p class="muted small">ระดับยากติดไฟแบบสุ่มเสมอ · ติดทีละ 1 หรือ 2 ดวงพร้อมกัน (ไม่เกิน 2) แต่ละดวงติดนานไม่เท่ากัน
+                  และเวลาที่ไฟดวงถัดไปจะติดก็สุ่ม (ไฟดับอย่างน้อย 1 วินาทีเสมอ) · จำนวนเป้าต่อเกมยังเท่าเดิมตามเป้าต่อนาทีของระดับยาก อันดับจึงยังยุติธรรม</p>
+                <div class="grid-2">
+                  <label class="field small">ไฟติดดวงเดียว ต่ำสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-min" required></label>
+                  <label class="field small">ไฟติดดวงเดียว สูงสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-max" required></label>
+                  <label class="field small">ติด 2 ดวงพร้อมกัน: แต่ละดวงติดไม่ต่ำกว่า (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-pair" required></label>
+                  <label class="field small">โอกาสที่ไฟจะติด 2 ดวงพร้อมกัน (%)<input type="number" min="0" max="100" step="1" id="hr-pct" required></label>
+                </div>
+                <p class="muted small" id="hr-preview"></p>
+              </fieldset>
               <p class="muted small">จำนวนเป้าในเกมขึ้นกับระดับและเวลาเล่นเท่านั้น ยิงเร็วหรือช้าก็ได้จำนวนเป้าเท่ากัน (ดวล: คนละเท่านี้ · คนเดียว: รวมทั้ง 2 หุ่น)
                 · ลูกค้าเห็นจำนวนเป้าก่อนจ่ายเงิน และรายการที่จ่ายแล้วจะเล่นตามกติกาตอนจ่าย
                 · ระหว่างเป้าแต่ละลูกต้องมีช่วงไฟดับอย่างน้อย ${MIN_GAP_MS / 1000} วินาที ไฟจึงติดได้นานสุด 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} มิลลิวินาที</p>
@@ -5963,9 +6029,11 @@
             wrong_penalty: Number($('#penalty').value),
             grace_ms: Number($('#grace').value),
             difficulty: DIFFICULTY.map((_, i) => ({
-              active_ms: Number($(`#act-${i}`).value),
+              // Hard: the longest a target stays lit, which the hub keeps equal to max_ms.
+              active_ms: i === HARD ? readHardRandom().max_ms : Number($(`#act-${i}`).value),
               targets_per_min: Number($(`#tpm-${i}`).value),
             })),
+            hard_random: readHardRandom(),
           },
         });
       });
@@ -6801,9 +6869,16 @@
         set('penalty', s.game.wrong_penalty);
         set('grace', s.game.grace_ms);
         s.game.difficulty.forEach((d, i) => {
-          set(`act-${i}`, d.active_ms);
+          if (i !== HARD) set(`act-${i}`, d.active_ms);
           set(`tpm-${i}`, d.targets_per_min);
         });
+        const hr = s.game.hard_random;
+        if (hr) {
+          set('hr-min', hr.min_ms / 1000);
+          set('hr-max', hr.max_ms / 1000);
+          set('hr-pair', hr.pair_min_ms / 1000);
+          set('hr-pct', hr.pair_pct);
+        }
         showPacePreview();
       }
       set('hw-lock', s.hardware.lockout_ms);

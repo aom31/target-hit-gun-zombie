@@ -300,6 +300,8 @@
     'เวลาเกม': 'Game time',
     'ความยาก': 'Difficulty',
     '{n} เป้า · ไฟ {s} วิ': '{n} targets · light {s}s',
+    '{n} เป้า · ไฟสุ่ม {a}–{b} วิ · ติดพร้อมกันได้ 2 ดวง': '{n} targets · random {a}–{b}s · up to 2 at once',
+    '{n} เป้า · ไฟสุ่ม {a}–{b} วิ': '{n} targets · random {a}–{b}s',
     '{n} เป้า': '{n} targets',
     'เป้า {a}/{b}': 'Target {a}/{b}',
     'ยังไม่มีใครเล่นโหมดนี้ เล่นก่อนได้อันดับ 1 ทันที': 'Nobody has played this mode yet. Play now and take #1.',

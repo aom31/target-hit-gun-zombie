@@ -57,6 +57,56 @@ struct DifficultyTiming {
   }
 };
 
+// At most this many targets are lit at once (per player in a duel).
+constexpr uint8_t kMaxLitAtOnce = 2;
+// Random hard: a turn lit up to this late is planned from when it was due (see lightRandom).
+constexpr uint32_t kMaxCatchUpMs = 500;
+
+// How the hard level lights (always): each turn lights one or two zones at the same
+// moment, each stays lit for its own random time, and the next turn comes after a random
+// dark spell (never shorter than kMinGapMs). The number of targets is still what the
+// level's pace sells, so every game of a length has the same targets and boards stay
+// fair: only when, where and for how long change, so the shooter can't read the rhythm.
+struct RandomLights {
+  uint32_t minMs = 500;       // one target alone: lit for a random time in [minMs, maxMs]
+  uint32_t maxMs = 1500;
+  uint32_t pairMinMs = 1500;  // two at once: each lit at least this long (same spread as one)
+  uint8_t pairPct = 30;       // chance that a turn lights two targets
+
+  uint32_t pairMaxMs() const { return pairMinMs + (maxMs - minMs); }
+  // The most time a target can take, its dark spell included (a pair shares one dark
+  // spell). The level's pace must leave this much per target.
+  uint32_t perTargetMs() const {
+    const uint32_t single = maxMs + kMinGapMs;
+    const uint32_t pair = pairPct == 0 ? 0 : (pairMaxMs() + kMinGapMs + 1) / 2;
+    return single > pair ? single : pair;
+  }
+  bool isValid(const DifficultyTiming& pace) const {
+    if (minMs < 300 || minMs > maxMs || maxMs > 20000) return false;
+    if (pairMinMs < 300 || pairMaxMs() > 20000 || pairPct > 100) return false;
+    return pace.slotMs() >= perTargetMs();
+  }
+  // These ranges cut down until they fit the pace (unchanged if they already do). For a
+  // paid order whose pace was fixed before the admin changed the ranges, and for a
+  // settings file from before random hard. A valid pace always leaves room: its slot is
+  // at least 300 + kMinGapMs ms (DifficultyTiming::isValid).
+  RandomLights fittedTo(const DifficultyTiming& pace) const {
+    RandomLights r = *this;
+    const uint32_t slot = pace.slotMs();
+    if (slot < 300 + kMinGapMs) return r;  // invalid pace: start() rejects it anyway
+    if (r.maxMs + kMinGapMs > slot) r.maxMs = slot - kMinGapMs;
+    if (r.maxMs < 300) r.maxMs = 300;
+    if (r.minMs > r.maxMs) r.minMs = r.maxMs;
+    if (r.minMs < 300) r.minMs = 300;
+    // A pair: (pairMax + gap + 1) / 2 <= slot (perTargetMs), i.e. pairMax <= 2 * slot - gap.
+    const uint32_t pairMaxLimit = 2 * slot - kMinGapMs;
+    if (r.pairMaxMs() > pairMaxLimit) r.pairMinMs = pairMaxLimit - (r.maxMs - r.minMs);
+    if (r.pairMinMs < 300) r.pairMinMs = 300;
+    if (r.pairPct > 100) r.pairPct = 100;
+    return r;
+  }
+};
+
 // Targets in a game: per player in a duel, in total for solo (spread over whichever
 // mannequins are in play). IPSC has one target per zone in play instead.
 inline uint16_t targetCount(uint16_t durationS, const DifficultyTiming& t) {
@@ -69,8 +119,11 @@ struct GameSettings {
   std::array<DifficultyTiming, kDifficultyCount> difficulty{{
       {2500, 15},  // easy:   30 s = 7 targets,  60 s = 15
       {1800, 20},  // normal: 30 s = 10 targets, 60 s = 20
-      {1300, 24},  // hard:   30 s = 12 targets, 60 s = 24
+      {1500, 24},  // hard:   30 s = 12 targets, 60 s = 24; lit at random, see hardRandom
   }};
+  // Hard only: how it lights. Hard's activeMs above is kept equal to hardRandom.maxMs
+  // (the longest a target stays lit) by whoever sets them (hub settings, admin form).
+  RandomLights hardRandom;
   uint32_t countdownMs = 5000;  // matches the length of the phone's countdown sound
   uint32_t graceMs = 150;
   uint32_t feedbackHitMs = 300;
@@ -86,6 +139,7 @@ struct GameSettings {
     for (const auto& d : difficulty) {
       if (!d.isValid()) return false;
     }
+    if (!hardRandom.isValid(difficulty[static_cast<uint8_t>(Difficulty::Hard)])) return false;
     return graceMs <= 1000 && countdownMs <= 10000;
   }
 };

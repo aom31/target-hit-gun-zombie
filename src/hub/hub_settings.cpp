@@ -83,6 +83,7 @@ void HubSettings::toJson(JsonObject out, bool includeSecrets) const {
     o["active_ms"] = d.activeMs;
     o["targets_per_min"] = d.targetsPerMin;
   }
+  hardRandomToJson(g["hard_random"].to<JsonObject>(), game.hardRandom);
 
   pricingToJson(out["pricing"].to<JsonObject>(), pricing);
 
@@ -127,11 +128,22 @@ bool HubSettings::applyGame(JsonObjectConst in, String& error) {
     error = "ต้องมีค่าความยาก 3 ระดับ";
     return false;
   }
+  constexpr size_t kHard = static_cast<size_t>(game::Difficulty::Hard);
   for (size_t i = 0; i < game::kDifficultyCount; ++i) {
     JsonObjectConst d = diff[i].as<JsonObjectConst>();
     if (d["targets_per_min"].isNull()) {
       // Saved by firmware from before the fixed pace (it had gap_min_ms/gap_max_ms):
       // keep this level's current values rather than drop the whole game section.
+      continue;
+    }
+    if (i == kHard) {
+      // Hard lights at random: only its pace is read here; how long a target stays lit
+      // comes from hard_random below.
+      if (!inRange(d["targets_per_min"], game::kMinTargetsPerMin, game::kMaxTargetsPerMin)) {
+        error = String("จำนวนเป้าต่อนาทีต้องอยู่ระหว่าง ") + game::kMinTargetsPerMin + "–" + game::kMaxTargetsPerMin;
+        return false;
+      }
+      next.difficulty[i].targetsPerMin = d["targets_per_min"].as<uint16_t>();
       continue;
     }
     if (!inRange(d["active_ms"], 300, 20000)) {
@@ -153,12 +165,53 @@ bool HubSettings::applyGame(JsonObjectConst in, String& error) {
     }
     next.difficulty[i] = t;
   }
+  game::DifficultyTiming& hard = next.difficulty[kHard];
+  if (hard.slotMs() < 300 + game::kMinGapMs) {
+    error = "จำนวนเป้าต่อนาทีของระดับยากมากเกินไป (ต้องมีเวลาเป้าละอย่างน้อย 1.3 วินาที รวมไฟดับ 1 วินาที)";
+    return false;
+  }
+  JsonObjectConst hr = in["hard_random"].as<JsonObjectConst>();
+  if (hr.isNull()) {
+    // Saved before random hard: the default ranges, cut to fit the saved hard pace so an
+    // old settings file still loads with the same number of targets.
+    next.hardRandom = next.hardRandom.fittedTo(hard);
+  } else {
+    game::RandomLights r;
+    if (!inRange(hr["min_ms"], 300, 20000) || !inRange(hr["max_ms"], 300, 20000) || !inRange(hr["pair_min_ms"], 300, 20000) ||
+        !inRange(hr["pair_pct"], 0, 100)) {
+      error = "ไฟสุ่มระดับยาก: เวลาต้องอยู่ระหว่าง 300–20000 ms และโอกาสติด 2 ดวงต้องอยู่ระหว่าง 0–100%";
+      return false;
+    }
+    r.minMs = hr["min_ms"].as<uint32_t>();
+    r.maxMs = hr["max_ms"].as<uint32_t>();
+    r.pairMinMs = hr["pair_min_ms"].as<uint32_t>();
+    r.pairPct = hr["pair_pct"].as<uint8_t>();
+    if (r.minMs > r.maxMs) {
+      error = "ไฟสุ่มระดับยาก: เวลาติดต่ำสุดต้องไม่มากกว่าสูงสุด";
+      return false;
+    }
+    if (!r.isValid(hard)) {
+      error = String("ไฟสุ่มระดับยาก: ช่วงเวลานานเกินไปสำหรับ ") + hard.targetsPerMin + " เป้า/นาที (แต่ละเป้ามีเวลา " +
+              hard.slotMs() + " ms รวมไฟดับ 1 วินาที แต่ช่วงที่ตั้งต้องใช้ถึง " + r.perTargetMs() +
+              " ms) ลดเวลาติดสูงสุด / เวลาติดตอนติด 2 ดวง หรือลดจำนวนเป้าต่อนาทีของระดับยาก";
+      return false;
+    }
+    next.hardRandom = r;
+  }
+  hard.activeMs = next.hardRandom.maxMs;  // the longest a hard target stays lit
   if (!next.isValid()) {
     error = "ค่ากติกาไม่ถูกต้อง";
     return false;
   }
   game = next;
   return true;
+}
+
+void hardRandomToJson(JsonObject out, const game::RandomLights& r) {
+  out["min_ms"] = r.minMs;
+  out["max_ms"] = r.maxMs;
+  out["pair_min_ms"] = r.pairMinMs;
+  out["pair_pct"] = r.pairPct;
 }
 
 void pricingToJson(JsonObject out, const game::PriceList& p) {
