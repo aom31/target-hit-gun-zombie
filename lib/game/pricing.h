@@ -87,6 +87,13 @@ Quote quote(const PriceList& list, const QuoteRequest& req);
 
 const char* toString(GunKind k);
 bool parseGunKind(const char* s, GunKind& out);
+// Rounds a player should load for a game: each target hit once (IPSC: twice), half as
+// many again for rounds that miss, and kSpareRounds more. Staff prepare this before the start.
+constexpr uint16_t kSpareRounds = 5;
+uint16_t roundsFor(uint16_t targets, bool ipsc);
+// Magazines that hold that many rounds (at least 1). magRounds 0 counts as 1.
+uint16_t magsFor(uint16_t rounds, uint16_t magRounds);
+
 // "battery" / "gas" / "spring".
 const char* toString(GunPower p);
 bool parseGunPower(const char* s, GunPower& out);

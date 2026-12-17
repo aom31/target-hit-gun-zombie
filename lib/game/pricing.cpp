@@ -121,6 +121,18 @@ const char* toString(GunKind k) {
   return "long";
 }
 
+uint16_t roundsFor(uint16_t targets, bool ipsc) {
+  const uint32_t hits = static_cast<uint32_t>(targets) * (ipsc ? 2u : 1u);
+  const uint32_t rounds = (hits * 3 + 1) / 2 + kSpareRounds;  // 1.5x, rounded up
+  return static_cast<uint16_t>(rounds > 0xFFFF ? 0xFFFF : rounds);
+}
+
+uint16_t magsFor(uint16_t rounds, uint16_t magRounds) {
+  const uint32_t per = magRounds == 0 ? 1 : magRounds;
+  const uint32_t mags = (static_cast<uint32_t>(rounds) + per - 1) / per;
+  return static_cast<uint16_t>(mags == 0 ? 1 : mags);
+}
+
 const char* toString(GunPower p) {
   switch (p) {
     case GunPower::Battery: return "battery";

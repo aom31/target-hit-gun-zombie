@@ -20,6 +20,22 @@
   const gunDefaults = (kind) =>
     kind === 'electric' ? { power: 'battery', mag_rounds: 120 } : kind === 'short' ? { power: 'gas', mag_rounds: 20 } : { power: 'gas', mag_rounds: 30 };
   const gunSpec = (g) => ({ ...gunDefaults(g?.kind), ...(g?.power ? { power: g.power } : {}), ...(g?.mag_rounds ? { mag_rounds: g.mag_rounds } : {}) });
+  // roundsFor / magsFor (lib/game/pricing.cpp): 1.5 rounds a target (IPSC: 2 hits each) + 5 spare.
+  const roundsFor = (targets, ipsc) => Math.floor((targets * (ipsc ? 2 : 1) * 3 + 1) / 2) + 5;
+  const magsFor = (rounds, mag) => Math.max(1, Math.ceil(rounds / Math.max(1, mag)));
+  // What a player should load for a game with this gun. null: no gun or no target count.
+  const ammoPlan = (gun, targets, ipsc) => {
+    if (!gun || !targets) return null;
+    const spec = gunSpec(gun);
+    const rounds = roundsFor(targets, ipsc);
+    const mags = magsFor(rounds, spec.mag_rounds);
+    return { rounds, mags, mag: spec.mag_rounds, power: spec.power, swaps: mags - 1 };
+  };
+  const POWER_CHECK = { gas: 'เติมแก๊สให้เต็มทุกแม็ก', battery: 'ชาร์จแบตให้เต็ม', spring: 'ลองยิงก่อน 1 นัด' };
+  const ammoText = (a) =>
+    `${t('เตรียม ~{r} นัด · {m} แม็ก (แม็กละ {n})', { r: a.rounds, m: a.mags, n: a.mag })} · ${
+      a.swaps ? t('เปลี่ยนแม็ก {n} ครั้ง', { n: a.swaps }) : t('แม็กเดียวพอ')
+    }`;
   // Game mode "IPSC test speed": every zone lights at once, two hits put one out, the
   // run ends when all are out. Sold, saved and ranked like the others, by fastest time.
   const IPSC = 3;
@@ -2635,7 +2651,7 @@
                  (g, gi) => `<button class="chip gun" type="button" data-v="${gi}" aria-pressed="${st.guns[i] === gi}">
                    <b>${esc(g.name)}</b><small>${t(GUN_KINDS[g.kind] ?? '')}${g.note ? ` · ${esc(g.note)}` : ''}</small></button>`,
                )
-               .join('')}</div>`
+               .join('')}</div><p class="gun-hint small" data-player="${i}" hidden></p>`
           : '';
       st.who = st.who.map((w) => (memberById(w) ? w : null));
       // A guest types a name; a member signs in once and this phone remembers them.
@@ -2720,6 +2736,18 @@
         </div>`;
     },
     // What each level gives for the chosen play time, so the customer sees it before paying.
+    // Under each player's gun: how much to load for this game and how often to change mags.
+    showGunHints(root) {
+      const st = S.setup;
+      const ipsc = st.mode === IPSC;
+      const guns = gunList();
+      const targets = ipsc ? ipscTargetCount() : targetCount(st.difficulty, st.trial ? pricing()?.trial_s ?? st.duration : st.duration);
+      $$('.gun-hint', root).forEach((el) => {
+        const plan = ammoPlan(guns[st.guns[Number(el.dataset.player)]], targets, ipsc);
+        el.innerHTML = plan ? `${icon('target')} ${ammoText(plan)}` : '';
+        el.hidden = !plan;
+      });
+    },
     showTargets(root) {
       const st = S.setup;
       if (st.mode === IPSC) return;
@@ -2744,7 +2772,9 @@
       const refresh = () => {
         this.showTargets(root);
         this.refreshRecord(root);
+        this.showGunHints(root);
       };
+      this.showGunHints(root);
       const pick = (groupId, key) =>
         $(`#${groupId}`, root)?.addEventListener('click', (ev) => {
           const chip = ev.target.closest('.chip');
@@ -3008,6 +3038,30 @@
 
   // Customer side of a paid game: amount + how to pay (QR / picture / cash), wait for
   // staff to confirm the money, then START. The hub keeps the order, so a reload comes back here.
+  // What each player loads before the start: rounds, magazines and the one check their
+  // gun needs. rows: [{ name, gun }] with gun the price list's gun (or null).
+  function prepHtml(rows, targets, ipsc) {
+    const items = rows
+      .map((r) => ({ ...r, plan: ammoPlan(r.gun, targets, ipsc) }))
+      .filter((r) => r.plan)
+      .map(
+        (r) => `<li><b>${rows.length > 1 ? `${esc(r.name)} · ` : ''}${esc(r.gun.name)}</b><span>${ammoText(r.plan)}</span>
+          <small>✓ ${t(POWER_CHECK[r.plan.power] ?? '')}</small></li>`,
+      )
+      .join('');
+    if (!items) return '';
+    return `<div class="panel stack prep">
+      <span class="eyebrow">${icon('target')} ${t('เตรียมปืนก่อนเริ่ม')}</span>
+      <ul class="prep-list">${items}</ul>
+      <p class="muted small">${t('คิดจาก {n} เป้า{x} เผื่อยิงพลาดครึ่งหนึ่ง และสำรอง 5 นัด', { n: targets, x: ipsc ? t(' (เป้าละ 2 นัด)') : '' })}</p>
+    </div>`;
+  }
+  const orderPrepHtml = (o) => {
+    const guns = pricing()?.guns ?? [];
+    const rows = (o.players ?? []).map((pl) => ({ name: pl.name, gun: guns.find((g) => g.name === pl.gun) ?? null }));
+    return prepHtml(rows, o.mode === IPSC ? ipscTargetCount() : o.targets, o.mode === IPSC);
+  };
+
   Views.pay = {
     choice: null, // { id, option } the customer's pick for their current order
     html() {
@@ -3097,6 +3151,7 @@
                 : t('จ่ายแล้วแจ้งพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')
             }</p>
           </div>
+          ${orderPrepHtml(o)}
           <div class="panel stack">
             ${
               S.admin
@@ -3118,6 +3173,7 @@
             ${lines}
             <p class="hint center">${t('ได้รับเงินแล้ว พร้อมแล้วกด START')}</p>
           </div>
+          ${orderPrepHtml(o)}
           <button class="btn primary huge block" id="pay-start" type="button" data-act="start">START</button>
           <p class="hint center" id="pay-why"></p>`;
         this.updateStart();

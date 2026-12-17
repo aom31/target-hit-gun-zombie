@@ -620,6 +620,13 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .gun-row .row { gap: 8px; align-items: center; }
 .gun-row .g-name { flex: 1 1 auto; min-width: 0; }
 .gun-row .g-kind { flex: 0 0 auto; width: auto; }
+/* What to load before the start (prepHtml): rounds, magazines, the gun's one check. */
+.prep .eyebrow { color: var(--amber); }
+.prep-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.prep-list li { display: grid; gap: 2px; padding: 10px 12px; border-radius: 12px; background: var(--panel-2); border-left: 3px solid var(--amber); }
+.prep-list li span { font-weight: 600; }
+.prep-list li small { color: var(--toxic); }
+.gun-hint { margin: 6px 0 0; color: var(--amber); display: flex; align-items: center; gap: 6px; }
 .gun-row .gun-spec { align-items: end; }
 .gun-row .gun-spec label { display: grid; gap: 2px; flex: 1 1 0; min-width: 0; text-align: left; }
 .price-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
