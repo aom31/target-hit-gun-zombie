@@ -406,6 +406,46 @@
     'เล่นจบครบ เล่นคนเดียว ดวล และ IPSC': 'Finish a solo, a duel and an IPSC game',
     'เจ้าของสถิติ': 'Record holder',
     'เคยทำสถิติอันดับ 1 ของโหมด': 'Set a #1 record in a mode',
+    // Level ladder (ranking, my history)
+    'ระดับผู้เล่น': 'Player levels',
+    'แตะดูว่าต้องได้กี่แต้ม': 'Tap to see the points each takes',
+    '{a}–{b} แต้ม': '{a}–{b} pts',
+    '{a} แต้มขึ้นไป': '{a}+ pts',
+    'ผ่านแล้ว': 'Passed',
+    'คุณอยู่ตรงนี้': 'You are here',
+    'เก็บแต้มยังไง': 'How to earn points',
+    'เล่นจบ 1 เกม': 'Finish a game',
+    'โบนัสเกรด S / A / B / C': 'Grade bonus S / A / B / C',
+    'ชนะดวล': 'Win a duel',
+    'IPSC เคลียร์ครบทุกเป้า': 'Clear every IPSC target',
+    'ระดับนับจากแต้มสะสมตลอดกาล ไม่รีเซ็ต ส่วนอันดับรายวัน/สัปดาห์/เดือนเริ่มนับใหม่ทุกรอบ · เกมที่หยุดก่อนหมดเวลาไม่ได้แต้ม':
+      'Levels count your lifetime points and never reset; the daily, weekly and monthly boards start over each period. A game stopped early earns no points.',
+    // Big-screen result, the card page after scanning, My cards (from home)
+    'หยุดเกม': 'Stopped',
+    'ปิด WiFi สนาม ใช้เน็ตมือถือ': 'Turn off the range Wi-Fi, use mobile data',
+    'ใช้มือถือที่ต่อ WiFi สนาม': 'Use a phone on the range Wi-Fi',
+    'เปิดกล้องมือถือ สแกน QR นี้': 'Open your camera and scan this QR',
+    'บันทึกรูป · แชร์ท้าเพื่อน': 'Save the picture · dare your friends',
+    'กลับบ้านแล้วเปิดดูได้อีกที่ ประวัติ › การ์ดของฉัน': 'See it again from home: History › My cards',
+    'แชร์รูป': 'Share picture',
+    'ท้าเพื่อน': 'Dare a friend',
+    '{name} ทำได้ {score} · ใครกล้ามาล้มสถิติ?': '{name} scored {score}. Who can beat it?',
+    'ส่งลิงก์ให้เพื่อนทาง LINE หรือแชทไหนก็ได้ เพื่อนมาที่สนามแล้วกดรับคำท้า ระบบตั้งโหมดให้เหมือนรอบนี้':
+      'Send the link on LINE or any chat. At the range your friend taps Take the dare and gets the same mode as this run.',
+    'ดูย้อนหลังได้ทุกเมื่อ': 'See it again any time',
+    'เก็บการ์ดนี้ไว้ในมือถือเครื่องนี้แล้ว กลับบ้านแล้วเปิดเว็บนี้ ไปที่ ประวัติ › การ์ดของฉัน ก็เจอ':
+      'This card is kept on this phone. Open this site from home and go to History › My cards.',
+    'ลิงก์นี้เปิดด้วยเน็ตมือถือได้ทุกที่ กดเปิดแล้วการ์ดจะเก็บไว้ใน ประวัติ › การ์ดของฉัน บนเว็บ':
+      'This link opens anywhere on mobile data. Open it once and the card is kept in History › My cards on the web.',
+    'เปิดบนเว็บ (เน็ตมือถือ)': 'Open on the web (mobile data)',
+    'บันทึกรูปเก็บไว้ หรือดูรายละเอียดเกมได้ที่ ประวัติ': 'Save the picture, or find the game details in History',
+    'การ์ดของฉัน': 'My cards',
+    '{n} ใบ': '{n} cards',
+    'เล่นจบแล้วสแกน QR บนจอกลางสนาม การ์ดผลการเล่นจะเก็บไว้ที่นี่ในมือถือเครื่องนี้ กลับบ้านแล้วเปิดดูได้อีก':
+      'After a game, scan the QR on the range\'s big screen. Your result cards are kept here on this phone to see again from home.',
+    'การ์ดเก็บไว้ในเบราว์เซอร์ของมือถือเครื่องนี้ ถ้าล้างข้อมูลเบราว์เซอร์การ์ดจะหายไป บันทึกรูปเก็บไว้ด้วยก็ได้':
+      'Cards are kept in this phone\'s browser and go if you clear its data. Save the pictures too if you want to keep them.',
+    'สมาชิก': 'Members',
     // Dare a friend, someone passed you, big-screen slides
     'เจ้าแห่งวันนี้: {name}': 'King of the day: {name}',
     'เกมที่เพิ่งจบ': 'Just played',

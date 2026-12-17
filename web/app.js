@@ -2061,6 +2061,59 @@
     $('#dare-btn', root)?.addEventListener('click', () => Dare.share(Dare.rowOf(g)));
   }
 
+  // Result cards this phone has opened (scanned from the big screen, or from its own result
+  // page), kept in the browser. On the public site this is how a guest, member or not,
+  // finds their cards again from home: History > My cards (#me). Each entry is the card
+  // link's data, so it opens without the hub or the cloud.
+  const CardBook = {
+    MAX: 60,
+    list() {
+      return saved
+        .get('cards', [])
+        .filter((c) => c && typeof c.d === 'string')
+        .map((c) => ({ ...c, g: CardLink.decode(c.d) }))
+        .filter((c) => c.g);
+    },
+    // Newest first; the same game opened twice stays one entry.
+    add(g, data = CardLink.encode(g)) {
+      if (!g?.id) return;
+      const key = `${g.id}|${g.ts || 0}`;
+      const rest = saved.get('cards', []).filter((c) => c && `${c.id}|${c.ts || 0}` !== key);
+      saved.set('cards', [{ id: g.id, ts: g.ts || 0, d: data }, ...rest].slice(0, this.MAX));
+    },
+    remove(id, ts) {
+      saved.set('cards', saved.get('cards', []).filter((c) => !(c && c.id === id && (c.ts || 0) === (ts || 0))));
+    },
+    html() {
+      const cards = this.list();
+      const head = `<div class="row"><b>${icon('download')} ${t('การ์ดของฉัน')}</b><span class="spacer"></span>${
+        cards.length ? `<span class="muted small">${t('{n} ใบ', { n: cards.length })}</span>` : ''
+      }</div>`;
+      if (!cards.length) {
+        return `<div class="panel stack-sm">${head}<p class="muted small">${t(
+          'เล่นจบแล้วสแกน QR บนจอกลางสนาม การ์ดผลการเล่นจะเก็บไว้ที่นี่ในมือถือเครื่องนี้ กลับบ้านแล้วเปิดดูได้อีก',
+        )}</p></div>`;
+      }
+      return `<div class="panel stack-sm">${head}
+        <div class="game-list">${cards
+          .map(({ g, d }) => {
+            const who = g.players
+              .map((p) => {
+                const r = Stats.rowOf(g, p);
+                return `<span>${nameOf(p)} <b class="num">${Stats.value(r)}</b>${r.time_ms != null ? ` ${t('วิ')}` : ''}</span>`;
+              })
+              .join('');
+            return `<a class="panel game-row" href="#r/${d}">
+              <div class="row"><b>${gameNo(g)}${Stats.categoryLabel(Stats.categoryOf(g))}</b><span class="spacer"></span><span class="muted small">${fmtDate(g.ts)}</span></div>
+              <div class="players">${who}</div>
+            </a>`;
+          })
+          .join('')}</div>
+        <p class="muted small">${t('การ์ดเก็บไว้ในเบราว์เซอร์ของมือถือเครื่องนี้ ถ้าล้างข้อมูลเบราว์เซอร์การ์ดจะหายไป บันทึกรูปเก็บไว้ด้วยก็ได้')}</p>
+      </div>`;
+    },
+  };
+
   const gradeBadge = (g, size = '') => `<span class="grade grade-${g} ${size}">${g}</span>`;
   const medallion = (g) => `<span class="medallion m-${g}">${gradeBadge(g, 'lg')}</span>`;
   const confetti = () =>
@@ -2234,6 +2287,47 @@
     `<div class="level-bar"><i style="width:${lv.pct}%"></i></div><span class="muted small">${
       lv.next ? t('อีก {n} แต้มถึง {level}', { n: lv.toNext, level: lv.next.name }) : t('ระดับสูงสุดแล้ว')
     }</span>`;
+  // Every level, the points it takes, and where this person stands (lv: their level, or
+  // null for someone the page doesn't know). Levels count lifetime points: they never reset,
+  // unlike the weekly and monthly boards.
+  function levelLadderHtml(lv) {
+    const L = Progress.LEVELS;
+    const rows = L.map((l, i) => {
+      const next = L[i + 1];
+      const range = next ? t('{a}–{b} แต้ม', { a: l.min, b: next.min - 1 }) : t('{a} แต้มขึ้นไป', { a: l.min });
+      let state = '';
+      let cls = '';
+      if (lv) {
+        if (i < lv.idx) {
+          state = `<span class="lad-state done">✓ ${t('ผ่านแล้ว')}</span>`;
+          cls = 'done';
+        } else if (i === lv.idx) {
+          state = `<span class="lad-state here">${t('คุณอยู่ตรงนี้')} · <b class="num">${lv.points}</b></span>`;
+          cls = 'here';
+        } else state = `<span class="lad-state">${t('อีก {n} แต้ม', { n: l.min - lv.points })}</span>`;
+      }
+      return `<li class="${cls}">${levelChip(l)}<span class="lad-range num">${range}</span>${state}
+        ${cls === 'here' && lv.next ? `<div class="lad-bar">${levelBar(lv)}</div>` : ''}</li>`;
+    }).join('');
+    return `<ol class="level-ladder">${rows}</ol>
+      <div class="lad-how stack-sm">
+        <b>${t('เก็บแต้มยังไง')}</b>
+        <ul class="lad-points">
+          <li><b class="num">+10</b><span>${t('เล่นจบ 1 เกม')}</span></li>
+          <li><b class="num">+15 / +10 / +6 / +3</b><span>${t('โบนัสเกรด S / A / B / C')}</span></li>
+          <li><b class="num">+5</b><span>${t('ชนะดวล')}</span></li>
+          <li><b class="num">20</b><span>${t('IPSC เคลียร์ครบทุกเป้า')}</span></li>
+        </ul>
+        <p class="muted small">${t('ระดับนับจากแต้มสะสมตลอดกาล ไม่รีเซ็ต ส่วนอันดับรายวัน/สัปดาห์/เดือนเริ่มนับใหม่ทุกรอบ · เกมที่หยุดก่อนหมดเวลาไม่ได้แต้ม')}</p>
+      </div>`;
+  }
+  // Folded: one row of every level with its points; open for the full ladder.
+  const levelLadderBox = (lv, open = false) => `<details class="panel level-box" ${open ? 'open' : ''}>
+      <summary><span class="lad-sum-title">${icon('trophy')} ${t('ระดับผู้เล่น')}</span>
+        <span class="lad-strip">${Progress.LEVELS.map((l) => `<span>${levelChip(l)}<small class="num">${l.min}</small></span>`).join('')}</span>
+        <span class="lad-more muted small">${t('แตะดูว่าต้องได้กี่แต้ม')}</span></summary>
+      ${levelLadderHtml(lv)}
+    </details>`;
   const badgeHtml = (b, on = true) =>
     `<span class="badge-item ${on ? '' : 'locked'}" title="${esc(t(b.how))}"><span class="badge-ico">${b.icon}</span><b>${t(b.name)}</b><small>${t(b.how)}</small></span>`;
 
@@ -3645,9 +3739,74 @@
       </div>`;
   }
 
+  // The big screen in the middle of the range after a game: big numbers to read from the
+  // firing line, and the card QR large enough to scan from a few steps away. The phone
+  // page's buttons are not here: nobody touches the screen. Back to the idle boards after
+  // SCREEN_RESULT_MS (Views.result.mount).
+  const SCREEN_RESULT_MS = 120000;
+  function screenResultHtml(g) {
+    const ipsc = g.mode === 'ipsc';
+    const duel = g.mode === 'duel';
+    const done = g.ended === 'finished';
+    let celebrate = false;
+    const players = g.players
+      .map((p, i) => {
+        const s = standing(g, i);
+        let rank;
+        if (g.test) rank = `<span class="tag">${t('เกมทดสอบ · ไม่บันทึก ไม่ลงอันดับ')}</span>`;
+        else if (!done) rank = `<span class="tag">${t('ไม่นับอันดับ (หยุดก่อนหมดเวลา)')}</span>`;
+        else if (s.record) {
+          rank = `<span class="tag hot sr-record">${icon('flame')} ${t('สถิติใหม่ อันดับ 1!')}</span>`;
+          celebrate = true;
+        } else rank = `<div class="rank-big">${rankChip(s.rank)}<span class="muted">${t('จาก {n}', { n: s.total })}</span></div>`;
+        const total = p.hits + p.misses;
+        const stats = ipsc
+          ? [[`${p.hits}/${total}`, t('เป้าที่เคลียร์')], [(g.shots ?? []).length, t('นัด')]]
+          : [[p.hits, t('ยิงโดน')], [`${p.accuracy_pct}%`, t('ความแม่น')], [fmtSeconds(p.rt_avg_ms), t('เวลาเฉลี่ย')]];
+        const winner = duel && done && g.winner === i;
+        return `<div class="panel sr-player ${duel ? `lane-${i}` : ''} ${winner ? 'is-winner' : ''}">
+          ${winner ? `<span class="eyebrow sr-crown">${icon('crown')} WINNER</span>` : ''}
+          <div class="row"><b class="sr-name">${p.member ? '⭐ ' : ''}${nameOf(p)}</b><span class="spacer"></span>${ipsc ? '' : medallion(s.grade)}</div>
+          <div class="sr-score num">${ipsc ? fmtStopwatch(g.elapsed_ms) : p.score}<small>${ipsc ? t('วิ') : t('แต้ม')}</small></div>
+          ${rank}
+          <div class="sr-stats">${stats.map(([v, label]) => `<div><b class="num">${v}</b><span>${label}</span></div>`).join('')}</div>
+        </div>`;
+      })
+      .join('');
+    const tie = duel && done && g.winner < 0 ? `<div class="winner-banner">${icon('crown', 'crown')}<b>${t('เสมอ!')}</b></div>` : '';
+    const onData = Boolean(CardLink.publicBase());
+    const qr =
+      g.id && !g.test
+        ? `<div class="panel sr-qr">
+             ${qrSvg(CardLink.url(g), 520)}
+             <b>${t('สแกนรับการ์ดผลการเล่น')}</b>
+             <ol class="sr-steps">
+               <li>${onData ? t('ปิด WiFi สนาม ใช้เน็ตมือถือ') : t('ใช้มือถือที่ต่อ WiFi สนาม')}</li>
+               <li>${t('เปิดกล้องมือถือ สแกน QR นี้')}</li>
+               <li>${t('บันทึกรูป · แชร์ท้าเพื่อน')}</li>
+               ${onData ? `<li>${t('กลับบ้านแล้วเปิดดูได้อีกที่ ประวัติ › การ์ดของฉัน')}</li>` : ''}
+             </ol>
+           </div>`
+        : '';
+    return `<div class="screen-result">
+      ${celebrate ? confetti() : ''}
+      <div class="sr-head">
+        <span class="eyebrow">${icon('target')} ${done ? 'GAME OVER' : t('หยุดเกม')}${g.id ? ` · ${t('เกม #{id}', { id: g.id })}` : ''}</span>
+        <h1 class="page-title">${t('สรุปผล')}</h1>
+        <p class="muted">${Stats.categoryLabel(Stats.categoryOf(g))}</p>
+      </div>
+      <div class="sr-body ${qr ? '' : 'no-qr'}">
+        <div class="sr-players ${duel ? 'duel' : ''}">${tie}${players}</div>
+        ${qr}
+      </div>
+      <div class="sr-timer" aria-hidden="true"><i style="animation-duration:${SCREEN_RESULT_MS}ms"></i></div>
+    </div>`;
+  }
+
   Views.result = {
     html() {
       if (!S.result) return `<h1 class="page-title">${t('ยังไม่มีผลการเล่น')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
+      if (S.kiosk) return screenResultHtml(S.result);
       const mine = S.result.players.map((p) => memberById(p.member)).filter(Boolean);
       return (
         gameDetailHtml(S.result, true) +
@@ -3660,7 +3819,7 @@
       if (S.kiosk) {
         // Big screen: leave the card QR up for 2 minutes, then back to the idle screen.
         clearTimeout(this.backTimer);
-        this.backTimer = setTimeout(() => route() === 'result' && go('screen'), 120000);
+        this.backTimer = setTimeout(() => route() === 'result' && go('screen'), SCREEN_RESULT_MS);
       }
       $('#again-btn', root)?.addEventListener('click', () => {
         // Same players, same rules, straight back into the countdown (or the payment page).
@@ -3781,6 +3940,7 @@
           }
           <div class="rk-seg" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
         </div>
+        <div id="rk-levels"></div>
         <div id="board">${loading()}</div>
         <div id="rk-me"></div>`;
     },
@@ -3807,6 +3967,9 @@
       const f = this.filter();
       // Lifetime points give each player's level chip.
       this.levels = new Map(Stats.pointsBoard('all').map((p) => [Stats.who(p), Progress.level(p.points)]));
+      // Which levels there are and the points each takes, with this phone's player on it.
+      const myLevel = [...this.mine()].map((k) => this.levels.get(k)).find(Boolean) ?? null;
+      $('#rk-levels', root).innerHTML = levelLadderBox(myLevel);
       if (f.mode === POINTS) return this.drawPoints(root, f);
       const category = this.category(f);
       const board = Stats.membersOnly(Stats.periodBoard(category, f.period), f.members);
@@ -3936,7 +4099,7 @@
       const above = board[i - 1];
       box.innerHTML = `<div class="rk-me-bar">
           <span class="rk-rank num">${i + 1}</span>
-          <span class="nm"><b>${t('คุณ')} · ${starName(me)}</b><small>${
+          <span class="nm"><b>${t('คุณ')} · ${starName(me)} ${this.levelOf(me)}</b><small>${
             above ? t('{gap} จะแซง {name}', { gap: gap(me, above), name: starName(above) }) : t('คุณคืออันดับ 1! 👑')
           }</small></span>
           <span class="spacer"></span>
@@ -4619,7 +4782,8 @@
   // From home (cloud): the private link #me/<key>, which the page then remembers.
   Views.me = {
     html() {
-      return `<h1 class="page-title">${t('ประวัติของฉัน')}</h1>${CLOUD ? '' : historyTabs('me')}<div id="me-body" class="stack">${loading()}</div>`;
+      // From home the cards this phone scanned come first: guests have nothing else.
+      return `<h1 class="page-title">${t('ประวัติของฉัน')}</h1>${historyTabs('me')}<div class="stack">${CLOUD ? CardBook.html() : ''}<div id="me-body" class="stack">${loading()}</div></div>`;
     },
     async mount(root) {
       const box = $('#me-body', root);
@@ -4627,7 +4791,7 @@
       if (CLOUD) {
         const key = routeParam() || saved.get('cloudMember', null)?.key;
         if (!key) {
-          box.innerHTML = `<div class="panel"><p class="muted">${t('เปิดลิงก์ "ดูจากบ้าน" จากหน้าประวัติของฉันที่สนาม แล้วหน้านี้จะจำไว้ให้')}</p></div>`;
+          box.innerHTML = `<div class="panel stack-sm"><b>⭐ ${t('สมาชิก')}</b><p class="muted small">${t('เปิดลิงก์ "ดูจากบ้าน" จากหน้าประวัติของฉันที่สนาม แล้วหน้านี้จะจำไว้ให้')}</p></div>`;
           return;
         }
         who = { key };
@@ -4685,7 +4849,8 @@
           ${levelBar(lv)}
           <span class="eyebrow">${t('เหรียญ {n}/{total}', { n: have.size, total: Progress.BADGES.length })}</span>
           <div class="badge-shelf">${Progress.BADGES.map((b) => badgeHtml(b, have.has(b.id))).join('')}</div>
-        </div>`;
+        </div>
+        ${levelLadderBox(lv)}`;
       const switcher =
         !CLOUD && S.members.length > 1
           ? `<div class="chips compact">${S.members
@@ -5041,7 +5206,7 @@
         root.innerHTML = `<h1 class="page-title">${t('ไม่พบเกมนี้')}</h1><p class="muted">${t('มือถือต้องต่อ WiFi ของสนามจึงจะเปิดการ์ดได้')}</p>`;
         return;
       }
-      await showCard(root, g, true);
+      await showCard(root, g);
     },
   };
 
@@ -5054,7 +5219,7 @@
         root.innerHTML = `<h1 class="page-title">${t('ลิงก์การ์ดไม่ถูกต้อง')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
         return;
       }
-      await showCard(root, g, false);
+      await showCard(root, g, routeParam());
     },
   };
 
@@ -5094,29 +5259,78 @@
     },
   };
 
-  async function showCard(root, g, withDetail) {
-    {
-      const canvas = await renderCard(g);
-      const url = canvas.toDataURL('image/png');
-      const file = `target-range-${g.id}.png`;
-      root.innerHTML = `
-        <h1 class="page-title">${t('การ์ดผลการเล่น')}</h1>
-        <img class="card-img" src="${url}" alt="${t('สรุปผลเกม #{id}', { id: g.id })}">
-        <p class="muted small" style="text-align:center">${t('กดค้างที่รูปเพื่อบันทึกลงเครื่อง หรือใช้ปุ่มด้านล่าง')}</p>
+  // The card a player gets after scanning: the image to save or share, a dare to send a
+  // friend, and how to see it again from home. Opening it keeps it in CardBook.
+  // data: the card link's data when the card came from one (#r/<data>).
+  async function showCard(root, g, data) {
+    CardBook.add(g, data);
+    const canvas = await renderCard(g);
+    if (!root.isConnected) return;
+    const url = canvas.toDataURL('image/png');
+    const file = `zombie-blaster-${g.id}.png`;
+    const dare = Dare.rowOf(g);
+    // At the range (hub Wi-Fi) the same card on the public site, to open later on mobile data.
+    const webLink = CLOUD || DEMO ? '' : CardLink.publicBase() ? CardLink.url(g) : '';
+    const keep = CLOUD
+      ? `<p class="muted small">${t('เก็บการ์ดนี้ไว้ในมือถือเครื่องนี้แล้ว กลับบ้านแล้วเปิดเว็บนี้ ไปที่ ประวัติ › การ์ดของฉัน ก็เจอ')}</p>
+         <div class="row">
+           <a class="btn small" href="#me">${icon('history')} ${t('การ์ดของฉัน')}</a>
+           <a class="btn small ghost" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>
+           ${Install.available() ? `<button class="btn small ghost" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
+         </div>`
+      : webLink
+        ? `<p class="muted small">${t('ลิงก์นี้เปิดด้วยเน็ตมือถือได้ทุกที่ กดเปิดแล้วการ์ดจะเก็บไว้ใน ประวัติ › การ์ดของฉัน บนเว็บ')}</p>
+           <div class="row">
+             <a class="btn small" href="${esc(webLink)}" target="_blank" rel="noopener">${t('เปิดบนเว็บ (เน็ตมือถือ)')}</a>
+             <button class="btn small ghost" type="button" id="copy-card">${t('คัดลอกลิงก์')}</button>
+             <a class="btn small ghost" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>
+           </div>`
+        : `<p class="muted small">${t('บันทึกรูปเก็บไว้ หรือดูรายละเอียดเกมได้ที่ ประวัติ')}</p>
+           <a class="btn small ghost" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>`;
+    root.innerHTML = `
+      <h1 class="page-title">${t('การ์ดผลการเล่น')}</h1>
+      <p class="muted">${Stats.categoryLabel(Stats.categoryOf(g))}${g.ts ? ` · ${fmtDate(g.ts)}` : ''}</p>
+      <img class="card-img" src="${url}" alt="${t('สรุปผลเกม #{id}', { id: g.id })}">
+      <p class="muted small center">${t('กดค้างที่รูปเพื่อบันทึกลงเครื่อง หรือใช้ปุ่มด้านล่าง')}</p>
+      <div class="stack">
         <div class="row two-btn">
           <a class="btn primary" href="${url}" download="${file}">${icon('download')} ${t('บันทึกรูป')}</a>
-          <button class="btn" type="button" id="share-btn" hidden>${icon('share')} ${t('แชร์')}</button>
+          <button class="btn" type="button" id="share-btn" hidden>${icon('share')} ${t('แชร์รูป')}</button>
         </div>
-        ${withDetail ? `<a class="btn ghost block" href="#game/${g.id}">${t('ดูรายละเอียดเกม')}</a>` : ''}`;
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        const shareFile = new File([blob], file, { type: 'image/png' });
-        if (!navigator.canShare?.({ files: [shareFile] })) return;
-        const btn = $('#share-btn', root);
-        btn.hidden = false;
-        btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'Zombie Blaster' }).catch(() => {}));
-      });
-    }
+        ${
+          dare
+            ? `<div class="panel challenge-panel stack-sm card-dare">
+                 <span class="eyebrow">${icon('flame')} ${t('ท้าเพื่อน')}</span>
+                 <b>${t('{name} ทำได้ {score} · ใครกล้ามาล้มสถิติ?', { name: nameOf(dare), score: Stats.valueText(dare) })}</b>
+                 <span class="muted small">${t('ส่งลิงก์ให้เพื่อนทาง LINE หรือแชทไหนก็ได้ เพื่อนมาที่สนามแล้วกดรับคำท้า ระบบตั้งโหมดให้เหมือนรอบนี้')}</span>
+                 <button class="btn primary block" type="button" id="dare-btn">${icon('swords')} ${t('ส่งคำท้าให้เพื่อน')}</button>
+               </div>`
+            : ''
+        }
+        <div class="panel stack-sm card-keep">
+          <b>${icon('history')} ${t('ดูย้อนหลังได้ทุกเมื่อ')}</b>
+          ${keep}
+        </div>
+      </div>`;
+    bindDare(root, g);
+    $('#install-icon', root)?.addEventListener('click', () => Install.run());
+    $('#copy-card', root)?.addEventListener('click', () =>
+      navigator.clipboard?.writeText(webLink).then(
+        () => toast(t('คัดลอกลิงก์แล้ว'), 'ok'),
+        () => Dialog.prompt(t('คัดลอกลิงก์นี้'), { value: webLink, ok: t('ปิด') }),
+      ) ?? Dialog.prompt(t('คัดลอกลิงก์นี้'), { value: webLink, ok: t('ปิด') }),
+    );
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const shareFile = new File([blob], file, { type: 'image/png' });
+      if (!navigator.canShare?.({ files: [shareFile] })) return;
+      const btn = $('#share-btn', root);
+      if (!btn) return;
+      btn.hidden = false;
+      // Sharing the picture carries the dare link along, so a friend can take it up.
+      const text = dare ? `${Dare.text(dare)} ${Dare.url(dare)}` : 'ZOMBIE BLASTER';
+      btn.addEventListener('click', () => navigator.share({ files: [shareFile], title: 'ZOMBIE BLASTER', text }).catch(() => {}));
+    });
   }
 
   // ------------------------------------------------------------------ backup / restore
