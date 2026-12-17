@@ -14,9 +14,34 @@
   // Zone 3 is both legs: two plates that light together, either one scores.
   const ZONES = ['หัว', 'อก', 'ขา', 'ไหล่', 'แขน'];
   const GUN_KINDS = { long: 'ปืนยาว', short: 'ปืนสั้น', electric: 'ปืนไฟฟ้า' };
+  const GUN_POWERS = { battery: 'แบตเตอรี่', gas: 'แก๊ส', spring: 'สปริง' };
+  const MAX_MAG_ROUNDS = 500; // kMaxMagRounds (lib/game/pricing.h)
+  // fillGunDefaults (lib/game/pricing.cpp): a gun from a hub that does not send these yet.
+  const gunDefaults = (kind) =>
+    kind === 'electric' ? { power: 'battery', mag_rounds: 120 } : kind === 'short' ? { power: 'gas', mag_rounds: 20 } : { power: 'gas', mag_rounds: 30 };
+  const gunSpec = (g) => ({ ...gunDefaults(g?.kind), ...(g?.power ? { power: g.power } : {}), ...(g?.mag_rounds ? { mag_rounds: g.mag_rounds } : {}) });
+  // roundsFor / magsFor (lib/game/pricing.cpp): 1.5 rounds a target (IPSC: 2 hits each) + 5 spare.
+  const roundsFor = (targets, ipsc) => Math.floor((targets * (ipsc ? 2 : 1) * 3 + 1) / 2) + 5;
+  const magsFor = (rounds, mag) => Math.max(1, Math.ceil(rounds / Math.max(1, mag)));
+  // What a player should load for a game with this gun. null: no gun or no target count.
+  const ammoPlan = (gun, targets, ipsc) => {
+    if (!gun || !targets) return null;
+    const spec = gunSpec(gun);
+    const rounds = roundsFor(targets, ipsc);
+    const mags = magsFor(rounds, spec.mag_rounds);
+    return { rounds, mags, mag: spec.mag_rounds, power: spec.power, swaps: mags - 1 };
+  };
+  // Why staff paused a game (hub App::pauseReason_).
+  const PAUSE_REASONS = { gun: 'ปืนมีปัญหา', ammo: 'เติมกระสุน/แก๊ส' };
+  const POWER_CHECK = { gas: 'เติมแก๊สให้เต็มทุกแม็ก', battery: 'ชาร์จแบตให้เต็ม', spring: 'ลองยิงก่อน 1 นัด' };
+  const ammoText = (a) =>
+    `${t('เตรียม ~{r} นัด · {m} แม็ก (แม็กละ {n})', { r: a.rounds, m: a.mags, n: a.mag })} · ${
+      a.swaps ? t('เปลี่ยนแม็ก {n} ครั้ง', { n: a.swaps }) : t('แม็กเดียวพอ')
+    }`;
   // Game mode "IPSC test speed": every zone lights at once, two hits put one out, the
   // run ends when all are out. Sold, saved and ranked like the others, by fastest time.
   const IPSC = 3;
+  const MAX_RELOAD_BREAKS = 3; // kMaxReloadBreaks in lib/game/game_types.h
   // Ranking page: the season-points board (every mode together) in place of a game mode.
   const POINTS = 0;
   const PERIODS = ['day', 'week', 'month', 'all'];
@@ -1589,10 +1614,6 @@
       if (now === 'countdown' && ipsc && (S.startedHere || route() === 'play')) IpscStart.start(m.game.countdown_ends_at - hubNow());
       if (now === 'running' && prev === 'countdown' && ipsc) S.startedHere = false; // the file keeps playing its beep
       if (prev === 'countdown' && now !== 'countdown' && now !== 'running') IpscStart.stop();
-      if (now === 'countdown' && S.startedHere && !ipsc) {
-        const total = S.hello?.game?.countdown_ms ?? 5000;
-        Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
-      }
       if (now === 'running' && prev === 'countdown' && S.startedHere && !ipsc) {
         if (!Countdown.ready) Sound.go();
         S.startedHere = false; // the file keeps playing its start beep
@@ -1602,6 +1623,14 @@
         S.startedHere = false;
       }
     }
+    // The countdown file plays from when the hub starts counting: right after START, or
+    // once the players shot their ready zones (ready_wait) — however long that took.
+    const cdKey = now === 'countdown' && !m.game.ready_wait ? `${m.game.run}:${m.game.countdown_ends_at}` : null;
+    if (cdKey && cdKey !== S.countdownKey && S.startedHere && m.game.mode !== IPSC) {
+      const total = S.hello?.game?.countdown_ms ?? 5000;
+      Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
+    }
+    S.countdownKey = cdKey;
     Music.sync();
     if (route() === 'pay') Views.pay.updateStart();
     if (route() === 'admin') Admin.renderStatus();
@@ -2629,7 +2658,7 @@
                  (g, gi) => `<button class="chip gun" type="button" data-v="${gi}" aria-pressed="${st.guns[i] === gi}">
                    <b>${esc(g.name)}</b><small>${t(GUN_KINDS[g.kind] ?? '')}${g.note ? ` · ${esc(g.note)}` : ''}</small></button>`,
                )
-               .join('')}</div>`
+               .join('')}</div><p class="gun-hint small" data-player="${i}" hidden></p>`
           : '';
       st.who = st.who.map((w) => (memberById(w) ? w : null));
       // A guest types a name; a member signs in once and this phone remembers them.
@@ -2714,6 +2743,18 @@
         </div>`;
     },
     // What each level gives for the chosen play time, so the customer sees it before paying.
+    // Under each player's gun: how much to load for this game and how often to change mags.
+    showGunHints(root) {
+      const st = S.setup;
+      const ipsc = st.mode === IPSC;
+      const guns = gunList();
+      const targets = ipsc ? ipscTargetCount() : targetCount(st.difficulty, st.trial ? pricing()?.trial_s ?? st.duration : st.duration);
+      $$('.gun-hint', root).forEach((el) => {
+        const plan = ammoPlan(guns[st.guns[Number(el.dataset.player)]], targets, ipsc);
+        el.innerHTML = plan ? `${icon('target')} ${ammoText(plan)}` : '';
+        el.hidden = !plan;
+      });
+    },
     showTargets(root) {
       const st = S.setup;
       if (st.mode === IPSC) return;
@@ -2738,7 +2779,9 @@
       const refresh = () => {
         this.showTargets(root);
         this.refreshRecord(root);
+        this.showGunHints(root);
       };
+      this.showGunHints(root);
       const pick = (groupId, key) =>
         $(`#${groupId}`, root)?.addEventListener('click', (ev) => {
           const chip = ev.target.closest('.chip');
@@ -3002,6 +3045,35 @@
 
   // Customer side of a paid game: amount + how to pay (QR / picture / cash), wait for
   // staff to confirm the money, then START. The hub keeps the order, so a reload comes back here.
+  // What each player loads before the start: rounds, magazines and the one check their
+  // gun needs. rows: [{ name, gun }] with gun the price list's gun (or null).
+  function prepHtml(rows, targets, ipsc) {
+    const items = rows
+      .map((r) => ({ ...r, plan: ammoPlan(r.gun, targets, ipsc) }))
+      .filter((r) => r.plan)
+      .map(
+        (r) => `<li><b>${rows.length > 1 ? `${esc(r.name)} · ` : ''}${esc(r.gun.name)}</b><span>${ammoText(r.plan)}</span>
+          <small>✓ ${t(POWER_CHECK[r.plan.power] ?? '')}</small></li>`,
+      )
+      .join('');
+    if (!items) return '';
+    // As GameEngine::start: one break per magazine change, up to MAX_RELOAD_BREAKS.
+    const breakMs = S.hello?.game?.reload_break_ms ?? 5000;
+    const swaps = Math.max(0, ...rows.map((r) => ammoPlan(r.gun, targets, ipsc)?.swaps ?? 0));
+    const breaks = ipsc || !breakMs ? 0 : Math.min(MAX_RELOAD_BREAKS, swaps);
+    return `<div class="panel stack prep">
+      <span class="eyebrow">${icon('target')} ${t('เตรียมปืนก่อนเริ่ม')}</span>
+      <ul class="prep-list">${items}</ul>
+      ${breaks ? `<p class="prep-break">${icon('clock')} ${t('ระหว่างเกมมีพักเปลี่ยนแม็ก {n} ครั้ง ครั้งละ {s} วินาที เวลาเกมหยุดรอ', { n: breaks, s: Math.round(breakMs / 1000) })}</p>` : ''}
+      <p class="muted small">${t('คิดจาก {n} เป้า{x} เผื่อยิงพลาดครึ่งหนึ่ง และสำรอง 5 นัด', { n: targets, x: ipsc ? t(' (เป้าละ 2 นัด)') : '' })}</p>
+    </div>`;
+  }
+  const orderPrepHtml = (o) => {
+    const guns = pricing()?.guns ?? [];
+    const rows = (o.players ?? []).map((pl) => ({ name: pl.name, gun: guns.find((g) => g.name === pl.gun) ?? null }));
+    return prepHtml(rows, o.mode === IPSC ? ipscTargetCount() : o.targets, o.mode === IPSC);
+  };
+
   Views.pay = {
     choice: null, // { id, option } the customer's pick for their current order
     html() {
@@ -3091,6 +3163,7 @@
                 : t('จ่ายแล้วแจ้งพนักงาน เมื่อพนักงานยืนยันรับเงิน ปุ่ม START จะขึ้นที่หน้านี้')
             }</p>
           </div>
+          ${orderPrepHtml(o)}
           <div class="panel stack">
             ${
               S.admin
@@ -3112,6 +3185,7 @@
             ${lines}
             <p class="hint center">${t('ได้รับเงินแล้ว พร้อมแล้วกด START')}</p>
           </div>
+          ${orderPrepHtml(o)}
           <button class="btn primary huge block" id="pay-start" type="button" data-act="start">START</button>
           <p class="hint center" id="pay-why"></p>`;
         this.updateStart();
@@ -3200,8 +3274,11 @@
     },
     pausedHtml() {
       return `<div class="panel paused-panel stack" id="paused" hidden>
-          <b>${t('เกมหยุดชั่วคราว')}</b>
+          <b id="paused-title">${t('เกมหยุดชั่วคราว')}</b>
           <span class="muted small" id="paused-why"></span>
+          <div class="row pause-reasons" id="pause-reasons" ${CLOUD || S.kiosk ? 'hidden' : ''}>
+            ${Object.entries(PAUSE_REASONS).map(([k, v]) => `<button class="chip" type="button" data-reason="${k}">${t(v)}</button>`).join('')}
+          </div>
           <button class="btn primary block" id="resume-btn" type="button" ${CLOUD ? 'hidden' : ''}>${t('เล่นต่อ')}</button>
           <div class="stack-sm" id="restart-box" ${CLOUD ? 'hidden' : ''}>
             <input type="password" id="restart-pin" inputmode="numeric" maxlength="8" placeholder="${t('PIN พนักงาน')}" autocomplete="off" hidden>
@@ -3222,6 +3299,11 @@
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
+      // Why the game stopped, for every screen (tap again to clear).
+      $('#pause-reasons', root)?.addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-reason]');
+        if (b) send({ t: 'pause_reason', reason: b.dataset.reason === S.game?.pause_reason ? '' : b.dataset.reason });
+      });
       $('#restart-btn', root).addEventListener('click', () => this.restart());
       this.showSound();
       $('#sound-btn', root).addEventListener('click', () => {
@@ -3286,6 +3368,40 @@
     },
     pausable() {
       return ['running', 'countdown'].includes(S.game?.state);
+    },
+    // Before the countdown: each player shoots their mannequin's ready zone (the head) once
+    // gun, magazines and gas are ready. Duel waits for both; solo for either mannequin.
+    showReady(g) {
+      const box = $('#cd-ready');
+      const lanes = (g.lanes ?? []).map((l, i) => ({ ...l, i })).filter((l) => l.in_use && l.ready_zone != null);
+      const key = `${g.run}:${g.ready_mask}:${lanes.map((l) => `${l.i}${l.ready_zone}`).join()}:${S.kiosk}:${window.I18N.lang}`;
+      if (!box || key === this.readyKey) return;
+      this.readyKey = key;
+      const duel = g.mode === 2;
+      const done = (i) => Boolean(g.ready_mask & (1 << i));
+      const zones = [...new Set(lanes.map((l) => l.ready_zone))];
+      const what = zones.length === 1 ? zoneName(zones[0]) : t('เป้าที่กะพริบ');
+      const rows = duel
+        ? lanes.map((l) => {
+            const ok = done(l.i);
+            return `<li class="${ok ? 'ok' : ''}"><b>${nameOf(g.players?.[l.player])}</b><em>${t('หุ่น {n}', { n: l.i + 1 })} · ${zoneName(l.ready_zone)}</em><strong>${ok ? `✓ ${t('พร้อม')}` : t('รอ…')}</strong></li>`;
+          })
+        : [
+            `<li><b>${nameOf(g.players?.[0])}</b><em>${
+              lanes.length === 1
+                ? t('หุ่น {n}', { n: lanes[0].i + 1 })
+                : zones.length === 1
+                  ? t('หุ่นตัวไหนก็ได้')
+                  : lanes.map((l) => `${t('หุ่น {n}', { n: l.i + 1 })} · ${zoneName(l.ready_zone)}`).join(` ${t('หรือ')} `)
+            }</em><strong>${t('รอ…')}</strong></li>`,
+          ];
+      const staff = !CLOUD && !S.kiosk;
+      box.innerHTML = `
+        <h2>${t('ยิง{z}หุ่นเมื่อพร้อม', { z: what })}</h2>
+        <p class="cd-ready-check">${t('แม็กใส่กระสุนเต็ม · แก๊ส/แบตพร้อม · ใส่แว่นแล้ว')}</p>
+        <ul>${rows.join('')}</ul>
+        <p class="muted small">${duel ? t('นับถอยหลังเมื่อพร้อมครบทุกคน') : t('ยิงแล้วนับถอยหลัง {n} วินาที', { n: Math.round((S.hello?.game?.countdown_ms ?? 5000) / 1000) })}</p>
+        ${staff ? `<div class="row"><button class="btn primary" id="ready-go" type="button">${icon('zap')} ${t('เริ่มเลย ไม่ต้องรอ')}</button><button class="btn" id="ready-pause" type="button">${t('พักเกม')}</button></div>` : ''}`;
     },
     bindHold(btn, action) {
       let timer = 0;
@@ -3388,7 +3504,14 @@
       hold.classList.toggle('danger', !pausable);
       $('.label', hold).textContent = pausable ? t('กดค้างเพื่อพักเกม') : t('กดค้างเพื่อจบเกม');
       if (paused) {
-        $('#paused-why').textContent = gameNodesOnline() ? t('กดเล่นต่อเมื่อพร้อม') : t('รอหุ่นกลับมาออนไลน์…');
+        const reason = PAUSE_REASONS[g.pause_reason];
+        $('#paused-title').textContent = reason ? t(reason) : t('เกมหยุดชั่วคราว');
+        $$('#pause-reasons [data-reason]').forEach((b) => b.classList.toggle('on', b.dataset.reason === g.pause_reason));
+        $('#paused-why').textContent = !gameNodesOnline()
+          ? t('รอหุ่นกลับมาออนไลน์…')
+          : reason
+            ? t('เวลาเกมหยุดรอ ไม่เสียเวลาเล่น · กดเล่นต่อเมื่อพร้อม')
+            : t('กดเล่นต่อเมื่อพร้อม');
         $('#resume-btn').disabled = !gameNodesOnline();
         // Restart: needs at least one mannequin (both for a duel), and a staff PIN when
         // the players paused it themselves.
@@ -3436,7 +3559,8 @@
 
       const ipsc = g.mode === IPSC;
       let remaining = g.remaining_ms;
-      if (g.state === 'running') remaining = g.ends_at - now;
+      // A reload break stops the clock: the hub's remaining_ms is where it stands.
+      if (g.state === 'running' && !g.reload) remaining = g.ends_at - now;
       // IPSC counts up from the start signal; the bar fills as targets go out.
       const elapsed = g.state === 'running' && g.started_at != null ? now - g.started_at : g.elapsed_ms ?? 0;
       const clock = $('#clock');
@@ -3449,7 +3573,9 @@
       }
       if (S.kiosk) Arena.frame(g, remaining);
       const count = $('#target-count');
-      if (count) {
+      if (count && g.state === 'running' && g.reload === 'pending') {
+        count.textContent = t('เป้าถัดไปหลังเปลี่ยนแม็ก');
+      } else if (count) {
         count.textContent = !g.targets
           ? ''
           : ipsc
@@ -3459,7 +3585,30 @@
 
       const overlay = $('#countdown');
       overlay.classList.toggle('ipsc', ipsc);
-      if (g.state === 'countdown' && ipsc) {
+      const waiting = g.state === 'countdown' && Boolean(g.ready_wait);
+      const reloading = g.state === 'running' && g.reload === 'break';
+      overlay.classList.toggle('ready', waiting);
+      overlay.classList.toggle('reload', reloading);
+      const label = $('.cd-label', overlay);
+      const labelText = reloading ? t('เปลี่ยนแม็ก!') : t('เตรียมพร้อม');
+      if (label && label.textContent !== labelText) label.textContent = labelText;
+      if (reloading) {
+        overlay.hidden = false;
+        const n = Math.max(1, Math.ceil((g.reload_ends_at - now) / 1000));
+        if (n !== this.lastCountdown) {
+          this.lastCountdown = n;
+          const num = $('#countdown-num');
+          num.textContent = n;
+          num.style.animation = 'none';
+          void num.offsetWidth;
+          num.style.animation = '';
+          if (S.soundOn && n <= 3) Sound.tick();
+        }
+      } else if (waiting) {
+        overlay.hidden = false;
+        this.lastCountdown = null;
+        this.showReady(g);
+      } else if (g.state === 'countdown' && ipsc) {
         overlay.hidden = false;
         const left = g.countdown_ends_at - now;
         // A new countdown (or one restarted after a pause) starts the calls over.
@@ -6159,6 +6308,8 @@
               </div>
               <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
               <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
+              <label class="field">พักเปลี่ยนแม็ก (มิลลิวินาที, 0 = ไม่พัก): ปืนที่แม็กจุไม่พอทั้งเกม จะได้พักกลางเกมตามจำนวนแม็กที่ต้องเปลี่ยน (ไม่เกิน 3 ครั้ง) ไฟเป้าหยุดและเวลาเกมหยุดรอ ไม่ใช้กับ IPSC<input type="number" min="0" max="15000" step="500" id="reload-break" required></label>
+              <label class="toggle"><input type="checkbox" id="ready-check"> เช็กความพร้อมก่อนเริ่ม: หลังกดเริ่ม ไฟหัวหุ่นจะกะพริบเหลือง ผู้เล่นยิงหัวเมื่อแม็ก แก๊ส และแว่นพร้อม แล้วจึงนับถอยหลัง (ดวล: รอครบทั้งสองคน · ไม่ใช้กับ IPSC · หน้าเกมมีปุ่ม "เริ่มเลย" ไม่ต้องรอ)</label>
               ${DIFFICULTY.map((d, i) =>
                 i === HARD
                   ? `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที (ไฟติดนานเท่าไรตั้งที่ "ยาก: ไฟสุ่ม" ด้านล่าง)</span>
@@ -6414,6 +6565,8 @@
             zone_points: ZONES.map((_, i) => Number($(`#pts-${i}`).value)),
             wrong_penalty: Number($('#penalty').value),
             grace_ms: Number($('#grace').value),
+            ready_check: $('#ready-check').checked,
+            reload_break_ms: Number($('#reload-break').value),
             difficulty: DIFFICULTY.map((_, i) => ({
               // Hard: the longest a target stays lit, which the hub keeps equal to max_ms.
               active_ms: i === HARD ? readHardRandom().max_ms : Number($(`#act-${i}`).value),
@@ -6435,7 +6588,7 @@
       });
       $('#gun-add', root)?.addEventListener('click', () => {
         this.priceDraft = this.readPriceForm();
-        this.priceDraft.guns.push({ name: '', kind: 'long', note: '', prices: this.priceDraft.durations_s.map(() => 0) });
+        this.priceDraft.guns.push({ name: '', kind: 'long', note: '', ...gunDefaults('long'), prices: this.priceDraft.durations_s.map(() => 0) });
         this.priceDirty = true;
         this.renderGuns();
       });
@@ -7151,6 +7304,8 @@
           name: $('.g-name', row).value.trim(),
           kind: $('.g-kind', row).value,
           note: $('.g-note', row).value.trim(),
+          power: $('.g-power', row).value,
+          mag_rounds: Number($('.g-mag', row).value),
           prices: durations.map((_, j) => Number($(`.g-price[data-j="${j}"]`, row)?.value || 0)),
         })),
       };
@@ -7171,6 +7326,12 @@
             <button class="btn small ghost g-del" type="button" data-i="${i}">ลบ</button>
           </div>
           <input class="g-note" type="text" maxlength="30" placeholder="หมายเหตุ เช่น ต้องเปลี่ยนแม็ก" value="${esc(g.note ?? '')}">
+          <div class="row gun-spec">
+            <label><span class="mini-label">ระบบ</span><select class="g-power">${Object.entries(GUN_POWERS)
+              .map(([k, label]) => `<option value="${k}" ${gunSpec(g).power === k ? 'selected' : ''}>${label}</option>`)
+              .join('')}</select></label>
+            <label><span class="mini-label">แม็กละ (นัด)</span><input class="g-mag" type="number" min="1" max="${MAX_MAG_ROUNDS}" step="1" value="${gunSpec(g).mag_rounds}" required></label>
+          </div>
           <div class="price-grid">${p.durations_s
             .map(
               (d, j) =>
@@ -7254,6 +7415,8 @@
         s.game.zone_points.forEach((v, i) => set(`pts-${i}`, v));
         set('penalty', s.game.wrong_penalty);
         set('grace', s.game.grace_ms);
+        if ($('#ready-check')) $('#ready-check').checked = s.game.ready_check !== false;
+        set('reload-break', s.game.reload_break_ms ?? 5000);
         s.game.difficulty.forEach((d, i) => {
           if (i !== HARD) set(`act-${i}`, d.active_ms);
           set(`tpm-${i}`, d.targets_per_min);
@@ -7581,6 +7744,12 @@
       render();
     });
     window.addEventListener('hashchange', render);
+    // The ready screen's "start now" (staff, or a player who skips the ready shot).
+    $('#countdown')?.addEventListener('click', (ev) => {
+      if (ev.target.closest('#ready-go')) send({ t: 'ready_go' });
+      // Someone isn't ready after all (gun jammed, no gas): the paused screen has resume and stop.
+      if (ev.target.closest('#ready-pause')) send({ t: 'pause' });
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && gameActive()) keepAwake(true);
     });

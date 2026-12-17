@@ -113,6 +113,10 @@ inline uint16_t targetCount(uint16_t durationS, const DifficultyTiming& t) {
   return static_cast<uint16_t>(static_cast<uint32_t>(durationS) * t.targetsPerMin / 60u);
 }
 
+// Reload breaks: at most this many in one game, each at most kMaxReloadBreakMs.
+constexpr uint8_t kMaxReloadBreaks = 3;
+constexpr uint32_t kMaxReloadBreakMs = 15000;
+
 struct GameSettings {
   std::array<uint8_t, kZoneCount> zonePoints{{5, 2, 3, 4, 4}};
   uint8_t wrongPenalty = 0;
@@ -125,6 +129,13 @@ struct GameSettings {
   // (the longest a target stays lit) by whoever sets them (hub settings, admin form).
   RandomLights hardRandom;
   uint32_t countdownMs = 5000;  // matches the length of the phone's countdown sound
+  // Before the countdown, each player shoots their mannequin's ready zone (the head) to
+  // say gun, mags and gas are ready; staff can start without it. Not IPSC (it has its
+  // own range calls).
+  bool readyCheck = true;
+  // A gun whose magazines can't hold a whole game gets breaks to change them: no target
+  // lights and the clock stops for this long (0 = no breaks). Not IPSC.
+  uint32_t reloadBreakMs = 5000;
   uint32_t graceMs = 150;
   uint32_t feedbackHitMs = 300;
   uint32_t feedbackMissMs = 150;
@@ -140,7 +151,7 @@ struct GameSettings {
       if (!d.isValid()) return false;
     }
     if (!hardRandom.isValid(difficulty[static_cast<uint8_t>(Difficulty::Hard)])) return false;
-    return graceMs <= 1000 && countdownMs <= 10000;
+    return graceMs <= 1000 && countdownMs <= 10000 && reloadBreakMs <= kMaxReloadBreakMs;
   }
 };
 
@@ -178,8 +189,13 @@ struct StartRequest {
   // Pace fixed when the game was priced, so a paid order plays what was sold even if
   // the admin changes the levels meanwhile. targetsPerMin 0 = use the current settings.
   DifficultyTiming timing;
+  // Rounds a magazine of each player's gun holds (PriceList), 0 = not known: decides
+  // the reload breaks (see GameSettings::reloadBreakMs).
+  std::array<uint16_t, kMaxPlayers> magRounds{};
   uint32_t seed = 1;
 };
+
+enum class ReloadPhase : uint8_t { None, Pending, Break };
 
 enum class StartError : uint8_t { None, Busy, BadMode, BadDuration, BadDifficulty, BadName, NoZones, NoLanes, DuelNeedsBoth,
                                      DuelNoCommonZone };
@@ -210,6 +226,7 @@ struct LaneView {
   uint8_t player = 0;
   uint8_t litMask = 0;  // zones lit now (IPSC lights several at once)
   uint8_t tapMask = 0;  // IPSC: lit zones that already took their first round
+  int8_t readyZone = -1;  // waiting for ready: the zone to shoot on this mannequin
 };
 
 // IPSC: one round that landed on a lit target, timed from the start signal.
@@ -225,9 +242,17 @@ struct GameSnapshot {
   GameMode mode = GameMode::Solo;
   Difficulty difficulty = Difficulty::Normal;
   uint16_t durationS = 0;
-  uint32_t countdownEndsAt = 0;
+  uint32_t countdownEndsAt = 0;  // 0 while waiting for ready
+  bool waitingReady = false;     // countdown not begun: players shoot their ready zone first
+  uint8_t readyMask = 0;         // lanes whose player shot their ready zone
   uint32_t endsAt = 0;
   uint32_t remainingMs = 0;
+  // Reload breaks: Pending = no new targets until the lit ones are done; Break = change
+  // magazines until reloadEndsAt. The clock stands still through both.
+  ReloadPhase reload = ReloadPhase::None;
+  uint32_t reloadEndsAt = 0;
+  uint8_t reloadBreaks = 0;  // in this game
+  uint8_t reloadsDone = 0;
   uint8_t playerCount = 0;
   uint16_t targets = 0;       // targets this game will show (per player in a duel)
   uint16_t targetsShown = 0;  // lit so far (IPSC: cleared so far)

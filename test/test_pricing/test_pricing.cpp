@@ -125,6 +125,52 @@ void test_validation() {
   TEST_ASSERT_NOT_NULL(p.validate());
 }
 
+// Each gun says what drives it and how many rounds a magazine holds.
+void test_gun_power_and_magazine() {
+  PriceList p = menu();
+  p.guns[0].magRounds = 0;
+  TEST_ASSERT_NOT_NULL(p.validate());
+  p.guns[0].magRounds = kMaxMagRounds + 1;
+  TEST_ASSERT_NOT_NULL(p.validate());
+  p.guns[0].magRounds = 1;
+  TEST_ASSERT_NULL(p.validate());
+
+  // Guns saved before these were asked get what their kind usually is.
+  Gun aeg{"AEG", GunKind::Electric, "", {}};
+  fillGunDefaults(aeg);
+  TEST_ASSERT_EQUAL(static_cast<int>(GunPower::Battery), static_cast<int>(aeg.power));
+  TEST_ASSERT_EQUAL_UINT16(120, aeg.magRounds);
+  Gun pistol{"Glock", GunKind::Short, "", {}};
+  fillGunDefaults(pistol);
+  TEST_ASSERT_EQUAL(static_cast<int>(GunPower::Gas), static_cast<int>(pistol.power));
+  TEST_ASSERT_EQUAL_UINT16(20, pistol.magRounds);
+  for (const Gun& g : defaultPriceList().guns) TEST_ASSERT_TRUE(g.magRounds >= 1);
+
+  GunPower power = GunPower::Battery;
+  for (GunPower x : {GunPower::Battery, GunPower::Gas, GunPower::Spring}) {
+    TEST_ASSERT_TRUE(parseGunPower(toString(x), power));
+    TEST_ASSERT_EQUAL(static_cast<int>(x), static_cast<int>(power));
+  }
+  TEST_ASSERT_FALSE(parseGunPower("nitro", power));
+  TEST_ASSERT_FALSE(parseGunPower(nullptr, power));
+}
+
+// How much to load: 1.5 rounds a target (IPSC: two hits each) and 5 spare.
+void test_rounds_and_magazines_to_prepare() {
+  TEST_ASSERT_EQUAL_UINT16(41, roundsFor(24, false));  // hard 60 s
+  TEST_ASSERT_EQUAL_UINT16(20, roundsFor(10, false));  // normal 30 s
+  TEST_ASSERT_EQUAL_UINT16(35, roundsFor(10, true));   // IPSC, 10 targets x 2 hits
+  TEST_ASSERT_EQUAL_UINT16(5, roundsFor(0, false));
+  TEST_ASSERT_EQUAL_UINT16(0xFFFF, roundsFor(0xFFFF, true));
+
+  TEST_ASSERT_EQUAL_UINT16(3, magsFor(41, 20));  // pistol: 20 + 20 + 1
+  TEST_ASSERT_EQUAL_UINT16(2, magsFor(41, 30));
+  TEST_ASSERT_EQUAL_UINT16(1, magsFor(41, 120));  // AEG mid-cap
+  TEST_ASSERT_EQUAL_UINT16(1, magsFor(40, 40));
+  TEST_ASSERT_EQUAL_UINT16(1, magsFor(0, 30));
+  TEST_ASSERT_EQUAL_UINT16(41, magsFor(41, 0));
+}
+
 void test_pay_method_round_trips() {
   PayMethod m = PayMethod::Unknown;
   TEST_ASSERT_TRUE(parsePayMethod("cash", m));
@@ -147,6 +193,8 @@ int main(int, char**) {
   RUN_TEST(test_rejects_unknown_time_and_missing_gun);
   RUN_TEST(test_no_guns_configured_is_free_and_needs_no_gun);
   RUN_TEST(test_validation);
+  RUN_TEST(test_gun_power_and_magazine);
+  RUN_TEST(test_rounds_and_magazines_to_prepare);
   RUN_TEST(test_pay_method_round_trips);
   return UNITY_END();
 }

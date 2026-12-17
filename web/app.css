@@ -482,6 +482,31 @@ body::before {
 /* IPSC: range commands in words instead of numbers, no rings or label */
 .countdown.ipsc .cd-rings, .countdown.ipsc .cd-label { display: none; }
 .countdown.ipsc #countdown-num { font-size: min(16vmin, 120px); font-style: normal; color: var(--amber); text-shadow: 0 0 40px rgb(255 190 60 / 50%); text-align: center; padding: 0 6vw; }
+/* Before the countdown: shoot the ready zone (Play.showReady) */
+.cd-ready { display: none; }
+.countdown.ready .cd-rings, .countdown.ready .cd-label, .countdown.ready #countdown-num { display: none; }
+/* reload break: the countdown overlay in cyan */
+.countdown.reload #countdown-num { color: var(--cyan, #4fe3ff); text-shadow: 0 0 60px rgb(79 227 255 / 60%); }
+.countdown.reload .cd-label { color: var(--cyan, #4fe3ff); font-size: clamp(24px, 6vmin, 56px); }
+.countdown.reload .cd-rings i { border-color: var(--cyan, #4fe3ff); }
+.pause-reasons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.pause-reasons .chip.on { border-color: var(--amber); color: var(--amber); background: rgb(255 190 60 / 12%); }
+.prep-break { margin: 0; font-size: 14px; color: var(--cyan, #4fe3ff); display: flex; gap: 6px; align-items: center; }
+.prep-break svg { width: 16px; height: 16px; flex: none; }
+/* the wait can be long: the tab bar and the demo bar stay usable over it */
+.countdown.ready { z-index: 22; }
+.countdown.ready .cd-ready .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.countdown.ready .cd-ready { display: grid; gap: 14px; justify-items: center; text-align: center; padding: 24px; max-width: min(640px, 94vw); }
+.cd-ready h2 { margin: 0; font-family: var(--display); font-weight: 800; font-size: clamp(28px, 7vmin, 64px); color: var(--amber); text-shadow: 0 0 30px rgb(255 190 60 / 45%); animation: ready-blink 1.2s ease-in-out infinite; }
+@keyframes ready-blink { 50% { opacity: .55; } }
+.cd-ready .cd-ready-check { margin: 0; font-size: clamp(14px, 2.6vmin, 22px); color: var(--text); }
+.cd-ready ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; width: 100%; }
+.cd-ready li { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name state" "where state"; align-items: center; gap: 2px 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgb(255 190 60 / 40%); background: rgb(255 190 60 / 8%); text-align: left; }
+.cd-ready li b { grid-area: name; font-size: clamp(16px, 3vmin, 26px); }
+.cd-ready li em { grid-area: where; font-style: normal; color: var(--muted); font-size: 14px; }
+.cd-ready li strong { grid-area: state; color: var(--amber); font-size: clamp(15px, 2.6vmin, 22px); }
+.cd-ready li.ok { border-color: rgb(124 255 79 / 50%); background: rgb(124 255 79 / 10%); }
+.cd-ready li.ok strong { color: var(--toxic); }
 .countdown .cd-label { animation: none; text-shadow: none; font-style: normal; align-self: start; margin-top: 18vh; font-family: var(--display); font-weight: 600; letter-spacing: .08em; color: var(--amber); font-size: 20px; }
 
 /* ---------- results ---------- */
@@ -620,6 +645,15 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .gun-row .row { gap: 8px; align-items: center; }
 .gun-row .g-name { flex: 1 1 auto; min-width: 0; }
 .gun-row .g-kind { flex: 0 0 auto; width: auto; }
+/* What to load before the start (prepHtml): rounds, magazines, the gun's one check. */
+.prep .eyebrow { color: var(--amber); }
+.prep-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.prep-list li { display: grid; gap: 2px; padding: 10px 12px; border-radius: 12px; background: var(--panel-2); border-left: 3px solid var(--amber); }
+.prep-list li span { font-weight: 600; }
+.prep-list li small { color: var(--toxic); }
+.gun-hint { margin: 6px 0 0; color: var(--amber); display: flex; align-items: center; gap: 6px; }
+.gun-row .gun-spec { align-items: end; }
+.gun-row .gun-spec label { display: grid; gap: 2px; flex: 1 1 0; min-width: 0; text-align: left; }
 .price-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
 .price-grid input { padding: 0 8px; text-align: center; }
 .sales-table th.n, .sales-table td.n { text-align: right; font-variant-numeric: tabular-nums; }

@@ -37,6 +37,8 @@ void gameSettings(JsonObject g, const GameSettings& s) {
   for (uint8_t p : s.zonePoints) pts.add(p);
   g["wrong_penalty"] = s.wrongPenalty;
   g["countdown_ms"] = s.countdownMs;
+  g["ready_check"] = s.readyCheck;
+  g["reload_break_ms"] = s.reloadBreakMs;
   JsonArray diff = g["difficulty"].to<JsonArray>();
   for (const auto& d : s.difficulty) {
     JsonObject o = diff.add<JsonObject>();
@@ -89,7 +91,8 @@ String publicConfig(const HubSettings& s) {
   return serialize(doc);
 }
 
-String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy, bool interrupted) {
+String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy, bool interrupted,
+             const char* pauseReason) {
   JsonDocument doc;
   doc["t"] = "state";
   doc["rev"] = g.revision;
@@ -103,11 +106,27 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
   JsonObject game = doc["game"].to<JsonObject>();
   game["state"] = toString(g.state);
   game["run"] = g.run;
-  if (g.state == GameState::Paused) game["interrupted"] = interrupted;
+  if (g.state == GameState::Paused) {
+    game["interrupted"] = interrupted;
+    if (pauseReason != nullptr) game["pause_reason"] = pauseReason;
+  }
   game["mode"] = static_cast<uint8_t>(g.mode);
   game["difficulty"] = static_cast<uint8_t>(g.difficulty);
   game["duration_s"] = g.durationS;
   game["countdown_ends_at"] = g.countdownEndsAt;
+  if (g.reloadBreaks > 0) {
+    game["reloads"] = g.reloadBreaks;
+    game["reloads_done"] = g.reloadsDone;
+  }
+  if (g.reload != ReloadPhase::None) {
+    // pending: the last targets before the break; break: change magazines until reload_ends_at.
+    game["reload"] = g.reload == ReloadPhase::Break ? "break" : "pending";
+    if (g.reload == ReloadPhase::Break) game["reload_ends_at"] = g.reloadEndsAt;
+  }
+  if (g.waitingReady) {
+    game["ready_wait"] = true;
+    game["ready_mask"] = g.readyMask;
+  }
   game["ends_at"] = g.endsAt;
   game["remaining_ms"] = g.remainingMs;
   game["targets"] = g.targets;
@@ -128,6 +147,7 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
     o["player"] = l.player;
     o["lit"] = l.litMask;
     o["tapped"] = l.tapMask;
+    if (l.readyZone >= 0) o["ready_zone"] = l.readyZone;
   }
 
   JsonArray n = doc["nodes"].to<JsonArray>();

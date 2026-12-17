@@ -179,7 +179,7 @@ void App::handleWeb(const WebEvent& e, uint32_t nowMs) {
   switch (e.kind) {
     case WebEventKind::Connect:
       reply(e.clientId, msg::hello(settings_, false));
-      reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_));
+      reply(e.clientId, msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_, pauseReason_));
       if (engine_.state() == GameState::Finished) {
         const bool test = engine_.lastResult().sale.test;  // never saved, so no id
         reply(e.clientId, msg::resultMessage(engine_.lastResult(), test ? 0 : history_.nextId() - 1, 0));
@@ -321,7 +321,7 @@ void App::broadcastState(uint32_t nowMs, bool changed) {
   lastBroadcastMs_ = nowMs;
   lastBroadcastRev_ = engine_.revision();
   broadcastNodesRev_ = nodesRev_;
-  const String json = msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_);
+  const String json = msg::state(engine_.snapshot(nowMs), nowMs, registry_, busyReason(), interrupted_, pauseReason_);
   web_.broadcast(json);
   web_.publishState(json);
   // Phones on the hub Wi-Fi get a keepalive every second; the cloud copy only on
@@ -417,7 +417,7 @@ namespace {
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
-      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
+      "sim_nodes", "start", "ready_go", "stop", "pause", "pause_reason", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -708,6 +708,16 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
     startGame(client, cmd, nowMs);
   } else if (strcmp(type, "pause") == 0) {
     engine_.pause(nowMs);
+    pauseReason_ = nullptr;
+  } else if (strcmp(type, "pause_reason") == 0) {
+    // Paused: say why on every screen (the gun jammed, the players are refilling).
+    if (engine_.state() != GameState::Paused) return;
+    const char* r = cmd["reason"] | "";
+    pauseReason_ = strcmp(r, "gun") == 0 ? "gun" : strcmp(r, "ammo") == 0 ? "ammo" : nullptr;
+    ++nodesRev_;
+  } else if (strcmp(type, "ready_go") == 0) {
+    // Waiting for the ready shots: start the countdown without them (whoever pressed START).
+    engine_.startCountdown(nowMs);
   } else if (strcmp(type, "restart") == 0) {
     restartGame(client, cmd, nowMs);
   } else if (strcmp(type, "stop") == 0) {
@@ -715,8 +725,8 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
   } else if (strcmp(type, "resume") == 0) {
     if (!laneNodesOnline()) {
       reply(client, msg::error("node_offline", "รอให้หุ่นที่ใช้ในเกมนี้กลับมาออนไลน์ก่อน"));
-    } else {
-      engine_.resume(nowMs);
+    } else if (engine_.resume(nowMs)) {
+      pauseReason_ = nullptr;
     }
   } else if (strcmp(type, "reset") == 0) {
     engine_.reset();
@@ -728,7 +738,9 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
     if (roleOf(client) < Role::Manager && !registry_.node(node).simulated) {
       return reply(client, msg::error("auth_required", "ยิงจำลองได้เฉพาะผู้จัดการขึ้นไป"));
     }
-    if (engine_.state() != GameState::Running) return reply(client, msg::error("not_running", "ยังไม่ได้เริ่มเกม"));
+    if (engine_.state() != GameState::Running && !engine_.waitingReady()) {
+      return reply(client, msg::error("not_running", "ยังไม่ได้เริ่มเกม"));
+    }
     engine_.onHit(nodeIdToLane(node), static_cast<uint8_t>(zone), nowMs, nowMs);
   } else if (isAdmin(client)) {
     onAdminCommand(client, type, cmd, nowMs);
@@ -896,6 +908,13 @@ bool App::launchGame(uint32_t client, StartRequest req, uint32_t nowMs) {
   }
   for (uint8_t l = 0; l < kLaneCount; ++l) req.zoneMask[l] = settings_.nodes[l].zonesEnabled;
   req.seed = esp_random();
+  // Each player's magazine, from the gun they chose: decides the reload breaks.
+  for (uint8_t p = 0; p < kMaxPlayers; ++p) {
+    req.magRounds[p] = 0;
+    for (const game::Gun& gun : settings_.pricing.guns) {
+      if (!req.sale.gun[p].empty() && gun.name == req.sale.gun[p]) req.magRounds[p] = gun.magRounds;
+    }
+  }
 
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     if (tuningMask_ & (1u << node)) setTuning(node, false);
@@ -907,6 +926,7 @@ bool App::launchGame(uint32_t client, StartRequest req, uint32_t nowMs) {
   }
   currentReq_ = req;
   interrupted_ = false;
+  pauseReason_ = nullptr;
   return true;
 }
 

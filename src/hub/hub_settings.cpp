@@ -77,6 +77,8 @@ void HubSettings::toJson(JsonObject out, bool includeSecrets) const {
   for (uint8_t p : game.zonePoints) pts.add(p);
   g["wrong_penalty"] = game.wrongPenalty;
   g["grace_ms"] = game.graceMs;
+  g["ready_check"] = game.readyCheck;
+  g["reload_break_ms"] = game.reloadBreakMs;
   JsonArray diff = g["difficulty"].to<JsonArray>();
   for (const auto& d : game.difficulty) {
     JsonObject o = diff.add<JsonObject>();
@@ -122,6 +124,15 @@ bool HubSettings::applyGame(JsonObjectConst in, String& error) {
       return false;
     }
     next.graceMs = in["grace_ms"].as<uint32_t>();
+  }
+  // Saved before the ready check existed: keep what is set (on by default).
+  if (!in["ready_check"].isNull()) next.readyCheck = in["ready_check"].as<bool>();
+  if (!in["reload_break_ms"].isNull()) {
+    if (!inRange(in["reload_break_ms"], 0, game::kMaxReloadBreakMs)) {
+      error = "พักเปลี่ยนแม็กต้องอยู่ระหว่าง 0–15000 ms";
+      return false;
+    }
+    next.reloadBreakMs = in["reload_break_ms"].as<uint32_t>();
   }
   JsonArrayConst diff = in["difficulty"].as<JsonArrayConst>();
   if (diff.size() != game::kDifficultyCount) {
@@ -231,6 +242,8 @@ void pricingToJson(JsonObject out, const game::PriceList& p) {
     o["name"] = g.name.c_str();
     o["kind"] = game::toString(g.kind);
     o["note"] = g.note.c_str();
+    o["power"] = game::toString(g.power);
+    o["mag_rounds"] = g.magRounds;
     JsonArray prices = o["prices"].to<JsonArray>();
     for (uint32_t v : g.prices) prices.add(v);
   }
@@ -278,6 +291,19 @@ bool HubSettings::applyPricing(JsonObjectConst in, String& error) {
     if (!game::parseGunKind(g["kind"] | "", gun.kind)) {
       error = "ประเภทปืนต้องเป็น ปืนยาว ปืนสั้น หรือปืนไฟฟ้า";
       return false;
+    }
+    // Saved before power and magazine size were asked: what a gun of its kind usually is.
+    game::fillGunDefaults(gun);
+    if (!g["power"].isNull() && !game::parseGunPower(g["power"] | "", gun.power)) {
+      error = "ระบบปืนต้องเป็น แบตเตอรี่ แก๊ส หรือสปริง";
+      return false;
+    }
+    if (!g["mag_rounds"].isNull()) {
+      if (!inRange(g["mag_rounds"], 1, game::kMaxMagRounds)) {
+        error = "แม็กต้องจุ 1–500 นัด";
+        return false;
+      }
+      gun.magRounds = g["mag_rounds"].as<uint16_t>();
     }
     for (JsonVariantConst v : g["prices"].as<JsonArrayConst>()) {
       if (!inRange(v, 0, game::kMaxPrice)) {
