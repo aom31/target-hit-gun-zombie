@@ -31,6 +31,7 @@
         grace_ms: 150,
         countdown_ms: 5000,
         ready_check: true,
+        reload_break_ms: 5000,
         difficulty: [
           { active_ms: 2500, targets_per_min: 15 },
           { active_ms: 1800, targets_per_min: 20 },
@@ -225,6 +226,21 @@
       g.slotsLit = 0;
       g.shots = [];
       g.botAt = 0;
+      g.pauseReason = null;
+      // One reload break per magazine change the guns need (the most any player needs),
+      // up to 3, spread over the targets (as GameEngine::start).
+      const breakMs = settings.game.reload_break_ms ?? 5000;
+      const mags = (req.sale?.guns ?? []).slice(0, req.names.length).map((name) => {
+        const gun = settings.pricing.guns.find((x) => x.name === name);
+        if (!gun?.mag_rounds) return 1;
+        const rounds = Math.min(0xffff, Math.floor((g.targets * 3 + 1) / 2) + 5);
+        return Math.max(1, Math.ceil(rounds / gun.mag_rounds));
+      });
+      g.reloadBreaks = g.mode === 3 || !breakMs ? 0 : Math.min(3, Math.max(0, ...mags.map((m) => m - 1)));
+      g.reloadsDone = 0;
+      g.reload = null;
+      g.reloadFrom = 0;
+      g.reloadEndsAt = 0;
       // Hard always lights at random, in ranges fitted to the pace it was sold with (as GameEngine::start).
       g.random = g.mode !== 3 && g.difficulty === 2;
       g.rl = g.random ? fittedTo(settings.game.hard_random, g.pace) : null;
@@ -435,6 +451,7 @@
       }
       if (!int(game.wrong_penalty, 0, 100)) return 'คะแนนที่หักต้องอยู่ระหว่าง 0–100';
       if (game.grace_ms != null && !int(game.grace_ms, 0, 1000)) return 'ช่วงผ่อนผันต้องอยู่ระหว่าง 0–1000 ms';
+      if (game.reload_break_ms != null && !int(game.reload_break_ms, 0, 15000)) return 'พักเปลี่ยนแม็กต้องอยู่ระหว่าง 0–15000 ms';
       if (!Array.isArray(game.difficulty) || game.difficulty.length !== 3) return 'ต้องมีค่าความยาก 3 ระดับ';
       for (let i = 0; i < 3; i++) {
         const d = game.difficulty[i];
@@ -626,6 +643,7 @@
     function onHit(laneIdx, zone, t) {
       if (g.state === 'countdown' && g.waitReady) return readyHit(laneIdx, zone, t);
       if (g.state !== 'running') return;
+      if (g.reload === 'break') return; // changing magazines: rounds fired now don't count
       const lane = g.lanes[laneIdx];
       if (!lane?.inUse) return;
       if (!(lane.mask & (1 << zone))) return;  // zone not in play on this mannequin: noise only
@@ -656,6 +674,7 @@
 
     function finish(reason) {
       g.waitReady = false;
+      g.reload = null;
       g.lanes.forEach((l) => {
         l.phase = 'inactive';
         l.on = [];
@@ -727,8 +746,10 @@
         if (g.random) scheduleRandom(t - 1000);
         else scheduleSlot();
         rev++;
+      } else if (g.state === 'running' && g.reload === 'break') {
+        if (t >= g.reloadEndsAt) endReload(t);
       } else if (g.state === 'running') {
-        if (t >= g.endsAt) return finish('finished');
+        if ((g.reload ? g.reloadFrom : t) >= g.endsAt) return finish('finished');
         g.lanes.forEach((lane, idx) => {
           if (!lane.inUse) return;
           if (lane.phase === 'active') {
@@ -749,9 +770,40 @@
           }
           if (lane.phase.startsWith('feedback') && t >= lane.phaseEndsAt) enterGap(lane);
         });
-        if (g.slotsLit < g.targets && t >= g.nextLightAt) (g.random ? lightRandom : lightSlot)(t);
+        if (g.reload === 'pending') {
+          // The last targets before the break go out on their own time; then the break.
+          if (!g.lanes.some((l) => l.inUse && l.phase === 'active')) {
+            g.reload = 'break';
+            g.reloadEndsAt = t + settings.game.reload_break_ms;
+            rev++;
+          }
+        } else if (g.slotsLit < g.targets && t >= g.nextLightAt && reloadDue()) {
+          g.reload = 'pending';
+          g.reloadFrom = t;
+          rev++;
+        } else if (g.slotsLit < g.targets && t >= g.nextLightAt) (g.random ? lightRandom : lightSlot)(t);
       }
       if (rev !== lastSentRev || t - lastSent > 1000) sendState();
+    }
+
+    // Break k (from 1) comes once k/(breaks+1) of the targets have been lit.
+    function reloadDue() {
+      if (g.reloadsDone >= g.reloadBreaks) return false;
+      return g.slotsLit >= Math.floor((g.targets * (g.reloadsDone + 1)) / (g.reloadBreaks + 1));
+    }
+
+    // Back to the game: what is still to come moves on by the time the clock stood
+    // still (GameEngine::endReload). No grace carries over the break.
+    function endReload(t) {
+      const shift = t - g.reloadFrom;
+      g.endsAt += shift;
+      g.runStart += shift;
+      g.nextLightAt += shift;
+      g.lanes.forEach((l) => l.inUse && (l.phaseEndsAt += shift));
+      g.reload = null;
+      g.reloadEndsAt = 0;
+      g.reloadsDone++;
+      rev++;
     }
 
     // The bot says ready a moment after the start, one mannequin at a time.
@@ -773,14 +825,19 @@
     function snapshot() {
       const t = now();
       let remaining = 0;
-      if (g.state === 'running') remaining = Math.max(0, g.endsAt - t);
-      else if (g.state === 'paused') remaining = g.endsAt ? g.endsAt - g.pausedAt : g.duration * 1000;
+      // A reload break stops the clock where it stood.
+      if (g.state === 'running') remaining = Math.max(0, g.endsAt - (g.reload ? g.reloadFrom : t));
+      else if (g.state === 'paused') remaining = g.endsAt ? g.endsAt - (g.reload ? g.reloadFrom : g.pausedAt) : g.duration * 1000;
       else if (g.state === 'countdown') remaining = g.duration * 1000;
       return {
         t: 'state', rev, now: t, busy: xt.active ? 'tuning' : null,
         game: {
           state: g.state, run: g.run ?? 0, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
-          ...(g.state === 'paused' ? { interrupted: !!g.interrupted } : {}),
+          ...(g.state === 'paused' ? { interrupted: !!g.interrupted, ...(g.pauseReason ? { pause_reason: g.pauseReason } : {}) } : {}),
+          ...(g.reloadBreaks ? { reloads: g.reloadBreaks, reloads_done: g.reloadsDone } : {}),
+          ...((g.state === 'running' || g.state === 'paused') && g.reload
+            ? { reload: g.reload, ...(g.reload === 'break' ? { reload_ends_at: g.reloadEndsAt } : {}) }
+            : {}),
           countdown_ends_at: g.countdownEndsAt, ends_at: g.endsAt, remaining_ms: remaining,
           ...(waitingReady() ? { ready_wait: true, ready_mask: g.readyMask } : {}),
           targets: g.targets ?? 0, targets_shown: g.slotsLit ?? 0,
@@ -833,6 +890,11 @@
         g.botReadyAt = 0;
       } else {
         const shift = t - g.pausedAt;
+        if (g.reload) {
+          g.reloadFrom += shift;
+          if (g.reload === 'break') g.reloadEndsAt += shift;
+        }
+        g.pauseReason = null;
         g.endsAt += shift;
         g.runStart += shift;
         g.nextLightAt += shift;
@@ -966,7 +1028,14 @@
           if (['countdown', 'running', 'paused'].includes(g.state)) finish('stopped');
           else if (g.state === 'finished') { g.state = 'idle'; rev++; }
           return;
-        case 'pause': return pause();
+        case 'pause':
+          g.pauseReason = null;
+          return pause();
+        case 'pause_reason':
+          if (g.state !== 'paused') return;
+          g.pauseReason = ['gun', 'ammo'].includes(cmd.reason) ? cmd.reason : null;
+          rev++;
+          return;
         case 'resume': return resume();
         case 'ready_go':
           if (g.state === 'countdown' && g.waitReady) beginCountdown(now());
@@ -1190,6 +1259,7 @@
     if (typeof game.wrong_penalty === 'number') settings.game.wrong_penalty = game.wrong_penalty;
     if (game.countdown_ms > 0) settings.game.countdown_ms = game.countdown_ms;
     if (typeof game.ready_check === 'boolean') settings.game.ready_check = game.ready_check;
+    if (Number.isInteger(game.reload_break_ms)) settings.game.reload_break_ms = game.reload_break_ms;
     if (Array.isArray(game.difficulty) && game.difficulty.length === 3) {
       settings.game.difficulty = game.difficulty.map((d) => ({ active_ms: d.active_ms, targets_per_min: d.targets_per_min }));
     }

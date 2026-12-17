@@ -554,6 +554,168 @@ void test_ready_check_lights_the_ready_zone() {
   TEST_ASSERT_EQUAL(static_cast<int>(LedColor::Yellow), static_cast<int>(led.steady.color));
 }
 
+// ---------------------------------------------------------------- reload breaks
+
+struct ReloadRun {
+  uint8_t breaks = 0;
+  uint8_t breaksSeen = 0;
+  uint16_t targetsLit = 0;
+  uint16_t litBeforeFirstBreak = 0;
+  uint32_t finishedAt = 0;
+  uint32_t frozenMs = 0;  // time the clock stood still
+  bool litDuringBreak = false;
+  bool clockMovedDuringBreak = false;
+  int scoredDuringBreak = 0;
+};
+
+// Plays a whole game from t=0, shooting each target 200 ms after it lights, and a stray
+// round into every reload break.
+ReloadRun playWithReloads(const StartRequest& req) {
+  ReloadRun r;
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(req, 0)));
+  r.breaks = engine->snapshot(0).reloadBreaks;
+  ReloadPhase was = ReloadPhase::None;
+  uint32_t breakRemaining = 0;
+  std::array<uint32_t, kLaneCount> litAt{};
+  for (uint32_t t = 0; engine->state() != GameState::Finished; t += 10) {
+    TEST_ASSERT_TRUE_MESSAGE(t < 200000, "game never ended");
+    engine->tick(t);
+    const auto s = engine->snapshot(t);
+    if (s.reload != ReloadPhase::None) r.frozenMs += 10;
+    if (s.reload == ReloadPhase::Break) {
+      if (was != ReloadPhase::Break) {
+        ++r.breaksSeen;
+        breakRemaining = s.remainingMs;
+        if (r.breaksSeen == 1) r.litBeforeFirstBreak = s.targetsShown;
+        const int32_t before = s.players[0].score + s.players[0].wrong;
+        engine->onHit(0, 0, t, t);
+        const auto after = engine->snapshot(t);
+        r.scoredDuringBreak += after.players[0].score + after.players[0].wrong - before;
+      }
+      if (s.remainingMs != breakRemaining) r.clockMovedDuringBreak = true;
+      for (const auto& l : s.lanes) r.litDuringBreak = r.litDuringBreak || l.litMask != 0;
+    }
+    was = s.reload;
+    for (uint8_t l = 0; l < kLaneCount; ++l) {
+      const auto& lane = s.lanes[l];
+      if (lane.phase != LanePhase::Active) {
+        litAt[l] = 0;
+        continue;
+      }
+      if (litAt[l] == 0) litAt[l] = t;
+      if (t - litAt[l] >= 200) engine->onHit(l, static_cast<uint8_t>(lane.target), t, t);
+    }
+    r.targetsLit = s.targetsShown;
+    r.finishedAt = t;
+  }
+  return r;
+}
+
+void test_reload_breaks_follow_the_magazine() {
+  StartRequest r = soloRequest();  // normal, 30 s: 10 targets, 20 rounds with spares
+  r.magRounds[0] = 120;            // one magazine holds the game
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 0)));
+  TEST_ASSERT_EQUAL(0, engine->snapshot(0).reloadBreaks);
+  engine->stop(10);
+  r.magRounds[0] = 0;  // not known: no breaks
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 20)));
+  TEST_ASSERT_EQUAL(0, engine->snapshot(20).reloadBreaks);
+  engine->stop(30);
+  r.magRounds[0] = 10;  // 2 magazines: 1 break
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 40)));
+  TEST_ASSERT_EQUAL(1, engine->snapshot(40).reloadBreaks);
+  engine->stop(50);
+  r.magRounds[0] = 1;  // never more than kMaxReloadBreaks
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 60)));
+  TEST_ASSERT_EQUAL(kMaxReloadBreaks, engine->snapshot(60).reloadBreaks);
+  engine->stop(70);
+  // Duel: the player whose gun needs more changes decides.
+  StartRequest d = duelRequest();
+  d.magRounds = {{120, 7}};
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(d, 80)));
+  TEST_ASSERT_EQUAL(2, engine->snapshot(80).reloadBreaks);
+  engine->stop(90);
+  // Off in the settings.
+  GameSettings s = plainSettings();
+  s.reloadBreakMs = 0;
+  TEST_ASSERT_TRUE(engine->setSettings(s));
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 100)));
+  TEST_ASSERT_EQUAL(0, engine->snapshot(100).reloadBreaks);
+  engine->stop(110);
+  s.reloadBreakMs = kMaxReloadBreakMs + 1;
+  TEST_ASSERT_FALSE(engine->setSettings(s));
+}
+
+void test_reload_break_stops_targets_and_clock() {
+  StartRequest r = soloRequest();
+  r.magRounds[0] = 10;
+  const ReloadRun run = playWithReloads(r);
+  TEST_ASSERT_EQUAL(1, run.breaks);
+  TEST_ASSERT_EQUAL(1, run.breaksSeen);
+  TEST_ASSERT_EQUAL(5, run.litBeforeFirstBreak);  // halfway through the targets
+  TEST_ASSERT_EQUAL(10, run.targetsLit);          // none lost to the break
+  TEST_ASSERT_FALSE(run.litDuringBreak);
+  TEST_ASSERT_FALSE(run.clockMovedDuringBreak);
+  TEST_ASSERT_EQUAL(0, run.scoredDuringBreak);
+  TEST_ASSERT_TRUE(run.frozenMs >= GameSettings{}.reloadBreakMs);
+  // The game is as long as without the break, plus the time the clock stood still.
+  const int32_t played = static_cast<int32_t>(run.finishedAt - kCountdown - run.frozenMs);
+  TEST_ASSERT_INT_WITHIN(30, 30000, played);
+  const auto last = engine->lastResult();
+  TEST_ASSERT_EQUAL(10, last.players[0].hits);
+  TEST_ASSERT_EQUAL(0, last.players[0].misses);
+}
+
+void test_reload_breaks_duel_and_hard() {
+  StartRequest d = duelRequest();
+  d.difficulty = Difficulty::Hard;
+  d.durationS = 60;
+  d.magRounds = {{20, 30}};
+  const ReloadRun run = playWithReloads(d);
+  TEST_ASSERT_TRUE(run.breaks >= 1);
+  TEST_ASSERT_EQUAL(run.breaks, run.breaksSeen);
+  TEST_ASSERT_EQUAL(targetCount(60, GameSettings{}.difficulty[2]), run.targetsLit);
+  TEST_ASSERT_FALSE(run.litDuringBreak);
+  TEST_ASSERT_FALSE(run.clockMovedDuringBreak);
+}
+
+void test_reload_break_survives_pause() {
+  StartRequest r = soloRequest();
+  r.magRounds[0] = 10;
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 0)));
+  uint32_t t = 0;
+  while (engine->snapshot(t).reload != ReloadPhase::Break) {
+    t += 10;
+    engine->tick(t);
+    const auto s = engine->snapshot(t);
+    if (s.lanes[0].phase == LanePhase::Active) engine->onHit(0, static_cast<uint8_t>(s.lanes[0].target), t, t);
+    TEST_ASSERT_TRUE_MESSAGE(t < 60000, "no break");
+  }
+  const auto atBreak = engine->snapshot(t);
+  const uint32_t left = atBreak.reloadEndsAt - t;
+  engine->pause(t + 1000);
+  auto s = engine->snapshot(t + 9000);
+  TEST_ASSERT_EQUAL(static_cast<int>(ReloadPhase::Break), static_cast<int>(s.reload));
+  TEST_ASSERT_EQUAL_UINT32(atBreak.remainingMs, s.remainingMs);  // the clock still stands
+  TEST_ASSERT_TRUE(engine->resume(t + 10000));
+  s = engine->snapshot(t + 10000);
+  TEST_ASSERT_EQUAL(static_cast<int>(ReloadPhase::Break), static_cast<int>(s.reload));
+  TEST_ASSERT_EQUAL_UINT32(t + 10000 + left - 1000, s.reloadEndsAt);  // the rest of the break
+  TEST_ASSERT_EQUAL_UINT32(atBreak.remainingMs, s.remainingMs);
+  runUntil(t + 10000, s.reloadEndsAt);
+  s = engine->snapshot(s.reloadEndsAt);
+  TEST_ASSERT_EQUAL(static_cast<int>(ReloadPhase::None), static_cast<int>(s.reload));
+  TEST_ASSERT_EQUAL(1, s.reloadsDone);
+  TEST_ASSERT_EQUAL_UINT32(atBreak.remainingMs, s.remainingMs);
+}
+
+void test_reload_breaks_skip_ipsc() {
+  StartRequest r = ipscRequest();
+  r.magRounds[0] = 1;
+  startIpsc(r);
+  TEST_ASSERT_EQUAL(0, engine->snapshot(kIpscCountdownMs).reloadBreaks);
+}
+
 }  // namespace
 
 void setUp() {
@@ -1252,5 +1414,10 @@ int main(int, char**) {
   RUN_TEST(test_ready_check_staff_start_and_pause);
   RUN_TEST(test_ready_check_skips_ipsc);
   RUN_TEST(test_ready_check_lights_the_ready_zone);
+  RUN_TEST(test_reload_breaks_follow_the_magazine);
+  RUN_TEST(test_reload_break_stops_targets_and_clock);
+  RUN_TEST(test_reload_breaks_duel_and_hard);
+  RUN_TEST(test_reload_break_survives_pause);
+  RUN_TEST(test_reload_breaks_skip_ipsc);
   return UNITY_END();
 }

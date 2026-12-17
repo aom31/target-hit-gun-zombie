@@ -84,6 +84,10 @@ class GameEngine {
   void showReady();
   void readyHit(uint8_t lane, uint8_t zone, uint32_t nowMs);
   void beginCountdown(uint32_t nowMs);
+  bool reloadDue() const;
+  void startReload(uint32_t nowMs);
+  void endReload(uint32_t nowMs);
+  uint32_t clockAt(uint32_t nowMs) const { return reload_ != ReloadPhase::None ? reloadFrom_ : nowMs; }
   void lightSlot(uint32_t nowMs);
   void scheduleSlot();
   void lightRandom(uint32_t nowMs);
@@ -114,6 +118,11 @@ class GameEngine {
   bool waitReady_ = false;   // in Countdown, before it counts: waiting for the players' ready shots
   uint8_t readyMask_ = 0;    // lanes whose player shot their ready zone
   std::array<int8_t, kLaneCount> readyZone_{{-1, -1}};
+  uint8_t reloadBreaks_ = 0;    // this game's reload breaks
+  uint8_t reloadsDone_ = 0;
+  ReloadPhase reload_ = ReloadPhase::None;
+  uint32_t reloadFrom_ = 0;     // when the clock stopped for this break
+  uint32_t reloadEndsAt_ = 0;   // Break: when the targets go on again
   uint32_t endsAt_ = 0;
   uint32_t pausedAt_ = 0;
   uint8_t playerCount_ = 0;

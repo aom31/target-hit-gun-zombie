@@ -78,6 +78,7 @@ void HubSettings::toJson(JsonObject out, bool includeSecrets) const {
   g["wrong_penalty"] = game.wrongPenalty;
   g["grace_ms"] = game.graceMs;
   g["ready_check"] = game.readyCheck;
+  g["reload_break_ms"] = game.reloadBreakMs;
   JsonArray diff = g["difficulty"].to<JsonArray>();
   for (const auto& d : game.difficulty) {
     JsonObject o = diff.add<JsonObject>();
@@ -126,6 +127,13 @@ bool HubSettings::applyGame(JsonObjectConst in, String& error) {
   }
   // Saved before the ready check existed: keep what is set (on by default).
   if (!in["ready_check"].isNull()) next.readyCheck = in["ready_check"].as<bool>();
+  if (!in["reload_break_ms"].isNull()) {
+    if (!inRange(in["reload_break_ms"], 0, game::kMaxReloadBreakMs)) {
+      error = "พักเปลี่ยนแม็กต้องอยู่ระหว่าง 0–15000 ms";
+      return false;
+    }
+    next.reloadBreakMs = in["reload_break_ms"].as<uint32_t>();
+  }
   JsonArrayConst diff = in["difficulty"].as<JsonArrayConst>();
   if (diff.size() != game::kDifficultyCount) {
     error = "ต้องมีค่าความยาก 3 ระดับ";

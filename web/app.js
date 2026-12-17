@@ -31,6 +31,8 @@
     const mags = magsFor(rounds, spec.mag_rounds);
     return { rounds, mags, mag: spec.mag_rounds, power: spec.power, swaps: mags - 1 };
   };
+  // Why staff paused a game (hub App::pauseReason_).
+  const PAUSE_REASONS = { gun: 'ปืนมีปัญหา', ammo: 'เติมกระสุน/แก๊ส' };
   const POWER_CHECK = { gas: 'เติมแก๊สให้เต็มทุกแม็ก', battery: 'ชาร์จแบตให้เต็ม', spring: 'ลองยิงก่อน 1 นัด' };
   const ammoText = (a) =>
     `${t('เตรียม ~{r} นัด · {m} แม็ก (แม็กละ {n})', { r: a.rounds, m: a.mags, n: a.mag })} · ${
@@ -39,6 +41,7 @@
   // Game mode "IPSC test speed": every zone lights at once, two hits put one out, the
   // run ends when all are out. Sold, saved and ranked like the others, by fastest time.
   const IPSC = 3;
+  const MAX_RELOAD_BREAKS = 3; // kMaxReloadBreaks in lib/game/game_types.h
   // Ranking page: the season-points board (every mode together) in place of a game mode.
   const POINTS = 0;
   const PERIODS = ['day', 'week', 'month', 'all'];
@@ -3054,9 +3057,14 @@
       )
       .join('');
     if (!items) return '';
+    // As GameEngine::start: one break per magazine change, up to MAX_RELOAD_BREAKS.
+    const breakMs = S.hello?.game?.reload_break_ms ?? 5000;
+    const swaps = Math.max(0, ...rows.map((r) => ammoPlan(r.gun, targets, ipsc)?.swaps ?? 0));
+    const breaks = ipsc || !breakMs ? 0 : Math.min(MAX_RELOAD_BREAKS, swaps);
     return `<div class="panel stack prep">
       <span class="eyebrow">${icon('target')} ${t('เตรียมปืนก่อนเริ่ม')}</span>
       <ul class="prep-list">${items}</ul>
+      ${breaks ? `<p class="prep-break">${icon('clock')} ${t('ระหว่างเกมมีพักเปลี่ยนแม็ก {n} ครั้ง ครั้งละ {s} วินาที เวลาเกมหยุดรอ', { n: breaks, s: Math.round(breakMs / 1000) })}</p>` : ''}
       <p class="muted small">${t('คิดจาก {n} เป้า{x} เผื่อยิงพลาดครึ่งหนึ่ง และสำรอง 5 นัด', { n: targets, x: ipsc ? t(' (เป้าละ 2 นัด)') : '' })}</p>
     </div>`;
   }
@@ -3266,8 +3274,11 @@
     },
     pausedHtml() {
       return `<div class="panel paused-panel stack" id="paused" hidden>
-          <b>${t('เกมหยุดชั่วคราว')}</b>
+          <b id="paused-title">${t('เกมหยุดชั่วคราว')}</b>
           <span class="muted small" id="paused-why"></span>
+          <div class="row pause-reasons" id="pause-reasons" ${CLOUD || S.kiosk ? 'hidden' : ''}>
+            ${Object.entries(PAUSE_REASONS).map(([k, v]) => `<button class="chip" type="button" data-reason="${k}">${t(v)}</button>`).join('')}
+          </div>
           <button class="btn primary block" id="resume-btn" type="button" ${CLOUD ? 'hidden' : ''}>${t('เล่นต่อ')}</button>
           <div class="stack-sm" id="restart-box" ${CLOUD ? 'hidden' : ''}>
             <input type="password" id="restart-pin" inputmode="numeric" maxlength="8" placeholder="${t('PIN พนักงาน')}" autocomplete="off" hidden>
@@ -3288,6 +3299,11 @@
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
+      // Why the game stopped, for every screen (tap again to clear).
+      $('#pause-reasons', root)?.addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-reason]');
+        if (b) send({ t: 'pause_reason', reason: b.dataset.reason === S.game?.pause_reason ? '' : b.dataset.reason });
+      });
       $('#restart-btn', root).addEventListener('click', () => this.restart());
       this.showSound();
       $('#sound-btn', root).addEventListener('click', () => {
@@ -3488,7 +3504,14 @@
       hold.classList.toggle('danger', !pausable);
       $('.label', hold).textContent = pausable ? t('กดค้างเพื่อพักเกม') : t('กดค้างเพื่อจบเกม');
       if (paused) {
-        $('#paused-why').textContent = gameNodesOnline() ? t('กดเล่นต่อเมื่อพร้อม') : t('รอหุ่นกลับมาออนไลน์…');
+        const reason = PAUSE_REASONS[g.pause_reason];
+        $('#paused-title').textContent = reason ? t(reason) : t('เกมหยุดชั่วคราว');
+        $$('#pause-reasons [data-reason]').forEach((b) => b.classList.toggle('on', b.dataset.reason === g.pause_reason));
+        $('#paused-why').textContent = !gameNodesOnline()
+          ? t('รอหุ่นกลับมาออนไลน์…')
+          : reason
+            ? t('เวลาเกมหยุดรอ ไม่เสียเวลาเล่น · กดเล่นต่อเมื่อพร้อม')
+            : t('กดเล่นต่อเมื่อพร้อม');
         $('#resume-btn').disabled = !gameNodesOnline();
         // Restart: needs at least one mannequin (both for a duel), and a staff PIN when
         // the players paused it themselves.
@@ -3536,7 +3559,8 @@
 
       const ipsc = g.mode === IPSC;
       let remaining = g.remaining_ms;
-      if (g.state === 'running') remaining = g.ends_at - now;
+      // A reload break stops the clock: the hub's remaining_ms is where it stands.
+      if (g.state === 'running' && !g.reload) remaining = g.ends_at - now;
       // IPSC counts up from the start signal; the bar fills as targets go out.
       const elapsed = g.state === 'running' && g.started_at != null ? now - g.started_at : g.elapsed_ms ?? 0;
       const clock = $('#clock');
@@ -3549,7 +3573,9 @@
       }
       if (S.kiosk) Arena.frame(g, remaining);
       const count = $('#target-count');
-      if (count) {
+      if (count && g.state === 'running' && g.reload === 'pending') {
+        count.textContent = t('เป้าถัดไปหลังเปลี่ยนแม็ก');
+      } else if (count) {
         count.textContent = !g.targets
           ? ''
           : ipsc
@@ -3560,8 +3586,25 @@
       const overlay = $('#countdown');
       overlay.classList.toggle('ipsc', ipsc);
       const waiting = g.state === 'countdown' && Boolean(g.ready_wait);
+      const reloading = g.state === 'running' && g.reload === 'break';
       overlay.classList.toggle('ready', waiting);
-      if (waiting) {
+      overlay.classList.toggle('reload', reloading);
+      const label = $('.cd-label', overlay);
+      const labelText = reloading ? t('เปลี่ยนแม็ก!') : t('เตรียมพร้อม');
+      if (label && label.textContent !== labelText) label.textContent = labelText;
+      if (reloading) {
+        overlay.hidden = false;
+        const n = Math.max(1, Math.ceil((g.reload_ends_at - now) / 1000));
+        if (n !== this.lastCountdown) {
+          this.lastCountdown = n;
+          const num = $('#countdown-num');
+          num.textContent = n;
+          num.style.animation = 'none';
+          void num.offsetWidth;
+          num.style.animation = '';
+          if (S.soundOn && n <= 3) Sound.tick();
+        }
+      } else if (waiting) {
         overlay.hidden = false;
         this.lastCountdown = null;
         this.showReady(g);
@@ -6265,6 +6308,7 @@
               </div>
               <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
               <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
+              <label class="field">พักเปลี่ยนแม็ก (มิลลิวินาที, 0 = ไม่พัก): ปืนที่แม็กจุไม่พอทั้งเกม จะได้พักกลางเกมตามจำนวนแม็กที่ต้องเปลี่ยน (ไม่เกิน 3 ครั้ง) ไฟเป้าหยุดและเวลาเกมหยุดรอ ไม่ใช้กับ IPSC<input type="number" min="0" max="15000" step="500" id="reload-break" required></label>
               <label class="toggle"><input type="checkbox" id="ready-check"> เช็กความพร้อมก่อนเริ่ม: หลังกดเริ่ม ไฟหัวหุ่นจะกะพริบเหลือง ผู้เล่นยิงหัวเมื่อแม็ก แก๊ส และแว่นพร้อม แล้วจึงนับถอยหลัง (ดวล: รอครบทั้งสองคน · ไม่ใช้กับ IPSC · หน้าเกมมีปุ่ม "เริ่มเลย" ไม่ต้องรอ)</label>
               ${DIFFICULTY.map((d, i) =>
                 i === HARD
@@ -6522,6 +6566,7 @@
             wrong_penalty: Number($('#penalty').value),
             grace_ms: Number($('#grace').value),
             ready_check: $('#ready-check').checked,
+            reload_break_ms: Number($('#reload-break').value),
             difficulty: DIFFICULTY.map((_, i) => ({
               // Hard: the longest a target stays lit, which the hub keeps equal to max_ms.
               active_ms: i === HARD ? readHardRandom().max_ms : Number($(`#act-${i}`).value),
@@ -7371,6 +7416,7 @@
         set('penalty', s.game.wrong_penalty);
         set('grace', s.game.grace_ms);
         if ($('#ready-check')) $('#ready-check').checked = s.game.ready_check !== false;
+        set('reload-break', s.game.reload_break_ms ?? 5000);
         s.game.difficulty.forEach((d, i) => {
           if (i !== HARD) set(`act-${i}`, d.active_ms);
           set(`tpm-${i}`, d.targets_per_min);

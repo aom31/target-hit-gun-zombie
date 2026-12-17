@@ -485,6 +485,14 @@ body::before {
 /* Before the countdown: shoot the ready zone (Play.showReady) */
 .cd-ready { display: none; }
 .countdown.ready .cd-rings, .countdown.ready .cd-label, .countdown.ready #countdown-num { display: none; }
+/* reload break: the countdown overlay in cyan */
+.countdown.reload #countdown-num { color: var(--cyan, #4fe3ff); text-shadow: 0 0 60px rgb(79 227 255 / 60%); }
+.countdown.reload .cd-label { color: var(--cyan, #4fe3ff); font-size: clamp(24px, 6vmin, 56px); }
+.countdown.reload .cd-rings i { border-color: var(--cyan, #4fe3ff); }
+.pause-reasons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.pause-reasons .chip.on { border-color: var(--amber); color: var(--amber); background: rgb(255 190 60 / 12%); }
+.prep-break { margin: 0; font-size: 14px; color: var(--cyan, #4fe3ff); display: flex; gap: 6px; align-items: center; }
+.prep-break svg { width: 16px; height: 16px; flex: none; }
 /* the wait can be long: the tab bar and the demo bar stay usable over it */
 .countdown.ready { z-index: 22; }
 .countdown.ready .cd-ready .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }

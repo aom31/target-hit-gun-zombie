@@ -24,7 +24,7 @@ String hello(const HubSettings& s, bool admin);
 String publicConfig(const HubSettings& s);
 // interrupted: the game was paused because a mannequin dropped, so anyone may restart it.
 String state(const game::GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, const char* busy,
-             bool interrupted = false);
+             bool interrupted = false, const char* pauseReason = nullptr);
 String event(const game::GameEvent& e);
 void result(JsonObject out, const game::GameResult& r, uint32_t id, uint64_t epochMs);
 String resultMessage(const game::GameResult& r, uint32_t id, uint64_t epochMs);

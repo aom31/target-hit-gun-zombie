@@ -1,5 +1,9 @@
 #include "game_engine.h"
 
+#include <algorithm>
+
+#include "pricing.h"
+
 namespace tr::game {
 
 namespace {
@@ -10,6 +14,7 @@ constexpr LedSteady kCountdownLook{LedColor::White, LedFx::Blink, 500};
 constexpr LedSteady kPausedLook{LedColor::Yellow, LedFx::Blink, 1000};
 constexpr LedSteady kReadyLook{LedColor::Yellow, LedFx::Blink, 400};  // shoot me when ready
 constexpr LedSteady kReadyDoneLook{LedColor::Green, LedFx::Solid, 0};  // this player is ready
+constexpr LedSteady kReloadLook{LedColor::Cyan, LedFx::Blink, 500};    // change magazines
 constexpr uint16_t kTapFlashMs = 120;  // IPSC first hit: brief blue, then the target stays lit
 
 uint8_t zoneBit(uint8_t zone) { return static_cast<uint8_t>(1u << zone); }
@@ -108,6 +113,20 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
   slotMs_ = ipsc ? 0 : static_cast<uint32_t>(req.durationS) * 1000u / targets;
   sale_ = req.sale;
   durationS_ = ipsc ? 0 : req.durationS;
+  // One break per magazine change the guns need (the most any player needs), spread
+  // evenly over the targets. Players carry spare rounds (roundsFor) for misses.
+  reloadBreaks_ = 0;
+  if (!ipsc && settings_.reloadBreakMs > 0) {
+    for (uint8_t p = 0; p < playerCount; ++p) {
+      if (req.magRounds[p] == 0) continue;
+      const uint16_t mags = magsFor(roundsFor(targets, false), req.magRounds[p]);
+      reloadBreaks_ = static_cast<uint8_t>(std::max<uint16_t>(reloadBreaks_, std::min<uint16_t>(mags - 1, kMaxReloadBreaks)));
+    }
+  }
+  reloadsDone_ = 0;
+  reload_ = ReloadPhase::None;
+  reloadFrom_ = 0;
+  reloadEndsAt_ = 0;
   shotCount_ = 0;
   playerCount_ = playerCount;
   for (uint8_t p = 0; p < kMaxPlayers; ++p) {
@@ -179,6 +198,37 @@ void GameEngine::readyHit(uint8_t l, uint8_t zone, uint32_t nowMs) {
   bump();
 }
 
+// Break k (from 1) comes once k/(breaks+1) of the targets have been lit.
+bool GameEngine::reloadDue() const {
+  if (reloadsDone_ >= reloadBreaks_) return false;
+  const uint32_t after = static_cast<uint32_t>(targetCount_) * (reloadsDone_ + 1u) / (reloadBreaks_ + 1u);
+  return slotsLit_ >= after;
+}
+
+// The clock stops now (the next target was due); targets still lit play out first.
+void GameEngine::startReload(uint32_t nowMs) {
+  reload_ = ReloadPhase::Pending;
+  reloadFrom_ = nowMs;
+  bump();
+}
+
+// Back to the game: everything still to come moves on by the time the clock stood still,
+// as on resume. The targets before the break are done, so no grace carries over it.
+void GameEngine::endReload(uint32_t nowMs) {
+  const uint32_t shift = nowMs - reloadFrom_;
+  endsAt_ += shift;
+  runStartMs_ += shift;
+  nextLightAt_ += shift;
+  for (Lane& lane : lanes_) {
+    if (lane.inUse) lane.phaseEndsAt += shift;
+  }
+  reload_ = ReloadPhase::None;
+  reloadEndsAt_ = 0;
+  ++reloadsDone_;
+  allLanesLeds(kOff);
+  bump();
+}
+
 bool GameEngine::startCountdown(uint32_t nowMs) {
   if (!waitingReady()) return false;
   beginCountdown(nowMs);
@@ -237,6 +287,10 @@ bool GameEngine::resume(uint32_t nowMs) {
   endsAt_ += shift;
   runStartMs_ += shift;
   nextLightAt_ += shift;
+  if (reload_ != ReloadPhase::None) {
+    reloadFrom_ += shift;
+    if (reload_ == ReloadPhase::Break) reloadEndsAt_ += shift;
+  }
   for (Lane& lane : lanes_) {
     if (!lane.inUse) continue;
     lane.phaseEndsAt += shift;
@@ -250,7 +304,7 @@ bool GameEngine::resume(uint32_t nowMs) {
     }
   }
   state_ = GameState::Running;
-  allLanesLeds(kOff);
+  allLanesLeds(reload_ == ReloadPhase::Break ? kReloadLook : kOff);
   for (uint8_t l = 0; l < kLaneCount; ++l) {
     const Lane& lane = lanes_[l];
     if (!lane.inUse) continue;
@@ -292,7 +346,11 @@ void GameEngine::tick(uint32_t nowMs) {
       break;
 
     case GameState::Running:
-      if (reached(nowMs, endsAt_)) {
+      if (reload_ == ReloadPhase::Break) {
+        if (reached(nowMs, reloadEndsAt_)) endReload(nowMs);
+        break;
+      }
+      if (reached(clockAt(nowMs), endsAt_)) {
         // IPSC's limit is only a safety net: a run that hits it was not completed.
         finish(mode_ == GameMode::Ipsc ? EndReason::Stopped : EndReason::Finished, nowMs);
         return;
@@ -321,6 +379,22 @@ void GameEngine::tick(uint32_t nowMs) {
             break;
         }
       }
+      if (reload_ == ReloadPhase::Pending) {
+        // The last targets before the break go out on their own time; then the break.
+        bool lit = false;
+        for (const Lane& lane : lanes_) lit = lit || (lane.inUse && lane.phase == LanePhase::Active);
+        if (!lit) {
+          reload_ = ReloadPhase::Break;
+          reloadEndsAt_ = nowMs + settings_.reloadBreakMs;
+          allLanesLeds(kReloadLook);
+          bump();
+        }
+        break;
+      }
+      if (slotsLit_ < targetCount_ && reached(nowMs, nextLightAt_) && reloadDue()) {
+        startReload(nowMs);
+        break;
+      }
       if (slotsLit_ < targetCount_ && reached(nowMs, nextLightAt_)) {
         if (random_) {
           lightRandom(nowMs);
@@ -341,6 +415,8 @@ void GameEngine::onHit(uint8_t laneIndex, uint8_t zone, uint32_t hitMs, uint32_t
   if (laneIndex >= kLaneCount || zone >= kZoneCount) return;
   if (waitingReady()) return readyHit(laneIndex, zone, nowMs);
   if (state_ != GameState::Running) return;
+  // Changing magazines: rounds fired to clear or check a gun don't count either way.
+  if (reload_ == ReloadPhase::Break) return;
   Lane& lane = lanes_[laneIndex];
   if (!lane.inUse) return;
   // A zone this mannequin doesn't use (no piezo wired, or switched off by the admin)
@@ -393,6 +469,12 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
   s.difficulty = difficulty_;
   s.durationS = durationS_;
   s.countdownEndsAt = countdownEndsAt_;
+  s.reloadBreaks = reloadBreaks_;
+  s.reloadsDone = reloadsDone_;
+  if (state_ == GameState::Running || state_ == GameState::Paused) {
+    s.reload = reload_;
+    s.reloadEndsAt = reload_ == ReloadPhase::Break ? reloadEndsAt_ : 0;
+  }
   s.waitingReady = (state_ == GameState::Countdown || state_ == GameState::Paused) && endsAt_ == 0 && waitReady_;
   s.readyMask = readyMask_;
   s.endsAt = endsAt_;
@@ -418,11 +500,11 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
       s.remainingMs = static_cast<uint32_t>(durationS_) * 1000u;
       break;
     case GameState::Running:
-      s.remainingMs = reached(nowMs, endsAt_) ? 0 : endsAt_ - nowMs;
+      s.remainingMs = reached(clockAt(nowMs), endsAt_) ? 0 : endsAt_ - clockAt(nowMs);
       break;
     case GameState::Paused:
       s.remainingMs = endsAt_ == 0 ? static_cast<uint32_t>(durationS_) * 1000u
-                                   : (reached(pausedAt_, endsAt_) ? 0 : endsAt_ - pausedAt_);
+                                   : (reached(clockAt(pausedAt_), endsAt_) ? 0 : endsAt_ - clockAt(pausedAt_));
       break;
     default:
       s.remainingMs = 0;
@@ -716,6 +798,7 @@ uint32_t GameEngine::lastShotMs() const {
 void GameEngine::finish(EndReason reason, uint32_t nowMs) {
   (void)nowMs;
   waitReady_ = false;
+  reload_ = ReloadPhase::None;
   if (reason == EndReason::Finished) {
     allLanesLeds(kOff, LedColor::White, static_cast<uint16_t>(settings_.finishFlashMs));
   } else {
