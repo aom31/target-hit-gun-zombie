@@ -14,6 +14,9 @@
   const DIFF_KEYS = ['easy', 'normal', 'hard'];
   const now = () => performance.now();
   const rand = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
+  // fillGunDefaults (lib/game/pricing.cpp).
+  const gunDefaults = (kind) =>
+    kind === 'electric' ? { power: 'battery', mag_rounds: 120 } : kind === 'short' ? { power: 'gas', mag_rounds: 20 } : { power: 'gas', mag_rounds: 30 };
 
   // shop (optional, `?demo=shop` from the public site): the real range's game rules,
   // price list and zones (its /live/hello) and its public games, so a developer can play
@@ -47,9 +50,9 @@
         cash: true,
         pay_image: 0, // upload one on the admin page; the demo keeps it as pay_image_url
         guns: [
-          { name: 'AR GBB', kind: 'long', note: 'ต้องเปลี่ยนแม็ก', prices: [100, 150, 200, 250] },
-          { name: 'AR AEG', kind: 'electric', note: 'ปืนไฟฟ้า ไม่ต้องเปลี่ยนแม็ก', prices: [80, 120, 160, 200] },
-          { name: 'ปืนสั้น GBB', kind: 'short', note: 'ต้องเปลี่ยนแม็ก', prices: [60, 100, 140, 180] },
+          { name: 'AR GBB', kind: 'long', note: 'ต้องเปลี่ยนแม็ก', power: 'gas', mag_rounds: 30, prices: [100, 150, 200, 250] },
+          { name: 'AR AEG', kind: 'electric', note: 'ปืนไฟฟ้า ไม่ต้องเปลี่ยนแม็ก', power: 'battery', mag_rounds: 120, prices: [80, 120, 160, 200] },
+          { name: 'ปืนสั้น GBB', kind: 'short', note: 'ต้องเปลี่ยนแม็ก', power: 'gas', mag_rounds: 20, prices: [60, 100, 140, 180] },
         ],
       },
       hardware: { lockout_ms: 60, arbiter_ms: 8, brightness: 255, color_order: 'RGB', led_khz: 800 },
@@ -997,6 +1000,12 @@
           const np = cmd.pricing;
           if (!np.durations_s.length || np.guns.some((x) => !x.name)) return error('invalid', 'ชื่อปืนต้องไม่ว่าง และต้องมีเวลาเล่นอย่างน้อย 1 แบบ');
           if (np.enabled && !np.guns.length) return error('invalid', 'เปิดระบบรับเงินต้องมีปืนอย่างน้อย 1 รายการ');
+          // As HubSettings::applyPricing: power and magazine size (a gun without them gets its kind's).
+          for (const gun of np.guns) {
+            Object.assign(gun, { ...gunDefaults(gun.kind), ...gun });
+            if (!['battery', 'gas', 'spring'].includes(gun.power)) return error('invalid', 'ระบบปืนต้องเป็น แบตเตอรี่ แก๊ส หรือสปริง');
+            if (!(Number.isInteger(gun.mag_rounds) && gun.mag_rounds >= 1 && gun.mag_rounds <= 500)) return error('invalid', 'แม็กต้องจุ 1–500 นัด');
+          }
           // The picture is not part of the form (as on the hub).
           settings.pricing = { ...np, pay_image: settings.pricing.pay_image, pay_image_url: settings.pricing.pay_image_url };
           emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
@@ -1142,6 +1151,8 @@
     }
     if (hello.pricing && Array.isArray(hello.pricing.durations_s)) {
       settings.pricing = { ...settings.pricing, ...hello.pricing, pay_image: 0, pay_image_url: '' };
+      // A hub from before power and magazine size: what each gun's kind usually is.
+      settings.pricing.guns = (settings.pricing.guns ?? []).map((gun) => ({ ...gunDefaults(gun.kind), ...gun }));
     }
     (hello.lane_zones ?? []).slice(0, LANES).forEach((mask, i) => {
       if (mask >= 1 && mask <= 31) settings.nodes[i].zones_enabled = mask;

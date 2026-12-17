@@ -620,6 +620,8 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .gun-row .row { gap: 8px; align-items: center; }
 .gun-row .g-name { flex: 1 1 auto; min-width: 0; }
 .gun-row .g-kind { flex: 0 0 auto; width: auto; }
+.gun-row .gun-spec { align-items: end; }
+.gun-row .gun-spec label { display: grid; gap: 2px; flex: 1 1 0; min-width: 0; text-align: left; }
 .price-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
 .price-grid input { padding: 0 8px; text-align: center; }
 .sales-table th.n, .sales-table td.n { text-align: right; font-variant-numeric: tabular-nums; }

@@ -231,6 +231,8 @@ void pricingToJson(JsonObject out, const game::PriceList& p) {
     o["name"] = g.name.c_str();
     o["kind"] = game::toString(g.kind);
     o["note"] = g.note.c_str();
+    o["power"] = game::toString(g.power);
+    o["mag_rounds"] = g.magRounds;
     JsonArray prices = o["prices"].to<JsonArray>();
     for (uint32_t v : g.prices) prices.add(v);
   }
@@ -278,6 +280,19 @@ bool HubSettings::applyPricing(JsonObjectConst in, String& error) {
     if (!game::parseGunKind(g["kind"] | "", gun.kind)) {
       error = "ประเภทปืนต้องเป็น ปืนยาว ปืนสั้น หรือปืนไฟฟ้า";
       return false;
+    }
+    // Saved before power and magazine size were asked: what a gun of its kind usually is.
+    game::fillGunDefaults(gun);
+    if (!g["power"].isNull() && !game::parseGunPower(g["power"] | "", gun.power)) {
+      error = "ระบบปืนต้องเป็น แบตเตอรี่ แก๊ส หรือสปริง";
+      return false;
+    }
+    if (!g["mag_rounds"].isNull()) {
+      if (!inRange(g["mag_rounds"], 1, game::kMaxMagRounds)) {
+        error = "แม็กต้องจุ 1–500 นัด";
+        return false;
+      }
+      gun.magRounds = g["mag_rounds"].as<uint16_t>();
     }
     for (JsonVariantConst v : g["prices"].as<JsonArrayConst>()) {
       if (!inRange(v, 0, game::kMaxPrice)) {

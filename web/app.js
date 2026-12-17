@@ -14,6 +14,12 @@
   // Zone 3 is both legs: two plates that light together, either one scores.
   const ZONES = ['หัว', 'อก', 'ขา', 'ไหล่', 'แขน'];
   const GUN_KINDS = { long: 'ปืนยาว', short: 'ปืนสั้น', electric: 'ปืนไฟฟ้า' };
+  const GUN_POWERS = { battery: 'แบตเตอรี่', gas: 'แก๊ส', spring: 'สปริง' };
+  const MAX_MAG_ROUNDS = 500; // kMaxMagRounds (lib/game/pricing.h)
+  // fillGunDefaults (lib/game/pricing.cpp): a gun from a hub that does not send these yet.
+  const gunDefaults = (kind) =>
+    kind === 'electric' ? { power: 'battery', mag_rounds: 120 } : kind === 'short' ? { power: 'gas', mag_rounds: 20 } : { power: 'gas', mag_rounds: 30 };
+  const gunSpec = (g) => ({ ...gunDefaults(g?.kind), ...(g?.power ? { power: g.power } : {}), ...(g?.mag_rounds ? { mag_rounds: g.mag_rounds } : {}) });
   // Game mode "IPSC test speed": every zone lights at once, two hits put one out, the
   // run ends when all are out. Sold, saved and ranked like the others, by fastest time.
   const IPSC = 3;
@@ -6435,7 +6441,7 @@
       });
       $('#gun-add', root)?.addEventListener('click', () => {
         this.priceDraft = this.readPriceForm();
-        this.priceDraft.guns.push({ name: '', kind: 'long', note: '', prices: this.priceDraft.durations_s.map(() => 0) });
+        this.priceDraft.guns.push({ name: '', kind: 'long', note: '', ...gunDefaults('long'), prices: this.priceDraft.durations_s.map(() => 0) });
         this.priceDirty = true;
         this.renderGuns();
       });
@@ -7151,6 +7157,8 @@
           name: $('.g-name', row).value.trim(),
           kind: $('.g-kind', row).value,
           note: $('.g-note', row).value.trim(),
+          power: $('.g-power', row).value,
+          mag_rounds: Number($('.g-mag', row).value),
           prices: durations.map((_, j) => Number($(`.g-price[data-j="${j}"]`, row)?.value || 0)),
         })),
       };
@@ -7171,6 +7179,12 @@
             <button class="btn small ghost g-del" type="button" data-i="${i}">ลบ</button>
           </div>
           <input class="g-note" type="text" maxlength="30" placeholder="หมายเหตุ เช่น ต้องเปลี่ยนแม็ก" value="${esc(g.note ?? '')}">
+          <div class="row gun-spec">
+            <label><span class="mini-label">ระบบ</span><select class="g-power">${Object.entries(GUN_POWERS)
+              .map(([k, label]) => `<option value="${k}" ${gunSpec(g).power === k ? 'selected' : ''}>${label}</option>`)
+              .join('')}</select></label>
+            <label><span class="mini-label">แม็กละ (นัด)</span><input class="g-mag" type="number" min="1" max="${MAX_MAG_ROUNDS}" step="1" value="${gunSpec(g).mag_rounds}" required></label>
+          </div>
           <div class="price-grid">${p.durations_s
             .map(
               (d, j) =>
