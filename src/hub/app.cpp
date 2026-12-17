@@ -293,6 +293,9 @@ void App::watchRadio(uint32_t nowMs) {
   // beacons tell the mannequins to follow this one.
   const bool settled = moved && primary == channelCandidate_;
   channelCandidate_ = moved ? primary : 0;
+  // Until it is settled the beacons carry channel 0, which the mannequins ignore: the
+  // old channel may already be wrong, and a passing scan channel never was right.
+  link_.setChannel(moved ? 0 : radioChannel_);
   if (settled) {
     channelCandidate_ = 0;
     Serial.printf("# radio moved from channel %u to %u\n", radioChannel_, primary);
@@ -1399,7 +1402,9 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
 void App::onHello(uint8_t node, const proto::HelloMsg& m) {
   const uint32_t nowMs = millis();
   const NodeStatus& before = registry_.node(node);
-  const bool known = before.everSeen && !before.simulated;
+  // Taken in from heartbeats after the hub restarted: this Hello is its first since
+  // then, not a mannequin restart (that would log a false "power off").
+  const bool known = before.everSeen && !before.simulated && before.helloSeen;
   linkLog_.onHello(node, m.resetReason, nowMs, before.online, known);
   registry_.onHello(node, m, nowMs);
   welcome(node);

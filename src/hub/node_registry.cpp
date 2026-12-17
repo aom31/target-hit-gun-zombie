@@ -11,6 +11,7 @@ void NodeRegistry::onHello(uint8_t nodeId, const proto::HelloMsg& m, uint32_t no
   n.resetReason = m.resetReason;
   n.mismatches.fill(0);
   n.simulated = false;  // a real board replaces the simulated one
+  n.helloSeen = true;
   touch(nodeId, nowMs);
 }
 
