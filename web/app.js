@@ -1629,7 +1629,10 @@
     if (e.kind !== 'miss') {
       S.flashes[`${e.lane}:${e.zone}`] = { kind: e.kind, until: performance.now() + FLASH_MS[e.kind] };
     }
-    if (route() === 'play') Play.onEvent(e);
+    if (route() === 'play') {
+      Play.onEvent(e);
+      Play.onAnyEvent(e);
+    }
   }
 
   // IPSC: each round that lands rings like steel; the feed shows its time and split.
@@ -2176,9 +2179,13 @@
     // A card opened from a QR link carries the rank it had at the range.
     const carried = game.standings?.[playerIndex];
     if (carried) return { p, category, rank: carried.rank, total: carried.total, record: carried.record, pb: null, grade: Stats.grade(p) };
-    const board = Stats.board(category);
-    const rank = Stats.rankFor(board, p, game.id);
-    const others = board.filter((r) => r.id !== game.id || r.player !== playerIndex);
+    // Everyone else on the board, the other player of this same game included (a duel's
+    // loser is not first because of the winner), whether or not history has this game yet.
+    const mates = game.ended === 'finished' ? game.players.map((q, i) => ({ ...Stats.rowOf(game, q), id: game.id, player: i })) : [];
+    const others = Stats.board(category)
+      .filter((r) => r.id !== game.id)
+      .concat(mates.filter((r) => r.player !== playerIndex));
+    const rank = 1 + others.filter((r) => Stats.beats(r, p)).length;
     const pb = Stats.personalBest(p, category, game.id);
     return { p, category, rank, total: others.length + 1, record: rank === 1 && others.length > 0, pb, grade: Stats.grade(p) };
   }
@@ -3163,6 +3170,7 @@
     callNext: 0, // and how many of RANGE_CALLS have been called
     raf: 0,
     html() {
+      if (S.kiosk) return Arena.html();
       return `
         <div class="hud">
           <button class="sound-btn" id="sound-btn" type="button"></button>
@@ -3170,7 +3178,16 @@
           <div class="muted small num" id="target-count"></div>
           <div class="time-bar"><i id="time-fill"></i></div>
         </div>
-        <div class="panel paused-panel stack" id="paused" hidden>
+        ${this.pausedHtml()}
+        <div id="challenge-bar"></div>
+        <div class="scoreboard" id="scoreboard"></div>
+        ${this.figuresHtml()}
+        <ul class="feed" id="feed"></ul>
+        ${this.holdHtml()}
+        <div class="combo-pop" id="combo-pop" aria-hidden="true"></div>`;
+    },
+    pausedHtml() {
+      return `<div class="panel paused-panel stack" id="paused" hidden>
           <b>${t('เกมหยุดชั่วคราว')}</b>
           <span class="muted small" id="paused-why"></span>
           <button class="btn primary block" id="resume-btn" type="button" ${CLOUD ? 'hidden' : ''}>${t('เล่นต่อ')}</button>
@@ -3179,15 +3196,17 @@
             <button class="btn block" id="restart-btn" type="button">${icon('replay')} ${t('เริ่มเล่นใหม่ (ไม่คิดเงิน)')}</button>
             <span class="muted small" id="restart-why"></span>
           </div>
-        </div>
-        <div id="challenge-bar"></div>
-        <div class="scoreboard" id="scoreboard"></div>
-        <div class="figures" id="figures">
+        </div>`;
+    },
+    // extra: more inside the box (the big screen's hit pop-up layer).
+    figuresHtml(extra = '') {
+      return `<div class="figures" id="figures">
           ${[0, 1].map((l) => `<div class="panel figure" data-lane="${l}"><div class="label" id="fig-label-${l}">${t('หุ่น {n}', { n: l + 1 })}</div>${figureSvg(l)}<div class="target-call" id="call-${l}" aria-live="polite"></div></div>`).join('')}
-        </div>
-        <ul class="feed" id="feed"></ul>
-        <button class="btn block hold" id="stop-btn" type="button" ${CLOUD ? 'hidden' : ''}><span class="fill"></span><span class="label">${t('กดค้างเพื่อพักเกม')}</span></button>
-        <div class="combo-pop" id="combo-pop" aria-hidden="true"></div>`;
+          ${extra}
+        </div>`;
+    },
+    holdHtml() {
+      return `<button class="btn block hold" id="stop-btn" type="button" ${CLOUD ? 'hidden' : ''}><span class="fill"></span><span class="label">${t('กดค้างเพื่อพักเกม')}</span></button>`;
     },
     mount(root) {
       $('#resume-btn', root).addEventListener('click', () => send({ t: 'resume' }));
@@ -3305,11 +3324,12 @@
     },
     update() {
       const g = S.game;
-      if (!g || !$('#scoreboard')) return;
+      if (!g || !$('#figures')) return;
       const duel = g.mode === 2;
       const ipsc = g.mode === IPSC;
 
-      $('#scoreboard').innerHTML = ipsc ? this.ipscBoard(g) : (g.players ?? [])
+      if (S.kiosk) Arena.update(g);
+      else $('#scoreboard').innerHTML = ipsc ? this.ipscBoard(g) : (g.players ?? [])
         .map((p, i) => {
           const c = this.climb(p);
           const combo = S.combos[i]?.streak ?? 0;
@@ -3393,6 +3413,10 @@
         pop.classList.add('show');
       }
     },
+    // Every event (hits and misses alike) for the big screen's pop-ups.
+    onAnyEvent(e) {
+      if (S.kiosk) Arena.onEvent(e);
+    },
     frame() {
       const g = S.game;
       if (!g) return;
@@ -3411,6 +3435,7 @@
           ? `${g.targets ? clamp(((g.targets_shown ?? 0) / g.targets) * 100, 0, 100) : 0}%`
           : `${clamp((remaining / (g.duration_s * 1000)) * 100, 0, 100)}%`;
       }
+      if (S.kiosk) Arena.frame(g, remaining);
       const count = $('#target-count');
       if (count) {
         count.textContent = !g.targets
@@ -3499,6 +3524,219 @@
     },
   };
   Views.play = Play;
+
+  // ------------------------------------------------------------------ big screen while a game runs
+
+  // The range's TV during a game, styled like a game broadcast: the players' cards and
+  // the clock across the top, the mannequins big in the middle, each hit or miss popping
+  // up on the spot it hit, the last 10 seconds in red, overtakes and lead changes called
+  // out. Display only: scores come from the hub as on every phone.
+  const AR_LIGHTNING_MS = 500; // a hit this fast after the light: LIGHTNING
+  const AR_QUICK_MS = 800; // this fast: QUICK
+  const AR_POPS_MAX = 8; // pop-ups on screen at once (a burst of hits stays readable)
+  const Arena = {
+    run: null, // the game these call-outs belong to (its run number)
+    ranks: [], // each player's last live rank this week (overtake call-outs)
+    leader: null, // duel: who leads (-1 level, null not known yet: no call-out on opening mid-game)
+    calls: new Set(), // one-off call-outs already made this run
+    lastTick: 0, // the last of the final 5 seconds beeped
+
+    html() {
+      return `<div class="arena">
+        <div class="ar-flash" id="ar-flash" aria-hidden="true"></div>
+        <div class="ar-top">
+          <div class="ar-slot" id="ar-left"></div>
+          <div class="ar-clock hud">
+            <div class="ar-mode" id="ar-mode"></div>
+            <div class="clock num" id="clock">0:00</div>
+            <div class="time-bar"><i id="time-fill"></i></div>
+            <div class="ar-count num" id="target-count"></div>
+            <button class="sound-btn" id="sound-btn" type="button"></button>
+          </div>
+          <div class="ar-slot" id="ar-right"></div>
+        </div>
+        <div class="ar-tug" id="ar-tug" hidden aria-hidden="true"><i id="ar-tug-0"></i><b>VS</b><i id="ar-tug-1"></i></div>
+        ${Play.pausedHtml()}
+        <div id="challenge-bar"></div>
+        ${Play.figuresHtml('<div class="ar-pops" id="ar-pops" aria-hidden="true"></div>')}
+        <ul class="feed ar-feed" id="feed"></ul>
+        <div class="ar-call" id="ar-call" aria-live="polite"></div>
+        ${Play.holdHtml()}
+        <div class="combo-pop" id="combo-pop" aria-hidden="true"></div>
+      </div>`;
+    },
+
+    reset(g) {
+      this.run = g.run;
+      this.ranks = [];
+      this.leader = null;
+      this.calls.clear();
+      this.lastTick = 0;
+      $('#ar-pops')?.replaceChildren();
+    },
+
+    update(g) {
+      if (g.run !== this.run) this.reset(g);
+      const duel = g.mode === 2;
+      const ipsc = g.mode === IPSC;
+      const players = g.players ?? [];
+      const running = g.state === 'running';
+      $('#ar-mode').textContent = Stats.categoryLabel(Stats.categoryOf(g));
+
+      if (ipsc) {
+        $('#ar-left').innerHTML = Play.ipscBoard(g);
+        $('#ar-right').innerHTML = this.boardCard(g, null);
+      } else {
+        const lead = duel && players.length === 2 && players[0].score !== players[1].score ? (players[0].score > players[1].score ? 0 : 1) : -1;
+        const cards = players.map((p, i) => this.playerCard(g, p, i, lead === i));
+        $('#ar-left').innerHTML = cards[0] ?? '';
+        $('#ar-right').innerHTML = duel ? cards[1] ?? '' : players[0] ? this.boardCard(g, players[0]) : '';
+        if (duel && running && this.leader !== null && lead >= 0 && lead !== this.leader) {
+          this.say(t('{name} ขึ้นนำ!', { name: nameOf(players[lead]) }), lead === 0 ? 'lane-0' : 'lane-1');
+        }
+        // A level score keeps who led last, so a draw and back is no new lead.
+        if (lead >= 0 || this.leader === null) this.leader = lead;
+      }
+
+      const tug = $('#ar-tug');
+      tug.hidden = !duel || players.length < 2;
+      if (!tug.hidden) {
+        // How far each side pulls: the score share, never quite all of it.
+        const [a, b] = players.map((p) => Math.max(0, p.score) + 2);
+        $('#ar-tug-0').style.flexGrow = String(a / (a + b));
+        $('#ar-tug-1').style.flexGrow = String(b / (a + b));
+      }
+    },
+
+    // One player's card: big score, live rank this week, combo, hits/misses/wrong.
+    playerCard(g, p, i, lead) {
+      const duel = g.mode === 2;
+      const c = Play.climb(p);
+      if (g.state === 'running' && this.ranks[i] != null && c.rank < this.ranks[i]) {
+        this.say(t('{name} ขึ้นอันดับ {n}!', { name: nameOf(p), n: c.rank }), 'up');
+      }
+      this.ranks[i] = c.rank;
+      const combo = S.combos[i]?.streak ?? 0;
+      const pips = Array.from({ length: 10 }, (_, k) => `<i class="${k < combo % 10 || (combo >= 10 && combo % 10 === 0) ? 'on' : ''}"></i>`).join('');
+      return `<div class="panel ar-card ${duel ? `lane-${i}` : 'solo'} ${lead ? 'lead' : ''}" id="score-${i}">
+        <div class="ar-who"><span class="ar-name">${p.member ? '⭐ ' : ''}${nameOf(p)}</span>${rankChip(c.rank)}</div>
+        <div class="ar-score num">${p.score}</div>
+        <div class="ar-combo ${combo >= 2 ? 'on' : ''} ${combo >= 5 ? 'fire' : ''}"><span class="ar-pips">${pips}</span><b>${combo >= 2 ? `COMBO ×${combo}` : 'COMBO'}</b></div>
+        <div class="ar-stats">
+          <span class="h">${icon('bolt')}<b class="num">${p.hits}</b>${t('โดน')}</span>
+          <span class="m">${icon('clock')}<b class="num">${p.misses}</b>${t('หลุด')}</span>
+          <span class="w">${icon('x')}<b class="num">${p.wrong}</b>${t('ผิด')}</span>
+        </div>
+        <div class="ar-climb">${c.rank > 1 ? icon('up') : icon('crown')}${c.text}</div>
+      </div>`;
+    },
+
+    // This week's board for the game's category with the player slotted in live, and how
+    // far it is to pass the next one up. you null (IPSC): the board alone.
+    boardCard(g, you) {
+      const cat = Stats.categoryOf(g);
+      const others = (period) => Stats.periodBoard(cat, period).filter((r) => !you || Stats.nameKey(r) !== Stats.nameKey(you));
+      // Nobody this week yet: the all-time records are still something to chase.
+      const period = others('week').length ? 'week' : 'all';
+      const board = others(period);
+      const rows = board.map((r) => ({ row: r }));
+      let rank = 0;
+      if (you) {
+        rank = board.length ? Stats.rankFor(board, { score: you.score }) : 1;
+        rows.splice(rank - 1, 0, { row: you, you: true });
+      }
+      const show = rank > 5 ? [0, 1, 2, -1, rank - 2, rank - 1] : rows.slice(0, 5).map((_, i) => i);
+      const above = you && rank > 1 ? board[rank - 2] : null;
+      const value = (r, mine) => (mine ? String(r.score) : Stats.value(r));
+      const list = show
+        .map((i) => {
+          if (i < 0) return '<li class="gap">⋯</li>';
+          const { row, you: mine } = rows[i];
+          return `<li class="${mine ? 'you' : ''}">${rankChip(i + 1)}<span class="nm">${mine ? `${nameOf(row)} <small>LIVE</small>` : nameOf(row)}</span><b class="num">${value(row, mine)}</b></li>`;
+        })
+        .join('');
+      const next = !you
+        ? ''
+        : above
+          ? `<div class="ar-next">${icon('up')}${t('อีก {n} แต้ม แซง {name}', { n: above.score - you.score + 1, name: nameOf(above) })}</div>
+             <div class="progress"><i style="width:${clamp((Math.max(0, you.score) / (above.score + 1)) * 100, 0, 100)}%"></i></div>`
+          : `<div class="ar-next top">${icon('crown')}${board.length ? (period === 'week' ? t('นำอันดับ 1 สัปดาห์นี้!') : t('นำสถิติตลอดกาล!')) : t('ยังไม่มีใครในตาราง ทำสถิติแรกเลย!')}</div>`;
+      return `<div class="panel ar-card ar-beat">
+        <span class="eyebrow">${icon('trophy')} LIVE RANK · ${periodName(period)}</span>
+        ${list ? `<ol class="ar-board">${list}</ol>` : `<p class="muted">${t('ยังไม่มีสถิติสัปดาห์นี้')}</p>`}
+        ${next}
+      </div>`;
+    },
+
+    // A pop-up where the round hit (or where the target went out unshot).
+    onEvent(e) {
+      const layer = $('#ar-pops');
+      const zone = $(`#figures .zone[data-lane="${e.lane}"][data-zone="${e.zone}"]`);
+      if (!layer || !zone) return;
+      const box = layer.getBoundingClientRect();
+      const z = zone.getBoundingClientRect();
+      const tags = [];
+      let main;
+      let sub;
+      if (e.kind === 'hit') {
+        main = `+${e.points}`;
+        if (e.zone === 0) tags.push('HEADSHOT');
+        if (e.rt_ms != null && e.rt_ms <= AR_LIGHTNING_MS) tags.push('LIGHTNING');
+        else if (e.rt_ms != null && e.rt_ms <= AR_QUICK_MS) tags.push('QUICK');
+        sub = tags.join(' · ') || zoneName(e.zone);
+      } else if (e.kind === 'wrong') {
+        main = e.points < 0 ? String(e.points) : '✕';
+        sub = t('ผิดจุด');
+      } else if (e.kind === 'miss') {
+        main = 'MISS';
+        sub = zoneName(e.zone);
+      } else return;
+      while (layer.childElementCount >= AR_POPS_MAX) layer.firstElementChild.remove();
+      const pop = document.createElement('div');
+      pop.className = `ar-pop ${e.kind} ${tags.length ? 'big' : ''}`;
+      pop.style.left = `${z.left - box.left + z.width / 2}px`;
+      pop.style.top = `${z.top - box.top + z.height / 2}px`;
+      pop.innerHTML = `<b>${esc(main)}</b><span>${esc(sub)}</span>${e.kind === 'hit' && e.rt_ms != null ? `<small class="num">${fmtSeconds(e.rt_ms)}</small>` : ''}`;
+      pop.addEventListener('animationend', () => pop.remove());
+      layer.append(pop);
+      const flash = $('#ar-flash');
+      flash.className = `ar-flash ${e.kind}`;
+      void flash.offsetWidth;
+      flash.classList.add('go');
+    },
+
+    // Every frame: the last 10 seconds (red, beeps for the final 5) and the last target.
+    frame(g, remaining) {
+      if (g.run !== this.run) this.reset(g);
+      const running = g.state === 'running';
+      const timed = running && g.mode !== IPSC;
+      const final = timed && remaining > 0 && remaining <= 10000;
+      document.body.classList.toggle('ar-final', final);
+      if (final && !this.calls.has('final')) {
+        this.calls.add('final');
+        this.say(t('10 วินาทีสุดท้าย!'), 'final');
+      }
+      const sec = Math.ceil(remaining / 1000);
+      if (final && sec <= 5 && sec !== this.lastTick) {
+        this.lastTick = sec;
+        Sound.tick();
+      }
+      if (timed && g.targets && (g.targets_shown ?? 0) >= g.targets && !this.calls.has('last')) {
+        this.calls.add('last');
+        this.say(t('เป้าสุดท้าย!'), 'final');
+      }
+    },
+
+    // A call-out across the middle of the screen.
+    say(text, kind = '') {
+      const el = $('#ar-call');
+      if (!el) return;
+      el.className = `ar-call ${kind}`;
+      el.innerHTML = text;
+      void el.offsetWidth;
+      el.classList.add('show');
+    },
+  };
 
   // ------------------------------------------------------------------ game detail (result, history entry)
 
@@ -3836,7 +4074,7 @@
         return `<div class="panel sr-player ${duel ? `lane-${i}` : ''} ${winner ? 'is-winner' : ''}">
           ${winner ? `<span class="eyebrow sr-crown">${icon('crown')} WINNER</span>` : ''}
           <div class="row"><b class="sr-name">${p.member ? '⭐ ' : ''}${nameOf(p)}</b><span class="spacer"></span>${ipsc ? '' : medallion(s.grade)}</div>
-          <div class="sr-score num">${ipsc ? fmtStopwatch(g.elapsed_ms) : p.score}<small>${ipsc ? t('วิ') : t('แต้ม')}</small></div>
+          <div class="sr-score num">${ipsc ? fmtStopwatch(g.elapsed_ms) : `<span class="sr-count" data-to="${p.score}">${p.score}</span>`}<small>${ipsc ? t('วิ') : t('แต้ม')}</small></div>
           ${rank}
           <div class="sr-stats">${stats.map(([v, label]) => `<div><b class="num">${v}</b><span>${label}</span></div>`).join('')}</div>
         </div>`;
@@ -3872,7 +4110,21 @@
     </div>`;
   }
 
+  const SR_COUNT_MS = 1400; // the big screen's score counting up from 0
   Views.result = {
+    // Big screen: each score runs up from 0 like a game's tally, then the grade lands.
+    countUp(root) {
+      const els = $$('.sr-count', root);
+      if (!els.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const start = performance.now();
+      const step = (now) => {
+        const k = Math.min(1, (now - start) / SR_COUNT_MS);
+        const ease = 1 - (1 - k) ** 3;
+        els.forEach((el) => (el.textContent = String(Math.round(Number(el.dataset.to) * ease))));
+        if (k < 1 && els[0].isConnected) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    },
     html() {
       if (!S.result) return `<h1 class="page-title">${t('ยังไม่มีผลการเล่น')}</h1><a class="btn primary" href="#home">${t('หน้าแรก')}</a>`;
       if (S.kiosk) return screenResultHtml(S.result);
@@ -3889,6 +4141,7 @@
         // Big screen: leave the card QR up for 2 minutes, then back to the idle screen.
         clearTimeout(this.backTimer);
         this.backTimer = setTimeout(() => route() === 'result' && go('screen'), SCREEN_RESULT_MS);
+        this.countUp(root);
       }
       $('#again-btn', root)?.addEventListener('click', () => {
         // Same players, same rules, straight back into the countdown (or the payment page).
@@ -4766,24 +5019,77 @@
 
   // ------------------------------------------------------------------ views: big screen
 
-  // A tablet or TV on the range Wi-Fi. Idle: how to join + today's top 5. When a game
-  // starts it follows the play screen like every phone, then shows the result with a
-  // big card QR that customers scan on mobile data.
+  // A tablet or TV on the range Wi-Fi. Idle, it plays like an arcade cabinet's attract
+  // mode: a mannequin lighting up and being shot, the score to beat, the boards taking
+  // turns, the ranks to climb and the last games running past, so people walking by want
+  // a go (staff take the money and start it). When a game starts it follows the play
+  // screen (Arena), then shows the result with a big card QR that customers scan.
+  const ATTRACT_LANE = 2; // the attract mannequin's ids must not clash with the play screen's lanes 0 and 1
+  const ATTRACT_SHOT_MS = 1500; // one light + shot of the attract mannequin
+  const SLIDE_MS = 9000;
   Views.screen = {
     html() {
       const join = `${location.origin}${location.pathname}`;
       const w = S.settings?.wifi;
       const slides = this.slides();
-      return `<div class="screen stack">
-        <div class="screen-head"><span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span><h1 class="title">ZOMBIE <em>BLASTER</em></h1></div>
-        <div class="screen-join">
-          ${w?.password ? `<div class="screen-qr">${qrSvg(wifiQrText(w.ssid, w.password), 240)}<b>${t('① สแกนต่อ WiFi')}</b><span>${esc(w.ssid)}</span></div>` : ''}
-          <div class="screen-qr">${qrSvg(join, 240)}<b>${t('② สแกนเปิดเกม')}</b><span>${esc(join)}</span></div>
-        </div>
-        <div class="panel screen-board" id="screen-board">${slides[0]}</div>
-        ${slides.length > 1 ? `<div class="screen-dots" id="screen-dots">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
-        <p class="muted small center">${t('เล่นจบแล้ว QR การ์ดผลคะแนนจะขึ้นที่จอนี้ สแกนด้วยมือถือที่มีอินเทอร์เน็ต (ปิด WiFi สนามก่อนสแกน)')}
-          · <button class="linklike" id="screen-exit" type="button">${t('ออกจากโหมดจอ')}</button></p>
+      const beat = this.beat();
+      const modes = [
+        ['target', 'SOLO', t('เล่นคนเดียว'), t('ยิงให้ไว ไต่อันดับ')],
+        ['flame', 'DUEL', t('ดวล 2 คน'), t('เป้าเดียวกัน ใครไวกว่าชนะ')],
+        ['clock', 'IPSC', 'IPSC test speed', t('เคลียร์ทุกเป้า จับเวลา')],
+      ];
+      return `<div class="attract">
+        <section class="at-main">
+          <div class="at-head">
+            <span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span>
+            <h1 class="title at-title">ZOMBIE <em>BLASTER</em></h1>
+          </div>
+          <div class="at-stage">
+            <div class="at-fig figure">${figureSvg(ATTRACT_LANE)}<div class="ar-pops" id="at-pops" aria-hidden="true"></div></div>
+            <div class="at-info">
+              <div class="at-beat">
+                <span class="eyebrow">${icon('flame')} SCORE TO BEAT</span>
+                ${
+                  beat
+                    ? `<b class="num">${Stats.value(beat.row)}</b>
+                       <span class="at-beat-who">${icon('crown')}${nameOf(beat.row)}</span>
+                       <small>${Stats.categoryLabel(beat.cat)} · ${periodName(beat.period)}</small>`
+                    : `<b>${t('ว่างอยู่!')}</b><small>${t('ยังไม่มีใครทำสถิติ เป็นคนแรกเลย')}</small>`
+                }
+              </div>
+              <div class="at-modes">${modes
+                .map(([ic, tag, name, sub]) => `<div class="at-mode">${icon(ic)}<span><small>${tag}</small><b>${name}</b><span>${sub}</span></span></div>`)
+                .join('')}</div>
+            </div>
+          </div>
+          <div class="at-cta"><b>${t('พร้อมยิงหรือยัง?')}</b><span>${t('แจ้งพนักงานเพื่อเริ่มเล่น')}</span></div>
+        </section>
+        <aside class="at-aside">
+          <div class="panel at-board">
+            <div id="screen-board" class="screen-board">${slides[0]}</div>
+            ${slides.length > 1 ? `<div class="screen-dots" id="screen-dots">${slides.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
+            <div class="at-slide-bar"><i id="at-slide-fill" style="animation-duration:${SLIDE_MS}ms"></i></div>
+          </div>
+          <div class="panel at-levels">
+            <span class="eyebrow">${icon('trophy')} ${t('เล่นสะสมแต้ม ไต่แรงก์')}</span>
+            <div class="at-lv">${Progress.LEVELS.map((l) => `<span>${levelEmblem(l, 'md')}<b>${l.name}</b><small class="num">${l.min}+</small></span>`).join('')}</div>
+          </div>
+          <div class="panel at-how">
+            <span class="eyebrow">${icon('target')} ${t('วิธีเล่น')}</span>
+            <ol>
+              <li><b>1</b><span>${t('แจ้งพนักงาน เลือกโหมด ชำระเงิน')}</span></li>
+              <li><b>2</b><span>${t('ไฟติดตรงไหน ยิงตรงนั้น ยิ่งไวยิ่งได้แต้ม')}</span></li>
+              <li><b>3</b><span>${t('สแกน QR บนจอนี้ รับการ์ดผล แชร์ท้าเพื่อน')}</span></li>
+            </ol>
+          </div>
+          <div class="panel at-join">
+            ${w?.password ? `<div class="screen-qr">${qrSvg(wifiQrText(w.ssid, w.password), 160)}<b>${t('① สแกนต่อ WiFi')}</b><span>${esc(w.ssid)}</span></div>` : ''}
+            <div class="screen-qr">${qrSvg(join, 160)}<b>${w?.password ? t('② สแกนเปิดเกม') : t('สแกนเปิดเกม')}</b><span>${esc(join)}</span></div>
+            <p class="small">${t('ดูเกมสด อันดับ และการ์ดผลคะแนนบนมือถือ')}</p>
+          </div>
+        </aside>
+        ${this.tickerHtml()}
+        <button class="linklike at-exit" id="screen-exit" type="button">${t('ออกจากโหมดจอ')}</button>
       </div>`;
     },
     mount(root) {
@@ -4800,19 +5106,87 @@
         document.exitFullscreen?.().catch(() => {});
         go('home');
       });
+      // The big screen's idle page also shows on #home (render() swaps it in).
+      const idle = () => document.body.dataset.route === 'screen';
       // Idle: the boards take turns, so people walking past see names and want theirs up.
       clearInterval(this.timer);
       let at = 0;
       this.timer = setInterval(() => {
-        // The big screen's idle page also shows on #home (render() swaps it in).
-        if (document.body.dataset.route !== 'screen') return clearInterval(this.timer);
+        if (!idle()) return clearInterval(this.timer);
         const slides = this.slides();
         at = (at + 1) % slides.length;
         const board = $('#screen-board');
         if (board) board.innerHTML = slides[at];
         $$('#screen-dots i').forEach((d, i) => d.classList.toggle('on', i === at));
-      }, 9000);
-      if (!S.history) Stats.load().then(() => document.body.dataset.route === 'screen' && render());
+        const fill = $('#at-slide-fill');
+        if (fill) {
+          fill.style.animation = 'none';
+          void fill.offsetWidth;
+          fill.style.animation = '';
+        }
+      }, SLIDE_MS);
+      // The attract mannequin: a spot lights, gets shot, the points pop up.
+      clearInterval(this.shotTimer);
+      this.shotTimer = setInterval(() => {
+        if (!idle()) return clearInterval(this.shotTimer);
+        this.attractShot();
+      }, ATTRACT_SHOT_MS);
+      if (!S.history) Stats.load().then(() => idle() && render());
+    },
+    attractShot() {
+      const zone = Math.floor(Math.random() * ZONES.length);
+      const plates = $$(`.at-fig .zone[data-zone="${zone}"]`);
+      const ret = $(`#ret-${ATTRACT_LANE}`);
+      if (!plates.length || !ret) return;
+      const c = zoneCenter(zone);
+      ret.setAttribute('transform', `translate(${c.x} ${c.y})`);
+      ret.classList.add('on');
+      plates.forEach((p) => p.classList.add('lit'));
+      setTimeout(() => {
+        plates.forEach((p) => p.classList.replace('lit', 'hit'));
+        ret.classList.remove('on');
+        const layer = $('#at-pops');
+        if (layer) {
+          const box = layer.getBoundingClientRect();
+          const z = plates[0].getBoundingClientRect();
+          const points = S.hello?.game?.zone_points?.[zone];
+          const pop = document.createElement('div');
+          pop.className = `ar-pop hit ${zone === 0 ? 'big' : ''}`;
+          pop.style.left = `${z.left - box.left + z.width / 2}px`;
+          pop.style.top = `${z.top - box.top + z.height / 2}px`;
+          pop.innerHTML = `<b>${points != null ? `+${points}` : '✓'}</b><span>${zone === 0 ? 'HEADSHOT' : esc(zoneName(zone))}</span>`;
+          pop.addEventListener('animationend', () => pop.remove());
+          layer.replaceChildren(pop);
+        }
+        setTimeout(() => plates.forEach((p) => p.classList.remove('hit')), 350);
+      }, 300 + Math.random() * 500);
+    },
+    // The best result of this week on the most played board (all time if the week has
+    // none yet): what the next player has to beat.
+    beat() {
+      const cats = Stats.categories().filter((c) => !Stats.timed(c));
+      for (const period of ['week', 'all']) {
+        for (const cat of cats) {
+          const row = Stats.periodBoard(cat, period)[0];
+          if (row) return { cat, row, period };
+        }
+      }
+      return null;
+    },
+    // The last finished games running along the bottom, best player of each.
+    tickerHtml() {
+      const games = (S.history ?? []).filter((g) => g.ended === 'finished' && !g.test).slice(-12).reverse();
+      const items = games
+        .map((g) => {
+          const best = g.players.map((p) => Stats.rowOf(g, p)).sort((a, b) => Stats.compare(a, b))[0];
+          if (!best) return '';
+          const grade = best.time_ms == null ? gradeBadge(Stats.grade(best)) : '';
+          return `<span class="at-tick">${grade}<b>${nameOf(best)}</b><span class="num">${Stats.valueText(best)}</span><small>${Stats.categoryLabel(Stats.categoryOf(g))}</small></span>`;
+        })
+        .join('');
+      if (!items) return '';
+      // Twice in a row so the loop has no gap; the speed stays the same however many.
+      return `<div class="at-ticker" aria-hidden="true"><div class="at-track" style="animation-duration:${games.length * 6}s">${items}${items}</div></div>`;
     },
     SLIDE_TOP: 5,
     // What the idle screen cycles through: today's king, this week's points, this week's
