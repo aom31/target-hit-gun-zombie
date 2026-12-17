@@ -86,6 +86,9 @@ void NodeLink::hopChannel(uint32_t nowMs) {
   const bool searching = !paired_ ? (nowMs - searchStartedMs_ > kHopDwellMs)
                                   : (static_cast<int32_t>(nowMs - lastHeard()) > static_cast<int32_t>(kSearchAfterLossMs));
   if (!searching || nowMs - lastHopMs_ < kHopDwellMs) return;
+  // Joined to the hub's Wi-Fi (downloading an update): the radio is on the hub's
+  // channel by definition, and a hop would cut the download.
+  if (WiFi.status() == WL_CONNECTED) return;
   lastHopMs_ = nowMs;
   setChannel(static_cast<uint8_t>(channel_ % kMaxChannel + 1));
 }
