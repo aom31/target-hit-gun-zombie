@@ -14,6 +14,9 @@
   const DIFF_KEYS = ['easy', 'normal', 'hard'];
   const now = () => performance.now();
   const rand = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
+  // fillGunDefaults (lib/game/pricing.cpp).
+  const gunDefaults = (kind) =>
+    kind === 'electric' ? { power: 'battery', mag_rounds: 120 } : kind === 'short' ? { power: 'gas', mag_rounds: 20 } : { power: 'gas', mag_rounds: 30 };
 
   // shop (optional, `?demo=shop` from the public site): the real range's game rules,
   // price list and zones (its /live/hello) and its public games, so a developer can play
@@ -27,11 +30,15 @@
         wrong_penalty: 0,
         grace_ms: 150,
         countdown_ms: 5000,
+        ready_check: true,
+        reload_break_ms: 5000,
         difficulty: [
           { active_ms: 2500, targets_per_min: 15 },
           { active_ms: 1800, targets_per_min: 20 },
-          { active_ms: 1300, targets_per_min: 24 },
+          { active_ms: 1500, targets_per_min: 24 }, // hard: lit at random (hard_random); active_ms = max_ms
         ],
+        // How the hard level lights (as lib/game/game_types.h RandomLights).
+        hard_random: { min_ms: 500, max_ms: 1500, pair_min_ms: 1500, pair_pct: 30 },
       },
       // Demo shows the paid flow: any staff-level PIN (1111 / 1212 / 1922) confirms payment.
       pricing: {
@@ -45,9 +52,9 @@
         cash: true,
         pay_image: 0, // upload one on the admin page; the demo keeps it as pay_image_url
         guns: [
-          { name: 'AR GBB', kind: 'long', note: 'ต้องเปลี่ยนแม็ก', prices: [100, 150, 200, 250] },
-          { name: 'AR AEG', kind: 'electric', note: 'ปืนไฟฟ้า ไม่ต้องเปลี่ยนแม็ก', prices: [80, 120, 160, 200] },
-          { name: 'ปืนสั้น GBB', kind: 'short', note: 'ต้องเปลี่ยนแม็ก', prices: [60, 100, 140, 180] },
+          { name: 'AR GBB', kind: 'long', note: 'ต้องเปลี่ยนแม็ก', power: 'gas', mag_rounds: 30, prices: [100, 150, 200, 250] },
+          { name: 'AR AEG', kind: 'electric', note: 'ปืนไฟฟ้า ไม่ต้องเปลี่ยนแม็ก', power: 'battery', mag_rounds: 120, prices: [80, 120, 160, 200] },
+          { name: 'ปืนสั้น GBB', kind: 'short', note: 'ต้องเปลี่ยนแม็ก', power: 'gas', mag_rounds: 20, prices: [60, 100, 140, 180] },
         ],
       },
       hardware: { lockout_ms: 60, arbiter_ms: 8, brightness: 255, color_order: 'RGB', led_khz: 800 },
@@ -164,7 +171,10 @@
 
     function start(cmd) {
       if (['countdown', 'running', 'paused'].includes(g.state)) return error('busy', 'มีเกมกำลังเล่นอยู่');
-      if (!online.every(Boolean)) return error('node_offline', `หุ่น ${online.indexOf(false) + 1} ยังไม่ออนไลน์`);
+      // As the hub: solo/IPSC play on whichever mannequins are online; duel needs both.
+      const duel = cmd.order != null ? orders.find((x) => x.id === cmd.order)?.req.mode === 2 : cmd.mode === 2 && !cmd.test;
+      if (duel && !online.every(Boolean)) return error('node_offline', `หุ่น ${online.indexOf(false) + 1} ยังไม่ออนไลน์`);
+      if (!online.some(Boolean)) return error('no_lanes', 'ยังไม่มีหุ่นออนไลน์');
       let req;
       if (cmd.order != null) {
         const o = orders.find((x) => x.id === cmd.order);
@@ -209,20 +219,64 @@
       g.duration = req.duration;
       g.pace = req.pace;
       const bits = (m) => [0, 1, 2, 3, 4].filter((z) => m & (1 << z)).length;
-      // IPSC: one target per zone in play, on every mannequin.
-      g.targets = g.mode === 3 ? settings.nodes.reduce((n, nd) => n + bits(nd.zones_enabled), 0) : targetCount(g.duration, g.pace);
+      // IPSC: one target per zone in play, on every mannequin in play.
+      g.targets =
+        g.mode === 3 ? settings.nodes.reduce((n, nd, l) => n + (online[l] ? bits(nd.zones_enabled) : 0), 0) : targetCount(g.duration, g.pace);
       g.slotMs = g.mode === 3 ? 0 : (g.duration * 1000) / g.targets;
       g.slotsLit = 0;
       g.shots = [];
       g.botAt = 0;
+      g.pauseReason = null;
+      // One reload break per magazine change the guns need (the most any player needs),
+      // up to 3, spread over the targets (as GameEngine::start).
+      const breakMs = settings.game.reload_break_ms ?? 5000;
+      const mags = (req.sale?.guns ?? []).slice(0, req.names.length).map((name) => {
+        const gun = settings.pricing.guns.find((x) => x.name === name);
+        if (!gun?.mag_rounds) return 1;
+        const rounds = Math.min(0xffff, Math.floor((g.targets * 3 + 1) / 2) + 5);
+        return Math.max(1, Math.ceil(rounds / gun.mag_rounds));
+      });
+      g.reloadBreaks = g.mode === 3 || !breakMs ? 0 : Math.min(3, Math.max(0, ...mags.map((m) => m - 1)));
+      g.reloadsDone = 0;
+      g.reload = null;
+      g.reloadFrom = 0;
+      g.reloadEndsAt = 0;
+      // Hard always lights at random, in ranges fitted to the pace it was sold with (as GameEngine::start).
+      g.random = g.mode !== 3 && g.difficulty === 2;
+      g.rl = g.random ? fittedTo(settings.game.hard_random, g.pace) : null;
       g.players = req.names.map(newPlayer);
       g.lanes = Array.from({ length: LANES }, (_, l) => ({
-        player: g.mode === 2 ? l : 0, phase: 'inactive', target: -1, litAt: 0, phaseEndsAt: 0, prev: null,
-        mask: g.mode === 2 ? duelZones(2) : settings.nodes[l].zones_enabled, botAt: 0, botZone: -1,
+        // As the hub's useLane: the mannequins online at the start (a duel needs both).
+        inUse: Boolean(online[l]),
+        player: g.mode === 2 ? l : 0, phase: 'inactive', on: [], lastZone: -1, phaseEndsAt: 0, prev: {},
+        mask: g.mode === 2 ? duelZones(2) : settings.nodes[l].zones_enabled,
       }));
       g.state = 'countdown';
-      g.countdownEndsAt = now() + countdownFor(g.mode);
       g.endsAt = 0;
+      // As GameEngine::start: the ready zone is the head if in play, else the first zone
+      // in play; the countdown waits for the ready shots (not IPSC).
+      g.lanes.forEach((l) => (l.readyZone = [0, 1, 2, 3, 4].find((z) => l.mask & (1 << z)) ?? -1));
+      g.readyMask = 0;
+      g.waitReady = settings.game.ready_check !== false && g.mode !== 3;
+      g.countdownEndsAt = g.waitReady ? 0 : now() + countdownFor(g.mode);
+      g.botReadyAt = 0;
+      rev++;
+    }
+
+    // A round on a ready zone (GameEngine::readyHit): duel waits for both players, solo
+    // for either mannequin.
+    function readyHit(li, zone, t) {
+      const lane = g.lanes[li];
+      if (!lane?.inUse || lane.readyZone !== zone || g.readyMask & (1 << li)) return;
+      g.readyMask |= 1 << li;
+      const all = g.lanes.every((l, i) => !l.inUse || g.readyMask & (1 << i));
+      if (g.mode !== 2 || all) return beginCountdown(t);
+      rev++;
+    }
+
+    function beginCountdown(t) {
+      g.waitReady = false;
+      g.countdownEndsAt = t + countdownFor(g.mode);
       rev++;
     }
 
@@ -374,22 +428,77 @@
     const duelZonesError = () =>
       error('duel_no_common_zone', 'โหมดดวลต้องมีจุดยิงที่เปิดตรงกันบนหุ่นทั้ง 2 ตัวอย่างน้อย 1 จุด');
 
-    function nextZone(lane) {
-      let enabled = 0;
-      for (let z = 0; z < ZONES; z++) if (lane.mask & (1 << z)) enabled++;
+    const bitCount = (m) => [0, 1, 2, 3, 4].filter((z) => m & (1 << z)).length;
+    // avoid: a zone already lit this turn (the second of two).
+    function nextZone(lane, avoid = -1) {
+      const mask = avoid >= 0 ? lane.mask & ~(1 << avoid) : lane.mask;
       // Skip the last zone only with 3+ zones; with 2 that would be a predictable A, B, A, B.
-      const prev = enabled >= 3 ? lane.prev?.zone : undefined;
-      const pick = () => {
-        const options = [];
-        for (let z = 0; z < ZONES; z++) if (lane.mask & (1 << z) && z !== prev) options.push(z);
-        return options[Math.floor(Math.random() * options.length)];
-      };
-      return pick();
+      const prev = bitCount(mask) >= 3 && lane.lastZone >= 0 ? lane.lastZone : undefined;
+      const options = [];
+      for (let z = 0; z < ZONES; z++) if (mask & (1 << z) && z !== prev) options.push(z);
+      return options[Math.floor(Math.random() * options.length)];
     }
+
+    // RandomLights (lib/game/game_types.h): the longest a target can take with its 1 s dark
+    // spell (a pair shares one), and whether the pace leaves that much per target.
+    const pairMax = (r) => r.pair_min_ms + (r.max_ms - r.min_ms);
+    const perTarget = (r) => Math.max(r.max_ms + 1000, r.pair_pct ? Math.ceil((pairMax(r) + 1000) / 2) : 0);
+    // Port of HubSettings::applyGame's checks, in the same order and words.
+    function gameRulesError(game) {
+      const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+      if (!Array.isArray(game.zone_points) || game.zone_points.length !== ZONES || !game.zone_points.every((v) => int(v, 0, 100))) {
+        return 'คะแนนโซนต้องเป็นตัวเลข 0–100 จำนวน 5 ค่า';
+      }
+      if (!int(game.wrong_penalty, 0, 100)) return 'คะแนนที่หักต้องอยู่ระหว่าง 0–100';
+      if (game.grace_ms != null && !int(game.grace_ms, 0, 1000)) return 'ช่วงผ่อนผันต้องอยู่ระหว่าง 0–1000 ms';
+      if (game.reload_break_ms != null && !int(game.reload_break_ms, 0, 15000)) return 'พักเปลี่ยนแม็กต้องอยู่ระหว่าง 0–15000 ms';
+      if (!Array.isArray(game.difficulty) || game.difficulty.length !== 3) return 'ต้องมีค่าความยาก 3 ระดับ';
+      for (let i = 0; i < 3; i++) {
+        const d = game.difficulty[i];
+        if (i !== 2 && !int(d.active_ms, 300, 20000)) return 'เวลาไฟติดต้องอยู่ระหว่าง 300–20000 ms';
+        if (!int(d.targets_per_min, 6, 40)) return 'จำนวนเป้าต่อนาทีต้องอยู่ระหว่าง 6–40';
+        const slot = Math.floor(60000 / d.targets_per_min);
+        if (i !== 2 && slot < d.active_ms + 1000) {
+          return `ระดับที่ ${i + 1}: ไฟติดนานเกินไปสำหรับ ${d.targets_per_min} เป้า/นาที (ต้องดับก่อนเป้าถัดไปอย่างน้อย 1 วินาที ไฟติดได้ไม่เกิน ${slot - 1000} ms)`;
+        }
+      }
+      const hard = game.difficulty[2];
+      if (Math.floor(60000 / hard.targets_per_min) < 1300) {
+        return 'จำนวนเป้าต่อนาทีของระดับยากมากเกินไป (ต้องมีเวลาเป้าละอย่างน้อย 1.3 วินาที รวมไฟดับ 1 วินาที)';
+      }
+      const r = game.hard_random;
+      if (r == null) return '';  // an older page: the hub keeps its ranges, fitted to the pace
+      if (!int(r.min_ms, 300, 20000) || !int(r.max_ms, 300, 20000) || !int(r.pair_min_ms, 300, 20000) || !int(r.pair_pct, 0, 100)) {
+        return 'ไฟสุ่มระดับยาก: เวลาต้องอยู่ระหว่าง 300–20000 ms และโอกาสติด 2 ดวงต้องอยู่ระหว่าง 0–100%';
+      }
+      if (r.min_ms > r.max_ms) return 'ไฟสุ่มระดับยาก: เวลาติดต่ำสุดต้องไม่มากกว่าสูงสุด';
+      if (!randomFits(r, hard)) {
+        return `ไฟสุ่มระดับยาก: ช่วงเวลานานเกินไปสำหรับ ${hard.targets_per_min} เป้า/นาที (แต่ละเป้ามีเวลา ${Math.floor(60000 / hard.targets_per_min)} ms รวมไฟดับ 1 วินาที แต่ช่วงที่ตั้งต้องใช้ถึง ${perTarget(r)} ms) ลดเวลาติดสูงสุด / เวลาติดตอนติด 2 ดวง หรือลดจำนวนเป้าต่อนาทีของระดับยาก`;
+      }
+      return '';
+    }
+
+    // RandomLights::fittedTo: the ranges cut down until they fit the pace.
+    function fittedTo(hr, pace) {
+      const r = { ...hr };
+      const slot = Math.floor(60000 / pace.targets_per_min);
+      if (slot < 1300) return r;
+      if (r.max_ms + 1000 > slot) r.max_ms = slot - 1000;
+      r.max_ms = Math.max(300, r.max_ms);
+      r.min_ms = Math.max(300, Math.min(r.min_ms, r.max_ms));
+      const pairMaxLimit = 2 * slot - 1000;
+      if (pairMax(r) > pairMaxLimit) r.pair_min_ms = pairMaxLimit - (r.max_ms - r.min_ms);
+      r.pair_min_ms = Math.max(300, r.pair_min_ms);
+      r.pair_pct = Math.min(100, r.pair_pct);
+      return r;
+    }
+    const randomFits = (r, pace) =>
+      r.min_ms >= 300 && r.min_ms <= r.max_ms && r.max_ms <= 20000 && r.pair_min_ms >= 300 && pairMax(r) <= 20000 &&
+      r.pair_pct >= 0 && r.pair_pct <= 100 && Boolean(pace) && Math.floor(60000 / pace.targets_per_min) >= perTarget(r);
 
     function enterGap(lane) {
       lane.phase = 'gap';
-      lane.target = -1;
+      lane.on = [];
       rev++;
     }
 
@@ -403,25 +512,85 @@
     }
 
     function lightSlot(t) {
+      const used = g.lanes.filter((l) => l.inUse);
+      if (!used.length) return;
       if (g.mode === 2) {
         // Duel (as the hub): the same zone on both mannequins, lit for the same time.
-        const zone = nextZone(g.lanes[0]);
-        g.lanes.forEach((l) => enterActive(l, t, zone));
+        const zone = nextZone(used[0]);
+        used.forEach((l) => enterActive(l, t, zone, diff().active_ms));
       } else {
-        const lane = g.lanes[rand(0, g.lanes.length - 1)];
-        enterActive(lane, t, nextZone(lane));
+        const lane = used[rand(0, used.length - 1)];
+        enterActive(lane, t, nextZone(lane), diff().active_ms);
       }
       g.slotsLit++;
       scheduleSlot();
     }
 
-    function enterActive(lane, t, zone) {
-      lane.target = zone;
+    // Hard at random (port of GameEngine::lightRandom): one or two targets a turn, each lit
+    // for its own random time; a duel gets the same zones and times on both mannequins.
+    function lightRandom(t) {
+      const r = g.rl;
+      const left = g.targets - g.slotsLit;
+      const used = g.lanes.filter((l) => l.inUse);
+      if (!used.length) return;
+      const places = g.mode === 2 ? bitCount(used[0].mask) : used.reduce((n, l) => n + bitCount(l.mask), 0);
+      const pair = left >= 2 && places >= 2 && rand(0, 99) < r.pair_pct;
+      const litFor = () => (pair ? rand(r.pair_min_ms, pairMax(r)) : rand(r.min_ms, r.max_ms));
+      const first = litFor();
+      const second = pair ? litFor() : 0;
+      if (g.mode === 2) {
+        const a = nextZone(used[0]);
+        const b = pair ? nextZone(used[0], a) : -1;
+        used.forEach((l) => {
+          enterActive(l, t, a, first);
+          if (b >= 0) enterActive(l, t, b, second);
+        });
+      } else {
+        const la = used[rand(0, used.length - 1)];
+        const a = nextZone(la);
+        enterActive(la, t, a, first);
+        if (pair) {
+          let lb = used[rand(0, used.length - 1)];
+          // This mannequin has no other zone: the second goes on the other one.
+          if (lb === la && bitCount(la.mask) < 2) lb = used.find((l) => l !== la);
+          enterActive(lb, t, nextZone(lb, lb === la ? a : -1), second);
+        }
+      }
+      g.slotsLit += pair ? 2 : 1;
+      // As the engine: planned from when this turn was due, so late ticks don't add up
+      // (a stall over 0.5 s is taken from now so turns never overlap).
+      scheduleRandom((t - g.nextLightAt <= 500 ? g.nextLightAt : t) + Math.max(first, second));
+    }
+
+    // The next turn: 1 s dark at least, plus a random wait from the time to spare after
+    // keeping back the slowest time for every target still to come (as the hub).
+    function scheduleRandom(turnOutAt) {
+      const left = g.targets - g.slotsLit;
+      const earliest = turnOutAt + 1000;
+      if (left <= 0) return;
+      const spare = g.endsAt - earliest - left * perTarget(g.rl);
+      const turns = Math.floor((left * 100) / (100 + g.rl.pair_pct));
+      const share = turns > 1 ? Math.floor((spare * 2) / turns) : spare;
+      g.nextLightAt = earliest + (spare > 0 ? rand(0, Math.min(share, spare)) : 0);
+    }
+
+    function enterActive(lane, t, zone, litMs) {
+      const target = { zone, litAt: t, endsAt: t + litMs, botAt: 0, botZone: -1 };
+      lane.on.push(target);
+      lane.lastZone = zone;
       lane.phase = 'active';
-      lane.taps = 0;
-      lane.litAt = t;
-      lane.phaseEndsAt = t + diff().active_ms;
-      if (bot) scheduleBot(lane, t);
+      if (bot) scheduleBot(target, t);
+      rev++;
+    }
+
+    // A lit target was hit or went out; the lane shows feedback once its last one is done.
+    function targetDone(lane, target, t, hit) {
+      lane.on = lane.on.filter((x) => x !== target);
+      lane.prev[target.zone] = { litAt: target.litAt, changedAt: t, wasMiss: !hit };
+      if (!lane.on.length) {
+        lane.phase = hit ? 'feedback_hit' : 'feedback_miss';
+        lane.phaseEndsAt = t + (hit ? timing.feedbackHit : timing.feedbackMiss);
+      }
       rev++;
     }
 
@@ -472,21 +641,21 @@
     }
 
     function onHit(laneIdx, zone, t) {
+      if (g.state === 'countdown' && g.waitReady) return readyHit(laneIdx, zone, t);
       if (g.state !== 'running') return;
+      if (g.reload === 'break') return; // changing magazines: rounds fired now don't count
       const lane = g.lanes[laneIdx];
+      if (!lane?.inUse) return;
       if (!(lane.mask & (1 << zone))) return;  // zone not in play on this mannequin: noise only
       if (g.mode === 3) return ipscHit(laneIdx, zone, t);
-      if (lane.phase === 'active' && zone === lane.target) {
-        scoreHit(laneIdx, zone, Math.max(0, Math.round(t - lane.litAt)), false);
-        lane.prev = { zone, litAt: lane.litAt, changedAt: t, wasMiss: false };
-        lane.phase = 'feedback_hit';
-        lane.target = -1;
-        lane.phaseEndsAt = t + timing.feedbackHit;
-        rev++;
+      const target = lane.phase === 'active' ? lane.on.find((x) => x.zone === zone) : null;
+      if (target) {
+        scoreHit(laneIdx, zone, Math.max(0, Math.round(t - target.litAt)), false);
+        targetDone(lane, target, t, true);
         return;
       }
-      const prev = lane.prev;
-      if (prev && zone === prev.zone) {
+      const prev = lane.prev[zone];
+      if (prev) {
         if (prev.wasMiss && t - prev.changedAt <= settings.game.grace_ms) {
           g.players[lane.player].misses--;
           scoreHit(laneIdx, zone, Math.round(t - prev.litAt), true);
@@ -504,9 +673,11 @@
     }
 
     function finish(reason) {
+      g.waitReady = false;
+      g.reload = null;
       g.lanes.forEach((l) => {
         l.phase = 'inactive';
-        l.target = -1;
+        l.on = [];
       });
       let winner = -1;
       if (g.mode === 2) {
@@ -547,16 +718,19 @@
 
     function tick() {
       const t = now();
-      if (g.state === 'countdown' && t >= g.countdownEndsAt && g.mode === 3) {
+      if (g.state === 'countdown' && g.waitReady) {
+        if (bot) readyBot(t);
+      } else if (g.state === 'countdown' && t >= g.countdownEndsAt && g.mode === 3) {
         // IPSC start signal: every target lights at once.
         g.state = 'running';
         g.runStart = t;
         g.endsAt = t + 300000;
         g.lanes.forEach((l) => {
-          l.phase = 'active';
-          l.target = -1;
-          l.lit = l.mask;
+          l.on = [];
           l.tapped = 0;
+          if (!l.inUse) return; // a mannequin not in play stays dark (as the hub)
+          l.phase = 'active';
+          l.lit = l.mask;
         });
         if (bot) g.botAt = t + rand(500, 900);
         rev++;
@@ -568,51 +742,104 @@
         g.state = 'running';
         g.endsAt = t + g.duration * 1000;
         g.runStart = t;
-        g.lanes.forEach((l) => enterGap(l));
-        scheduleSlot();
+        g.lanes.forEach((l) => l.inUse && enterGap(l));
+        if (g.random) scheduleRandom(t - 1000);
+        else scheduleSlot();
         rev++;
+      } else if (g.state === 'running' && g.reload === 'break') {
+        if (t >= g.reloadEndsAt) endReload(t);
       } else if (g.state === 'running') {
-        if (t >= g.endsAt) return finish('finished');
+        if ((g.reload ? g.reloadFrom : t) >= g.endsAt) return finish('finished');
         g.lanes.forEach((lane, idx) => {
-          if (bot && lane.phase === 'active' && lane.botAt && t >= lane.botAt) {
-            lane.botAt = 0;
-            onHit(idx, lane.botZone, t);
-          }
-          if (lane.phase === 'gap' || t < lane.phaseEndsAt) return;
+          if (!lane.inUse) return;
           if (lane.phase === 'active') {
-            g.players[lane.player].misses++;
-            lane.prev = { zone: lane.target, litAt: lane.litAt, changedAt: t, wasMiss: true, taps: lane.taps ?? 0 };
-            emit({ t: 'event', kind: 'miss', lane: idx, zone: lane.target, player: lane.player, points: 0, rt_ms: 0, late: false });
-            lane.phase = 'feedback_miss';
-            lane.target = -1;
-            lane.phaseEndsAt = t + timing.feedbackMiss;
-            rev++;
-          } else if (lane.phase.startsWith('feedback')) enterGap(lane);
+            for (const target of [...lane.on]) {
+              if (bot && target.botAt && t >= target.botAt) {
+                target.botAt = 0;
+                onHit(idx, target.botZone, t);
+              }
+            }
+            // Each lit target goes out on its own time.
+            for (const target of [...lane.on]) {
+              if (t < target.endsAt) continue;
+              g.players[lane.player].misses++;
+              emit({ t: 'event', kind: 'miss', lane: idx, zone: target.zone, player: lane.player, points: 0, rt_ms: 0, late: false });
+              targetDone(lane, target, t, false);
+            }
+            return;
+          }
+          if (lane.phase.startsWith('feedback') && t >= lane.phaseEndsAt) enterGap(lane);
         });
-        if (g.slotsLit < g.targets && t >= g.nextLightAt) lightSlot(t);
+        if (g.reload === 'pending') {
+          // The last targets before the break go out on their own time; then the break.
+          if (!g.lanes.some((l) => l.inUse && l.phase === 'active')) {
+            g.reload = 'break';
+            g.reloadEndsAt = t + settings.game.reload_break_ms;
+            rev++;
+          }
+        } else if (g.slotsLit < g.targets && t >= g.nextLightAt && reloadDue()) {
+          g.reload = 'pending';
+          g.reloadFrom = t;
+          rev++;
+        } else if (g.slotsLit < g.targets && t >= g.nextLightAt) (g.random ? lightRandom : lightSlot)(t);
       }
       if (rev !== lastSentRev || t - lastSent > 1000) sendState();
     }
 
-    function scheduleBot(lane, t) {
+    // Break k (from 1) comes once k/(breaks+1) of the targets have been lit.
+    function reloadDue() {
+      if (g.reloadsDone >= g.reloadBreaks) return false;
+      return g.slotsLit >= Math.floor((g.targets * (g.reloadsDone + 1)) / (g.reloadBreaks + 1));
+    }
+
+    // Back to the game: what is still to come moves on by the time the clock stood
+    // still (GameEngine::endReload). No grace carries over the break.
+    function endReload(t) {
+      const shift = t - g.reloadFrom;
+      g.endsAt += shift;
+      g.runStart += shift;
+      g.nextLightAt += shift;
+      g.lanes.forEach((l) => l.inUse && (l.phaseEndsAt += shift));
+      g.reload = null;
+      g.reloadEndsAt = 0;
+      g.reloadsDone++;
+      rev++;
+    }
+
+    // The bot says ready a moment after the start, one mannequin at a time.
+    function readyBot(t) {
+      if (!g.botReadyAt) g.botReadyAt = t + rand(1200, 2200);
+      if (t < g.botReadyAt) return;
+      g.botReadyAt = t + rand(500, 1200);
+      const li = g.lanes.findIndex((l, i) => l.inUse && !(g.readyMask & (1 << i)));
+      if (li >= 0) readyHit(li, g.lanes[li].readyZone, t);
+    }
+
+    function scheduleBot(target, t) {
       const roll = Math.random();
       if (roll < 0.12) return; // too slow this time
-      lane.botAt = t + rand(450, Math.min(diff().active_ms - 100, 1800));
-      lane.botZone = roll < 0.88 ? lane.target : (lane.target + rand(1, 4)) % ZONES;
+      target.botAt = t + rand(Math.min(450, target.endsAt - t - 100), Math.min(target.endsAt - t - 100, 1800));
+      target.botZone = roll < 0.88 ? target.zone : (target.zone + rand(1, 4)) % ZONES;
     }
 
     function snapshot() {
       const t = now();
       let remaining = 0;
-      if (g.state === 'running') remaining = Math.max(0, g.endsAt - t);
-      else if (g.state === 'paused') remaining = g.endsAt ? g.endsAt - g.pausedAt : g.duration * 1000;
+      // A reload break stops the clock where it stood.
+      if (g.state === 'running') remaining = Math.max(0, g.endsAt - (g.reload ? g.reloadFrom : t));
+      else if (g.state === 'paused') remaining = g.endsAt ? g.endsAt - (g.reload ? g.reloadFrom : g.pausedAt) : g.duration * 1000;
       else if (g.state === 'countdown') remaining = g.duration * 1000;
       return {
         t: 'state', rev, now: t, busy: xt.active ? 'tuning' : null,
         game: {
           state: g.state, run: g.run ?? 0, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
-          ...(g.state === 'paused' ? { interrupted: !!g.interrupted } : {}),
+          ...(g.state === 'paused' ? { interrupted: !!g.interrupted, ...(g.pauseReason ? { pause_reason: g.pauseReason } : {}) } : {}),
+          ...(g.reloadBreaks ? { reloads: g.reloadBreaks, reloads_done: g.reloadsDone } : {}),
+          ...((g.state === 'running' || g.state === 'paused') && g.reload
+            ? { reload: g.reload, ...(g.reload === 'break' ? { reload_ends_at: g.reloadEndsAt } : {}) }
+            : {}),
           countdown_ends_at: g.countdownEndsAt, ends_at: g.endsAt, remaining_ms: remaining,
+          ...(waitingReady() ? { ready_wait: true, ready_mask: g.readyMask } : {}),
           targets: g.targets ?? 0, targets_shown: g.slotsLit ?? 0,
           ...(g.mode === 3
             ? {
@@ -623,12 +850,19 @@
             : {}),
           players: g.players.map(playerJson),
           lanes: (g.lanes.length ? g.lanes : [{}, {}]).map((l) => ({
-            phase: l.phase ?? 'inactive', target: l.target ?? -1, player: l.player ?? 0,
-            lit: g.mode === 3 ? l.lit ?? 0 : l.phase === 'active' && l.target >= 0 ? 1 << l.target : 0, tapped: l.tapped ?? 0,
+            in_use: l.inUse ?? true,
+            phase: l.phase ?? 'inactive', target: l.on?.[0]?.zone ?? -1, player: l.player ?? 0,
+            lit: g.mode === 3 ? l.lit ?? 0 : l.phase === 'active' ? (l.on ?? []).reduce((m, x) => m | (1 << x.zone), 0) : 0,
+            tapped: l.tapped ?? 0,
+            ...(waitingReady() && l.inUse && l.readyZone >= 0 ? { ready_zone: l.readyZone } : {}),
           })),
         },
         nodes: online.map((on, i) => ({ id: i + 1, online: on, rssi: -44 - i * 6 })),
       };
+    }
+
+    function waitingReady() {
+      return (g.state === 'countdown' || g.state === 'paused') && !g.endsAt && Boolean(g.waitReady);
     }
 
     function sendState() {
@@ -646,22 +880,36 @@
 
     function resume() {
       if (g.state !== 'paused') return;
-      if (!online.every(Boolean)) return error('node_offline', 'รอให้หุ่นทั้งสองออนไลน์ก่อน');
+      // As App::laneNodesOnline: only the mannequins this game uses must be back.
+      if (g.lanes.some((l, i) => l.inUse && !online[i])) return error('node_offline', 'รอให้หุ่นที่ใช้ในเกมนี้กลับมาออนไลน์ก่อน');
       const t = now();
       if (!g.endsAt) {
+        // Still waiting for ready (who was ready stays ready), or count down again.
         g.state = 'countdown';
-        g.countdownEndsAt = t + countdownFor(g.mode);
+        if (!g.waitReady) g.countdownEndsAt = t + countdownFor(g.mode);
+        g.botReadyAt = 0;
       } else {
         const shift = t - g.pausedAt;
+        if (g.reload) {
+          g.reloadFrom += shift;
+          if (g.reload === 'break') g.reloadEndsAt += shift;
+        }
+        g.pauseReason = null;
         g.endsAt += shift;
         g.runStart += shift;
         g.nextLightAt += shift;
         if (g.botAt) g.botAt += shift;
         g.lanes.forEach((l) => {
           l.phaseEndsAt += shift;
-          l.litAt += shift;
-          if (l.prev) l.prev.changedAt += shift;
-          if (l.botAt) l.botAt += shift;
+          (l.on ?? []).forEach((x) => {
+            x.litAt += shift;
+            x.endsAt += shift;
+            if (x.botAt) x.botAt += shift;
+          });
+          Object.values(l.prev ?? {}).forEach((p) => {
+            p.changedAt += shift;
+            p.litAt += shift;
+          });
         });
         g.state = 'running';
       }
@@ -780,8 +1028,18 @@
           if (['countdown', 'running', 'paused'].includes(g.state)) finish('stopped');
           else if (g.state === 'finished') { g.state = 'idle'; rev++; }
           return;
-        case 'pause': return pause();
+        case 'pause':
+          g.pauseReason = null;
+          return pause();
+        case 'pause_reason':
+          if (g.state !== 'paused') return;
+          g.pauseReason = ['gun', 'ammo'].includes(cmd.reason) ? cmd.reason : null;
+          rev++;
+          return;
         case 'resume': return resume();
+        case 'ready_go':
+          if (g.state === 'countdown' && g.waitReady) beginCountdown(now());
+          return;
         case 'restart': return restart(cmd);
         case 'reset':
           if (g.state === 'finished') { g.state = 'idle'; rev++; }
@@ -789,7 +1047,7 @@
         case 'sim_hit':
           // The demo lets anyone tap to shoot; on the real hub this needs the admin PIN
           // (or test mode with simulated mannequins).
-          if (g.state !== 'running') return error('not_running', 'ยังไม่ได้เริ่มเกม');
+          if (g.state !== 'running' && !(g.state === 'countdown' && g.waitReady)) return error('not_running', 'ยังไม่ได้เริ่มเกม');
           return onHit(cmd.node - 1, cmd.zone, now());
       }
       if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
@@ -835,13 +1093,22 @@
           return ok('apply_suggested', 'ใช้ค่า threshold ที่แนะนำแล้ว');
         case 'save_game':
           if (['countdown', 'running', 'paused'].includes(g.state)) return error('busy', 'แก้ค่าเกมได้เฉพาะตอนไม่มีเกม');
-          if (cmd.game.difficulty.some((d) => !(d.targets_per_min >= 6 && d.targets_per_min <= 40))) {
-            return error('invalid', 'จำนวนเป้าต่อนาทีต้องอยู่ระหว่าง 6–40');
+          {
+            // As the hub: a level saved without targets_per_min (old firmware) keeps its values.
+            cmd.game.difficulty = cmd.game.difficulty?.map?.((d, i) => (d?.targets_per_min == null ? settings.game.difficulty[i] : d)) ?? cmd.game.difficulty;
+            const why = gameRulesError(cmd.game);
+            if (why) return error('invalid', why);
           }
-          if (cmd.game.difficulty.some((d) => Math.floor(60000 / d.targets_per_min) < d.active_ms + 1000)) {
-            return error('invalid', 'ไฟติดนานเกินไป: ต้องดับก่อนเป้าถัดไปอย่างน้อย 1 วินาที');
+          {
+            const hr = cmd.game.hard_random ?? fittedTo(settings.game.hard_random, cmd.game.difficulty[2]);
+            settings.game = {
+              ...settings.game,
+              ...cmd.game,
+              hard_random: { min_ms: hr.min_ms, max_ms: hr.max_ms, pair_min_ms: hr.pair_min_ms, pair_pct: hr.pair_pct },
+              // As the hub: hard's fixed time is the longest random light.
+              difficulty: cmd.game.difficulty.map((d, i) => (i === 2 ? { ...d, active_ms: hr.max_ms } : d)),
+            };
           }
-          settings.game = { ...settings.game, ...cmd.game };
           emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
           emit({ t: 'settings', settings });
           return ok('save_game', 'บันทึกค่าเกมแล้ว');
@@ -850,6 +1117,12 @@
           const np = cmd.pricing;
           if (!np.durations_s.length || np.guns.some((x) => !x.name)) return error('invalid', 'ชื่อปืนต้องไม่ว่าง และต้องมีเวลาเล่นอย่างน้อย 1 แบบ');
           if (np.enabled && !np.guns.length) return error('invalid', 'เปิดระบบรับเงินต้องมีปืนอย่างน้อย 1 รายการ');
+          // As HubSettings::applyPricing: power and magazine size (a gun without them gets its kind's).
+          for (const gun of np.guns) {
+            Object.assign(gun, { ...gunDefaults(gun.kind), ...gun });
+            if (!['battery', 'gas', 'spring'].includes(gun.power)) return error('invalid', 'ระบบปืนต้องเป็น แบตเตอรี่ แก๊ส หรือสปริง');
+            if (!(Number.isInteger(gun.mag_rounds) && gun.mag_rounds >= 1 && gun.mag_rounds <= 500)) return error('invalid', 'แม็กต้องจุ 1–500 นัด');
+          }
           // The picture is not part of the form (as on the hub).
           settings.pricing = { ...np, pay_image: settings.pricing.pay_image, pay_image_url: settings.pricing.pay_image_url };
           emit({ t: 'config', game: settings.game, pricing: settings.pricing, lane_zones: laneZones() });
@@ -936,13 +1209,15 @@
       document.getElementById('demo-bot').addEventListener('click', () => {
         bot = !bot;
         label();
-        if (bot) g.lanes.forEach((l) => l.phase === 'active' && scheduleBot(l, now()));
+        if (bot) g.lanes.forEach((l) => l.phase === 'active' && (l.on ?? []).forEach((x) => scheduleBot(x, now())));
       });
       document.getElementById('demo-drop').addEventListener('click', () => {
         online[1] = !online[1];
         label();
-        if (!online[1] && ['running', 'countdown', 'paused'].includes(g.state)) g.interrupted = true;
-        if (!online[1] && ['running', 'countdown'].includes(g.state)) {
+        // As App::onNodesDropped: only a mannequin in this game interrupts it.
+        const inGame = ['running', 'countdown', 'paused'].includes(g.state) && g.lanes[1]?.inUse;
+        if (!online[1] && inGame) g.interrupted = true;
+        if (!online[1] && inGame && g.state !== 'paused') {
           pause();
           error('node_offline', 'หุ่น 2 ขาดการเชื่อมต่อ เกมหยุดชั่วคราว');
         }
@@ -983,11 +1258,20 @@
     if (Array.isArray(game.zone_points) && game.zone_points.length === ZONES) settings.game.zone_points = [...game.zone_points];
     if (typeof game.wrong_penalty === 'number') settings.game.wrong_penalty = game.wrong_penalty;
     if (game.countdown_ms > 0) settings.game.countdown_ms = game.countdown_ms;
+    if (typeof game.ready_check === 'boolean') settings.game.ready_check = game.ready_check;
+    if (Number.isInteger(game.reload_break_ms)) settings.game.reload_break_ms = game.reload_break_ms;
     if (Array.isArray(game.difficulty) && game.difficulty.length === 3) {
       settings.game.difficulty = game.difficulty.map((d) => ({ active_ms: d.active_ms, targets_per_min: d.targets_per_min }));
     }
+    // A hub from before random hard sends none: the defaults (fitted to its pace at start).
+    if (game.hard_random && typeof game.hard_random.max_ms === 'number') {
+      const { min_ms, max_ms, pair_min_ms, pair_pct } = game.hard_random;
+      settings.game.hard_random = { min_ms, max_ms, pair_min_ms, pair_pct };
+    }
     if (hello.pricing && Array.isArray(hello.pricing.durations_s)) {
       settings.pricing = { ...settings.pricing, ...hello.pricing, pay_image: 0, pay_image_url: '' };
+      // A hub from before power and magazine size: what each gun's kind usually is.
+      settings.pricing.guns = (settings.pricing.guns ?? []).map((gun) => ({ ...gunDefaults(gun.kind), ...gun }));
     }
     (hello.lane_zones ?? []).slice(0, LANES).forEach((mask, i) => {
       if (mask >= 1 && mask <= 31) settings.nodes[i].zones_enabled = mask;

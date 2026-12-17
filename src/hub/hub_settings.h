@@ -95,6 +95,8 @@ struct HubSettings {
 
 // The price list as phones and the admin page see it (no secrets in it).
 void pricingToJson(JsonObject out, const game::PriceList& p);
+// The hard level's random lights, as settings.json and the phones see them.
+void hardRandomToJson(JsonObject out, const game::RandomLights& r);
 
 const char* colorOrderName(ColorOrder o);
 bool parseColorOrder(const char* s, ColorOrder& out);

@@ -166,6 +166,7 @@ class App : public game::GameListener {
   uint32_t rebootAtMs_ = 0;
   game::StartRequest currentReq_;  // what the game in progress was started with (for a restart)
   bool interrupted_ = false;       // the game in progress was paused by a mannequin dropping
+  const char* pauseReason_ = nullptr;  // why staff paused it, for the screens: "gun" or "ammo"
   bool restarting_ = false;        // the game being saved now is stopped for a restart
   std::vector<String> cloudReplies_;  // what the running cloud command replied
   // The last errors phones on the range were sent, newest last. /admin/log only holds

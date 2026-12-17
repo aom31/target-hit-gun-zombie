@@ -1,5 +1,9 @@
 #include "game_engine.h"
 
+#include <algorithm>
+
+#include "pricing.h"
+
 namespace tr::game {
 
 namespace {
@@ -8,6 +12,9 @@ constexpr LedSteady kOff{};
 constexpr LedSteady kTargetLook{LedColor::Green, LedFx::Solid, 0};
 constexpr LedSteady kCountdownLook{LedColor::White, LedFx::Blink, 500};
 constexpr LedSteady kPausedLook{LedColor::Yellow, LedFx::Blink, 1000};
+constexpr LedSteady kReadyLook{LedColor::Yellow, LedFx::Blink, 400};  // shoot me when ready
+constexpr LedSteady kReadyDoneLook{LedColor::Green, LedFx::Solid, 0};  // this player is ready
+constexpr LedSteady kReloadLook{LedColor::Cyan, LedFx::Blink, 500};    // change magazines
 constexpr uint16_t kTapFlashMs = 120;  // IPSC first hit: brief blue, then the target stays lit
 
 uint8_t zoneBit(uint8_t zone) { return static_cast<uint8_t>(1u << zone); }
@@ -21,6 +28,21 @@ uint8_t zoneCount(uint8_t mask) {
 bool validName(const std::string& name) { return !name.empty() && name.size() <= kMaxNameBytes; }
 
 }  // namespace
+
+uint8_t GameEngine::Lane::litZones() const {
+  uint8_t mask = 0;
+  for (const LitTarget& t : lit) {
+    if (t.zone >= 0) mask |= zoneBit(static_cast<uint8_t>(t.zone));
+  }
+  return mask;
+}
+
+int8_t GameEngine::Lane::firstLit() const {
+  for (const LitTarget& t : lit) {
+    if (t.zone >= 0) return t.zone;
+  }
+  return -1;
+}
 
 GameEngine::GameEngine(GameListener& listener) : listener_(listener) {}
 
@@ -81,12 +103,30 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
   mode_ = req.mode;
   difficulty_ = difficulty;
   timing_ = timing;
+  // Hard always lights at random, in ranges that fit the pace this game was sold with
+  // (the admin may have changed the level since the order was paid).
+  random_ = !ipsc && difficulty == Difficulty::Hard;
+  randomLights_ = settings_.hardRandom.fittedTo(timing);
   targetCount_ = targets;
   slotsLit_ = 0;
   // Spread the targets evenly over the whole game; never faster than the level's pace.
   slotMs_ = ipsc ? 0 : static_cast<uint32_t>(req.durationS) * 1000u / targets;
   sale_ = req.sale;
   durationS_ = ipsc ? 0 : req.durationS;
+  // One break per magazine change the guns need (the most any player needs), spread
+  // evenly over the targets. Players carry spare rounds (roundsFor) for misses.
+  reloadBreaks_ = 0;
+  if (!ipsc && settings_.reloadBreakMs > 0) {
+    for (uint8_t p = 0; p < playerCount; ++p) {
+      if (req.magRounds[p] == 0) continue;
+      const uint16_t mags = magsFor(roundsFor(targets, false), req.magRounds[p]);
+      reloadBreaks_ = static_cast<uint8_t>(std::max<uint16_t>(reloadBreaks_, std::min<uint16_t>(mags - 1, kMaxReloadBreaks)));
+    }
+  }
+  reloadsDone_ = 0;
+  reload_ = ReloadPhase::None;
+  reloadFrom_ = 0;
+  reloadEndsAt_ = 0;
   shotCount_ = 0;
   playerCount_ = playerCount;
   for (uint8_t p = 0; p < kMaxPlayers; ++p) {
@@ -108,11 +148,98 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
 
   state_ = GameState::Countdown;
   ++run_;
-  countdownEndsAt_ = nowMs + countdownMs();
   endsAt_ = 0;
-  allLanesLeds(kCountdownLook);
+  // The ready zone: the head if this mannequin plays it, else its first zone in play.
+  for (uint8_t l = 0; l < kLaneCount; ++l) {
+    const uint8_t mask = lanes_[l].zoneMask;
+    readyZone_[l] = -1;
+    for (uint8_t z = 0; z < kZoneCount && readyZone_[l] < 0; ++z) {
+      if (mask & zoneBit(z)) readyZone_[l] = static_cast<int8_t>(z);
+    }
+  }
+  readyMask_ = 0;
+  waitReady_ = settings_.readyCheck && !ipsc;
+  if (waitReady_) {
+    countdownEndsAt_ = 0;
+    showReady();
+  } else {
+    countdownEndsAt_ = nowMs + countdownMs();
+    allLanesLeds(kCountdownLook);
+  }
   bump();
   return StartError::None;
+}
+
+// Waiting for ready: each mannequin in play blinks its ready zone; a player who shot
+// theirs sees it steady green.
+void GameEngine::showReady() {
+  allLanesLeds(kOff);
+  for (uint8_t l = 0; l < kLaneCount; ++l) {
+    if (!lanes_[l].inUse || readyZone_[l] < 0) continue;
+    const bool ready = readyMask_ & zoneBit(l);
+    listener_.setLaneLeds(l, zoneBit(static_cast<uint8_t>(readyZone_[l])), ready ? kReadyDoneLook : kReadyLook, LedColor::Off, 0);
+  }
+}
+
+// A round on a ready zone. Duel: each player says ready on their own mannequin and the
+// countdown waits for both. Solo: one player, so any mannequin's ready zone will do.
+void GameEngine::readyHit(uint8_t l, uint8_t zone, uint32_t nowMs) {
+  if (!lanes_[l].inUse || readyZone_[l] != static_cast<int8_t>(zone) || (readyMask_ & zoneBit(l))) return;
+  readyMask_ |= zoneBit(l);
+  bool all = true;
+  for (uint8_t k = 0; k < kLaneCount; ++k) {
+    if (lanes_[k].inUse && !(readyMask_ & zoneBit(k))) all = false;
+  }
+  if (mode_ != GameMode::Duel || all) {
+    beginCountdown(nowMs);
+    return;
+  }
+  showReady();
+  bump();
+}
+
+// Break k (from 1) comes once k/(breaks+1) of the targets have been lit.
+bool GameEngine::reloadDue() const {
+  if (reloadsDone_ >= reloadBreaks_) return false;
+  const uint32_t after = static_cast<uint32_t>(targetCount_) * (reloadsDone_ + 1u) / (reloadBreaks_ + 1u);
+  return slotsLit_ >= after;
+}
+
+// The clock stops now (the next target was due); targets still lit play out first.
+void GameEngine::startReload(uint32_t nowMs) {
+  reload_ = ReloadPhase::Pending;
+  reloadFrom_ = nowMs;
+  bump();
+}
+
+// Back to the game: everything still to come moves on by the time the clock stood still,
+// as on resume. The targets before the break are done, so no grace carries over it.
+void GameEngine::endReload(uint32_t nowMs) {
+  const uint32_t shift = nowMs - reloadFrom_;
+  endsAt_ += shift;
+  runStartMs_ += shift;
+  nextLightAt_ += shift;
+  for (Lane& lane : lanes_) {
+    if (lane.inUse) lane.phaseEndsAt += shift;
+  }
+  reload_ = ReloadPhase::None;
+  reloadEndsAt_ = 0;
+  ++reloadsDone_;
+  allLanesLeds(kOff);
+  bump();
+}
+
+bool GameEngine::startCountdown(uint32_t nowMs) {
+  if (!waitingReady()) return false;
+  beginCountdown(nowMs);
+  return true;
+}
+
+void GameEngine::beginCountdown(uint32_t nowMs) {
+  waitReady_ = false;
+  countdownEndsAt_ = nowMs + countdownMs();
+  allLanesLeds(kCountdownLook);
+  bump();
 }
 
 void GameEngine::stop(uint32_t nowMs) {
@@ -143,10 +270,15 @@ void GameEngine::pause(uint32_t nowMs) {
 bool GameEngine::resume(uint32_t nowMs) {
   if (state_ != GameState::Paused) return false;
   if (endsAt_ == 0) {
-    // Paused during countdown: count down again.
+    // Paused before the start: still waiting for ready (who was ready stays ready), or
+    // count down again.
     state_ = GameState::Countdown;
-    countdownEndsAt_ = nowMs + countdownMs();
-    allLanesLeds(kCountdownLook);
+    if (waitReady_) {
+      showReady();
+    } else {
+      countdownEndsAt_ = nowMs + countdownMs();
+      allLanesLeds(kCountdownLook);
+    }
     bump();
     return true;
   }
@@ -155,22 +287,31 @@ bool GameEngine::resume(uint32_t nowMs) {
   endsAt_ += shift;
   runStartMs_ += shift;
   nextLightAt_ += shift;
+  if (reload_ != ReloadPhase::None) {
+    reloadFrom_ += shift;
+    if (reload_ == ReloadPhase::Break) reloadEndsAt_ += shift;
+  }
   for (Lane& lane : lanes_) {
     if (!lane.inUse) continue;
     lane.phaseEndsAt += shift;
-    lane.litAt += shift;
-    lane.prev.changedAt += shift;
-    lane.prev.litAt += shift;
+    for (LitTarget& t : lane.lit) {
+      t.litAt += shift;
+      t.endsAt += shift;
+    }
+    for (PreviousTarget& p : lane.prev) {
+      p.changedAt += shift;
+      p.litAt += shift;
+    }
   }
   state_ = GameState::Running;
-  allLanesLeds(kOff);
+  allLanesLeds(reload_ == ReloadPhase::Break ? kReloadLook : kOff);
   for (uint8_t l = 0; l < kLaneCount; ++l) {
     const Lane& lane = lanes_[l];
     if (!lane.inUse) continue;
     if (mode_ == GameMode::Ipsc) {
       if (lane.litMask != 0) listener_.setLaneLeds(l, lane.litMask, kTargetLook, LedColor::Off, 0);
-    } else if (lane.phase == LanePhase::Active && lane.target >= 0) {
-      listener_.setLaneLeds(l, zoneBit(static_cast<uint8_t>(lane.target)), kTargetLook, LedColor::Off, 0);
+    } else if (lane.phase == LanePhase::Active && lane.litZones() != 0) {
+      listener_.setLaneLeds(l, lane.litZones(), kTargetLook, LedColor::Off, 0);
     }
   }
   bump();
@@ -180,6 +321,7 @@ bool GameEngine::resume(uint32_t nowMs) {
 void GameEngine::tick(uint32_t nowMs) {
   switch (state_) {
     case GameState::Countdown:
+      if (waitReady_) break;  // the countdown begins with the ready shots (or staff)
       if (reached(nowMs, countdownEndsAt_)) {
         state_ = GameState::Running;
         runStartMs_ = nowMs;
@@ -193,14 +335,22 @@ void GameEngine::tick(uint32_t nowMs) {
           for (uint8_t l = 0; l < kLaneCount; ++l) {
             if (lanes_[l].inUse) enterGap(l);
           }
-          scheduleSlot();
+          if (random_) {
+            scheduleRandom(nowMs - kMinGapMs);  // as if a turn had just gone out
+          } else {
+            scheduleSlot();
+          }
         }
         bump();
       }
       break;
 
     case GameState::Running:
-      if (reached(nowMs, endsAt_)) {
+      if (reload_ == ReloadPhase::Break) {
+        if (reached(nowMs, reloadEndsAt_)) endReload(nowMs);
+        break;
+      }
+      if (reached(clockAt(nowMs), endsAt_)) {
         // IPSC's limit is only a safety net: a run that hits it was not completed.
         finish(mode_ == GameMode::Ipsc ? EndReason::Stopped : EndReason::Finished, nowMs);
         return;
@@ -208,10 +358,17 @@ void GameEngine::tick(uint32_t nowMs) {
       if (mode_ == GameMode::Ipsc) break;  // targets go out only when shot
       for (uint8_t l = 0; l < kLaneCount; ++l) {
         Lane& lane = lanes_[l];
-        if (!lane.inUse || !reached(nowMs, lane.phaseEndsAt)) continue;
+        if (!lane.inUse) continue;
+        if (lane.phase == LanePhase::Active) {
+          // Each lit target goes out on its own time (two at once may not go out together).
+          for (uint8_t k = 0; k < kMaxLitAtOnce; ++k) {
+            if (lane.lit[k].zone >= 0 && reached(nowMs, lane.lit[k].endsAt)) expireTarget(l, k, nowMs);
+          }
+          continue;
+        }
+        if (!reached(nowMs, lane.phaseEndsAt)) continue;
         switch (lane.phase) {
           case LanePhase::Active:
-            expireTarget(l, nowMs);
             break;
           case LanePhase::FeedbackHit:
           case LanePhase::FeedbackMiss:
@@ -222,7 +379,29 @@ void GameEngine::tick(uint32_t nowMs) {
             break;
         }
       }
-      if (slotsLit_ < targetCount_ && reached(nowMs, nextLightAt_)) lightSlot(nowMs);
+      if (reload_ == ReloadPhase::Pending) {
+        // The last targets before the break go out on their own time; then the break.
+        bool lit = false;
+        for (const Lane& lane : lanes_) lit = lit || (lane.inUse && lane.phase == LanePhase::Active);
+        if (!lit) {
+          reload_ = ReloadPhase::Break;
+          reloadEndsAt_ = nowMs + settings_.reloadBreakMs;
+          allLanesLeds(kReloadLook);
+          bump();
+        }
+        break;
+      }
+      if (slotsLit_ < targetCount_ && reached(nowMs, nextLightAt_) && reloadDue()) {
+        startReload(nowMs);
+        break;
+      }
+      if (slotsLit_ < targetCount_ && reached(nowMs, nextLightAt_)) {
+        if (random_) {
+          lightRandom(nowMs);
+        } else {
+          lightSlot(nowMs);
+        }
+      }
       break;
 
     case GameState::Idle:
@@ -233,7 +412,11 @@ void GameEngine::tick(uint32_t nowMs) {
 }
 
 void GameEngine::onHit(uint8_t laneIndex, uint8_t zone, uint32_t hitMs, uint32_t nowMs) {
-  if (state_ != GameState::Running || laneIndex >= kLaneCount || zone >= kZoneCount) return;
+  if (laneIndex >= kLaneCount || zone >= kZoneCount) return;
+  if (waitingReady()) return readyHit(laneIndex, zone, nowMs);
+  if (state_ != GameState::Running) return;
+  // Changing magazines: rounds fired to clear or check a gun don't count either way.
+  if (reload_ == ReloadPhase::Break) return;
   Lane& lane = lanes_[laneIndex];
   if (!lane.inUse) return;
   // A zone this mannequin doesn't use (no piezo wired, or switched off by the admin)
@@ -241,20 +424,19 @@ void GameEngine::onHit(uint8_t laneIndex, uint8_t zone, uint32_t hitMs, uint32_t
   if ((lane.zoneMask & zoneBit(zone)) == 0) return;
   if (mode_ == GameMode::Ipsc) return ipscHit(laneIndex, zone, hitMs);
 
-  if (lane.phase == LanePhase::Active && zone == lane.target) {
-    const uint32_t rt = static_cast<int32_t>(hitMs - lane.litAt) > 0 ? hitMs - lane.litAt : 0;
-    scoreHit(laneIndex, zone, rt, false);
-    lane.prev = PreviousTarget{true, zone, lane.litAt, nowMs, false};
-    laneZoneOff(laneIndex, zoneBit(zone), LedColor::Blue, settings_.feedbackHitMs);
-    lane.phase = LanePhase::FeedbackHit;
-    lane.target = -1;
-    lane.phaseEndsAt = nowMs + settings_.feedbackHitMs;
-    bump();
-    return;
+  if (lane.phase == LanePhase::Active) {
+    for (uint8_t k = 0; k < kMaxLitAtOnce; ++k) {
+      const LitTarget& t = lane.lit[k];
+      if (t.zone != static_cast<int8_t>(zone)) continue;
+      const uint32_t rt = static_cast<int32_t>(hitMs - t.litAt) > 0 ? hitMs - t.litAt : 0;
+      scoreHit(laneIndex, zone, rt, false);
+      targetDone(laneIndex, k, nowMs, true);
+      return;
+    }
   }
 
-  PreviousTarget& prev = lane.prev;
-  if (prev.valid && zone == prev.zone) {
+  PreviousTarget& prev = lane.prev[zone];
+  if (prev.valid) {
     const int32_t sinceChange = static_cast<int32_t>(hitMs - prev.changedAt);
     if (prev.wasMiss && sinceChange <= static_cast<int32_t>(settings_.graceMs)) {
       // The BB was in flight when the target timed out: turn the miss into a hit.
@@ -287,6 +469,14 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
   s.difficulty = difficulty_;
   s.durationS = durationS_;
   s.countdownEndsAt = countdownEndsAt_;
+  s.reloadBreaks = reloadBreaks_;
+  s.reloadsDone = reloadsDone_;
+  if (state_ == GameState::Running || state_ == GameState::Paused) {
+    s.reload = reload_;
+    s.reloadEndsAt = reload_ == ReloadPhase::Break ? reloadEndsAt_ : 0;
+  }
+  s.waitingReady = (state_ == GameState::Countdown || state_ == GameState::Paused) && endsAt_ == 0 && waitReady_;
+  s.readyMask = readyMask_;
   s.endsAt = endsAt_;
   s.playerCount = playerCount_;
   s.targets = targetCount_;
@@ -310,11 +500,11 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
       s.remainingMs = static_cast<uint32_t>(durationS_) * 1000u;
       break;
     case GameState::Running:
-      s.remainingMs = reached(nowMs, endsAt_) ? 0 : endsAt_ - nowMs;
+      s.remainingMs = reached(clockAt(nowMs), endsAt_) ? 0 : endsAt_ - clockAt(nowMs);
       break;
     case GameState::Paused:
       s.remainingMs = endsAt_ == 0 ? static_cast<uint32_t>(durationS_) * 1000u
-                                   : (reached(pausedAt_, endsAt_) ? 0 : endsAt_ - pausedAt_);
+                                   : (reached(clockAt(pausedAt_), endsAt_) ? 0 : endsAt_ - clockAt(pausedAt_));
       break;
     default:
       s.remainingMs = 0;
@@ -323,13 +513,12 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
   for (uint8_t l = 0; l < kLaneCount; ++l) {
     s.lanes[l].inUse = lanes_[l].inUse;
     s.lanes[l].phase = lanes_[l].phase;
-    s.lanes[l].target = lanes_[l].target;
+    s.lanes[l].target = mode_ == GameMode::Ipsc ? -1 : lanes_[l].firstLit();
     s.lanes[l].player = lanes_[l].player;
     s.lanes[l].tapMask = lanes_[l].tapMask;
+    s.lanes[l].readyZone = s.waitingReady && lanes_[l].inUse ? readyZone_[l] : -1;
     s.lanes[l].litMask = mode_ == GameMode::Ipsc ? lanes_[l].litMask
-                         : lanes_[l].phase == LanePhase::Active && lanes_[l].target >= 0
-                             ? zoneBit(static_cast<uint8_t>(lanes_[l].target))
-                             : 0;
+                         : lanes_[l].phase == LanePhase::Active ? lanes_[l].litZones() : 0;
   }
   return s;
 }
@@ -337,7 +526,7 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
 void GameEngine::enterGap(uint8_t l) {
   Lane& lane = lanes_[l];
   lane.phase = LanePhase::Gap;
-  lane.target = -1;
+  lane.lit = {};
   bump();
 }
 
@@ -358,7 +547,7 @@ void GameEngine::lightSlot(uint32_t nowMs) {
     for (uint8_t l = 0; l < kLaneCount; ++l) {
       if (!lanes_[l].inUse) continue;
       if (zone < 0) zone = static_cast<int8_t>(pickZone(lanes_[l]));
-      enterActive(l, static_cast<uint8_t>(zone), nowMs);
+      enterActive(l, static_cast<uint8_t>(zone), nowMs, timing().activeMs);
     }
   } else {
     // One player: one target at a time, on any mannequin in play.
@@ -369,55 +558,138 @@ void GameEngine::lightSlot(uint32_t nowMs) {
     }
     if (n > 0) {
       const uint8_t l = inUse[paceRng_.next() % n];
-      enterActive(l, pickZone(lanes_[l]), nowMs);
+      enterActive(l, pickZone(lanes_[l]), nowMs, timing().activeMs);
     }
   }
   ++slotsLit_;
   scheduleSlot();
 }
 
-uint8_t GameEngine::pickZone(Lane& lane) {
-  uint8_t enabled = 0;
-  for (uint8_t z = 0; z < kZoneCount; ++z) {
-    if (lane.zoneMask & zoneBit(z)) ++enabled;
+void GameEngine::lightRandom(uint32_t nowMs) {
+  const RandomLights& r = randomLights_;
+  const uint32_t left = static_cast<uint32_t>(targetCount_ - slotsLit_);
+  uint8_t inUse[kLaneCount];
+  uint8_t n = 0;
+  for (uint8_t l = 0; l < kLaneCount; ++l) {
+    if (lanes_[l].inUse) inUse[n++] = l;
   }
+  if (n == 0) return;
+  // Places a target can light: in a duel one lane stands for both (same zones on each).
+  uint8_t places = 0;
+  for (uint8_t i = 0; i < (mode_ == GameMode::Duel ? 1 : n); ++i) places += zoneCount(lanes_[inUse[i]].zoneMask);
+  const bool pair = left >= 2 && places >= 2 && paceRng_.range(0, 99) < r.pairPct;
+  const auto litFor = [&]() { return pair ? paceRng_.range(r.pairMinMs, r.pairMaxMs()) : paceRng_.range(r.minMs, r.maxMs); };
+  const uint32_t first = litFor();
+  const uint32_t second = pair ? litFor() : 0;
+
+  if (mode_ == GameMode::Duel) {
+    // Both players get the same zones for the same times, so they race on equal terms.
+    Lane& lead = lanes_[inUse[0]];
+    const uint8_t a = pickZone(lead);
+    const int8_t b = pair ? static_cast<int8_t>(pickZone(lead, static_cast<int8_t>(a))) : -1;
+    for (uint8_t i = 0; i < n; ++i) {
+      enterActive(inUse[i], a, nowMs, first);
+      if (b >= 0) enterActive(inUse[i], static_cast<uint8_t>(b), nowMs, second);
+    }
+  } else {
+    // One player: the two targets may share a mannequin or be one on each.
+    const uint8_t la = inUse[paceRng_.next() % n];
+    const uint8_t a = pickZone(lanes_[la]);
+    enterActive(la, a, nowMs, first);
+    if (pair) {
+      uint8_t lb = inUse[paceRng_.next() % n];
+      // This mannequin has no other zone: the second goes on the other one.
+      if (lb == la && zoneCount(lanes_[la].zoneMask) < 2) lb = inUse[0] == la ? inUse[1] : inUse[0];
+      enterActive(lb, pickZone(lanes_[lb], lb == la ? static_cast<int8_t>(a) : -1), nowMs, second);
+    }
+  }
+  slotsLit_ = static_cast<uint16_t>(slotsLit_ + (pair ? 2 : 1));
+  // Plan the next turn from when this one was due, not from this (late) tick: else every
+  // late tick pushes all later turns back and, with ranges at the pace's limit, the last
+  // paid target no longer fits. A tick's lateness only trims this one dark spell, as on
+  // the fixed levels; a long stall is taken from now so turns can never overlap.
+  const uint32_t late = nowMs - nextLightAt_;
+  const uint32_t dueAt = late <= kMaxCatchUpMs ? nextLightAt_ : nowMs;
+  scheduleRandom(dueAt + (first > second ? first : second));
+}
+
+// The next turn of random lights: at least kMinGapMs after this one is out, plus a random
+// wait taken from the time to spare. What is kept back always fits the targets still to
+// come at their slowest (RandomLights::perTargetMs), so the game never runs out of time.
+void GameEngine::scheduleRandom(uint32_t turnOutAt) {
+  const uint32_t left = static_cast<uint32_t>(targetCount_ - slotsLit_);
+  const uint32_t earliest = turnOutAt + kMinGapMs;
+  if (left == 0) return;
+  const int64_t spare = static_cast<int64_t>(static_cast<int32_t>(endsAt_ - earliest)) -
+                        static_cast<int64_t>(left) * randomLights_.perTargetMs();
+  uint32_t wait = 0;
+  if (spare > 0) {
+    // Turns still to come (a pair is two targets): spread the spare time over them.
+    const uint32_t turns = left * 100u / (100u + randomLights_.pairPct);
+    const int64_t share = turns > 1 ? spare * 2 / turns : spare;
+    wait = paceRng_.range(0, static_cast<uint32_t>(share < spare ? share : spare));
+  }
+  nextLightAt_ = earliest + wait;
+}
+
+// avoid: a zone already lit this turn (the second of two), never picked again.
+uint8_t GameEngine::pickZone(Lane& lane, int8_t avoid) {
+  uint8_t mask = lane.zoneMask;
+  if (avoid >= 0) mask &= static_cast<uint8_t>(~zoneBit(static_cast<uint8_t>(avoid)));
   // With three or more zones the last one is skipped so the light visibly moves.
   // With two, skipping it would make the order a fixed A, B, A, B that players can
   // predict, so either zone may come next.
-  const bool skipPrevious = enabled >= 3 && lane.prev.valid;
+  const bool skipPrevious = zoneCount(mask) >= 3 && lane.lastZone >= 0;
 
   uint8_t candidates[kZoneCount];
   uint8_t count = 0;
   for (uint8_t z = 0; z < kZoneCount; ++z) {
-    if ((lane.zoneMask & zoneBit(z)) == 0) continue;
-    if (skipPrevious && lane.prev.zone == z) continue;
+    if ((mask & zoneBit(z)) == 0) continue;
+    if (skipPrevious && lane.lastZone == static_cast<int8_t>(z)) continue;
     candidates[count++] = z;
   }
-
+  if (count == 0) return static_cast<uint8_t>(lane.lastZone < 0 ? 0 : lane.lastZone);  // callers make sure there is a zone
   return candidates[lane.rng.next() % count];
 }
 
-void GameEngine::enterActive(uint8_t l, uint8_t zone, uint32_t nowMs) {
+void GameEngine::enterActive(uint8_t l, uint8_t zone, uint32_t nowMs, uint32_t litMs) {
   Lane& lane = lanes_[l];
-  lane.phase = LanePhase::Active;
-  lane.target = static_cast<int8_t>(zone);
-  lane.litAt = nowMs;
-  lane.phaseEndsAt = nowMs + timing().activeMs;
-  listener_.setLaneLeds(l, zoneBit(zone), kTargetLook, LedColor::Off, 0);
+  for (LitTarget& t : lane.lit) {
+    if (t.zone >= 0) continue;
+    t = LitTarget{static_cast<int8_t>(zone), nowMs, nowMs + litMs};
+    lane.phase = LanePhase::Active;
+    lane.lastZone = static_cast<int8_t>(zone);
+    listener_.setLaneLeds(l, zoneBit(zone), kTargetLook, LedColor::Off, 0);
+    bump();
+    return;
+  }
+}
+
+// A lit target was hit or went out. The lane shows feedback once its last one is done.
+void GameEngine::targetDone(uint8_t l, uint8_t slot, uint32_t nowMs, bool hit) {
+  Lane& lane = lanes_[l];
+  const LitTarget t = lane.lit[slot];
+  const uint8_t zone = static_cast<uint8_t>(t.zone);
+  lane.lit[slot] = LitTarget{};
+  lane.prev[zone] = PreviousTarget{true, t.litAt, nowMs, !hit};
+  if (hit) {
+    laneZoneOff(l, zoneBit(zone), LedColor::Blue, settings_.feedbackHitMs);
+  } else {
+    laneZoneOff(l, zoneBit(zone), LedColor::Off, 0);
+  }
+  if (lane.litZones() == 0) {
+    lane.phase = hit ? LanePhase::FeedbackHit : LanePhase::FeedbackMiss;
+    lane.phaseEndsAt = nowMs + (hit ? settings_.feedbackHitMs : settings_.feedbackMissMs);
+  }
   bump();
 }
 
-void GameEngine::expireTarget(uint8_t l, uint32_t nowMs) {
+void GameEngine::expireTarget(uint8_t l, uint8_t slot, uint32_t nowMs) {
   Lane& lane = lanes_[l];
-  const uint8_t zone = static_cast<uint8_t>(lane.target);
+  const uint8_t zone = static_cast<uint8_t>(lane.lit[slot].zone);
   PlayerStats& stats = players_[lane.player];
   ++stats.misses;
-
-  lane.prev = PreviousTarget{true, zone, lane.litAt, nowMs, true};
-  laneZoneOff(l, zoneBit(zone), LedColor::Off, 0);
-  lane.phase = LanePhase::FeedbackMiss;
-  lane.target = -1;
-  lane.phaseEndsAt = nowMs + settings_.feedbackMissMs;
+  targetDone(l, slot, nowMs, false);
 
   GameEvent ev;
   ev.kind = EventKind::Miss;
@@ -471,7 +743,7 @@ void GameEngine::lightAllIpsc() {
     Lane& lane = lanes_[l];
     if (!lane.inUse) continue;
     lane.phase = LanePhase::Active;
-    lane.target = -1;
+    lane.lit = {};
     lane.litMask = lane.zoneMask;
     lane.tapMask = 0;
     listener_.setLaneLeds(l, lane.litMask, kTargetLook, LedColor::Off, 0);
@@ -525,6 +797,8 @@ uint32_t GameEngine::lastShotMs() const {
 
 void GameEngine::finish(EndReason reason, uint32_t nowMs) {
   (void)nowMs;
+  waitReady_ = false;
+  reload_ = ReloadPhase::None;
   if (reason == EndReason::Finished) {
     allLanesLeds(kOff, LedColor::White, static_cast<uint16_t>(settings_.finishFlashMs));
   } else {
@@ -532,7 +806,7 @@ void GameEngine::finish(EndReason reason, uint32_t nowMs) {
   }
   for (Lane& lane : lanes_) {
     lane.phase = LanePhase::Inactive;
-    lane.target = -1;
+    lane.lit = {};
   }
 
   GameResult r;

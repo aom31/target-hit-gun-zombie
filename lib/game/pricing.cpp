@@ -18,6 +18,7 @@ const char* PriceList::validate() const {
     if (g.name.empty() || g.name.size() > kMaxGunNameBytes) return "ชื่อปืนต้องไม่ว่าง และยาวไม่เกิน 16 ตัวอักษร";
     if (g.note.size() > kMaxGunNoteBytes) return "หมายเหตุปืนยาวเกินไป";
     if (g.prices.size() != durationsS.size()) return "ราคาปืนต้องมีครบทุกเวลาเล่น";
+    if (g.magRounds < 1 || g.magRounds > kMaxMagRounds) return "แม็กต้องจุ 1–500 นัด";
     for (uint32_t p : g.prices) {
       if (p > kMaxPrice) return "ราคาสูงเกินไป";
     }
@@ -47,7 +48,25 @@ PriceList defaultPriceList() {
       {"AR AEG", GunKind::Electric, "ปืนไฟฟ้า ไม่ต้องเปลี่ยนแม็ก", zero},
       {"ปืนสั้น GBB", GunKind::Short, "ต้องเปลี่ยนแม็ก", zero},
   };
+  for (Gun& g : list.guns) fillGunDefaults(g);
   return list;
+}
+
+void fillGunDefaults(Gun& gun) {
+  switch (gun.kind) {
+    case GunKind::Electric:
+      gun.power = GunPower::Battery;
+      gun.magRounds = 120;
+      break;
+    case GunKind::Short:
+      gun.power = GunPower::Gas;
+      gun.magRounds = 20;
+      break;
+    case GunKind::Long:
+      gun.power = GunPower::Gas;
+      gun.magRounds = 30;
+      break;
+  }
 }
 
 Quote quote(const PriceList& list, const QuoteRequest& req) {
@@ -100,6 +119,36 @@ const char* toString(GunKind k) {
     case GunKind::Electric: return "electric";
   }
   return "long";
+}
+
+uint16_t roundsFor(uint16_t targets, bool ipsc) {
+  const uint32_t hits = static_cast<uint32_t>(targets) * (ipsc ? 2u : 1u);
+  const uint32_t rounds = (hits * 3 + 1) / 2 + kSpareRounds;  // 1.5x, rounded up
+  return static_cast<uint16_t>(rounds > 0xFFFF ? 0xFFFF : rounds);
+}
+
+uint16_t magsFor(uint16_t rounds, uint16_t magRounds) {
+  const uint32_t per = magRounds == 0 ? 1 : magRounds;
+  const uint32_t mags = (static_cast<uint32_t>(rounds) + per - 1) / per;
+  return static_cast<uint16_t>(mags == 0 ? 1 : mags);
+}
+
+const char* toString(GunPower p) {
+  switch (p) {
+    case GunPower::Battery: return "battery";
+    case GunPower::Gas: return "gas";
+    case GunPower::Spring: return "spring";
+  }
+  return "gas";
+}
+
+bool parseGunPower(const char* s, GunPower& out) {
+  if (s == nullptr) return false;
+  if (std::strcmp(s, "battery") == 0) out = GunPower::Battery;
+  else if (std::strcmp(s, "gas") == 0) out = GunPower::Gas;
+  else if (std::strcmp(s, "spring") == 0) out = GunPower::Spring;
+  else return false;
+  return true;
 }
 
 bool parseGunKind(const char* s, GunKind& out) {

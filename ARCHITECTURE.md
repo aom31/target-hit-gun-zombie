@@ -73,7 +73,7 @@ legacy/              โค้ดรุ่นแรก
 |---|---|
 | [main.cpp](src/hub/main.cpp) | ตั้ง Wi-Fi AP 192.168.4.1 (รับมือถือได้สูงสุด 6 เครื่อง) และย้าย buffer TLS ของ mbedTLS ไปไว้ใน PSRAM |
 | [app.cpp](src/hub/app.cpp) | ไฟล์หลักของ hub มี task `app` บน core 1 เป็นเจ้าของ state ทั้งหมดแต่ผู้เดียว callback ของวิทยุและเว็บแค่ push event เข้า queue จึงไม่ต้องใช้ lock และ implement `GameListener` เพื่อแปลงผลจาก engine เป็นคำสั่งไฟและข้อความส่งไปมือถือ |
-| [lib/game/game_engine.cpp](lib/game/game_engine.cpp) | กติกาเกม ไม่ผูกกับฮาร์ดแวร์ หุ่นแต่ละตัวเป็น lane วนสถานะ GAP → ACTIVE → FEEDBACK มีโหมด solo, duel และ IPSC (ทุกโซนติดพร้อมกัน ต้องยิง 2 นัดต่อโซน จบเมื่อดับครบ คิดเงิน บันทึกประวัติ และจัดอันดับด้วยเวลาที่เร็วที่สุด แยกตามจำนวนเป้า) |
+| [lib/game/game_engine.cpp](lib/game/game_engine.cpp) | กติกาเกม ไม่ผูกกับฮาร์ดแวร์ หุ่นแต่ละตัวเป็น lane วนสถานะ GAP → ACTIVE → FEEDBACK มีโหมด solo, duel และ IPSC · ระดับยากเป็น "ไฟสุ่ม" เสมอ (`RandomLights` ใน [game_types.h](lib/game/game_types.h)): ติดทีละ 1 หรือ 2 ดวงพร้อมกัน แต่ละดวงติดนานสุ่มในช่วงที่ตั้ง ตอนติดคู่แต่ละดวงติดไม่ต่ำกว่าค่าที่ตั้ง จังหวะไฟถัดไปก็สุ่ม แต่จำนวนเป้าต่อเกมเท่าเดิม (ทุกโซนติดพร้อมกัน ต้องยิง 2 นัดต่อโซน จบเมื่อดับครบ คิดเงิน บันทึกประวัติ และจัดอันดับด้วยเวลาที่เร็วที่สุด แยกตามจำนวนเป้า) |
 | [hub_link.cpp](src/hub/hub_link.cpp) | ฝั่ง ESP-NOW ของ hub: ส่ง beacon, จำ MAC ของหุ่นจาก Hello, ส่งคำสั่งไปหาหุ่นแต่ละตัวทีละคำสั่งตามลำดับ |
 | [node_registry.cpp](src/hub/node_registry.cpp) | เก็บสถานะว่าหุ่นแต่ละตัวยัง online ไหม และไฟควรเป็นสีอะไร เพื่อซ่อมกรณีคำสั่งไฟหาย |
 | [web_server.cpp](src/hub/web_server.cpp) | HTTP, WebSocket และ captive DNS มี endpoint `/history.jsonl`, `/export.csv`, `/api/archive.*`, `/api/backup`, `/api/restore`, `/pay-image`, `/api/pay-image` |

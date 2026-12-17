@@ -46,6 +46,7 @@ monitor: need-port
 	$(PIO) device monitor -p $(PORT) -b 115200
 
 demo:                 ## phone UI against the in-browser simulated hub (hit sounds play on #screen)
+	@python3 tools/hit_sounds.py
 	@echo "open http://localhost:$(DEMO_PORT)/web/?demo"
 	python3 -m http.server $(DEMO_PORT)
 
@@ -58,6 +59,7 @@ icons:                ## re-render the home-screen icons (web/img/*.png) from we
 sounds:               ## regenerate the placeholder sounds (countdown + web/sounds/hits; overwrites hits 001-003)
 	python3 tools/make_default_countdown.py
 	python3 tools/make_test_hit_sounds.py
+	python3 tools/hit_sounds.py
 
 clean:
 	$(PIO) run -t clean
