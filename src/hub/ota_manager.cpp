@@ -30,6 +30,8 @@ constexpr uint32_t kHttpTimeoutMs = 15000;
 constexpr uint32_t kNodeTimeoutMs = 4UL * 60 * 1000;  // one mannequin: join, download, flash
 constexpr uint32_t kNodeSilentMs = 20000;            // no progress for this long = stuck
 constexpr uint32_t kNodeRejoinMs = 60000;            // back online with the new build
+constexpr uint8_t kNodeAttempts = 3;                 // a mannequin that drops mid-download gets the job again
+constexpr uint32_t kNodeSettleMs = 3000;             // online this long before the retry is sent
 constexpr uint32_t kHealthyAfterMs = 60000;
 constexpr size_t kChunk = 4096;
 constexpr const char* kWebLabel = "spiffs";
@@ -470,6 +472,44 @@ bool OtaManager::updateNodes(const Manifest& m) {
 }
 
 bool OtaManager::updateNode(uint8_t node, uint32_t build) {
+  // A mannequin that drops off mid-download (Wi-Fi blip, power dip) still runs its old
+  // firmware: wait for it to come back and send it the job again, rather than ending the
+  // whole install (which also left the hub and the remaining mannequins un-updated).
+  const uint8_t i = nodeIdToLane(node);
+  for (uint8_t attempt = 1;; ++attempt) {
+    bool retry = false;
+    const String error = updateNodeOnce(node, build, attempt, retry);
+    if (error.length() == 0) return true;
+    Serial.printf("# OTA: node %u attempt %u failed: %s\n", node, attempt, error.c_str());
+    if (!retry || attempt >= kNodeAttempts) {
+      fail(attempt > 1 ? error + " (ลองแล้ว " + attempt + " ครั้ง)" : error);
+      return false;
+    }
+    setStep(String("หุ่น ") + node + " หลุดระหว่างอัปเดต รอหุ่นกลับมาแล้วลองใหม่ (" + (attempt + 1) + "/" +
+            kNodeAttempts + ")");
+    // Back online, and settled: right after a restart it is still saying Hello.
+    const uint32_t waitStart = millis();
+    uint32_t onlineSince = 0;
+    for (;;) {
+      delay(250);
+      bool online;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        online = nodes_[i].online;
+      }
+      const uint32_t now = millis();
+      if (!online) onlineSince = 0;
+      else if (onlineSince == 0) onlineSince = now;
+      if (onlineSince != 0 && now - onlineSince >= kNodeSettleMs) break;
+      if (now - waitStart > kNodeRejoinMs) {
+        fail(error + " และหุ่นไม่กลับมาออนไลน์ให้ลองใหม่");
+        return false;
+      }
+    }
+  }
+}
+
+String OtaManager::updateNodeOnce(uint8_t node, uint32_t build, uint8_t attempt, bool& retry) {
   const uint8_t i = nodeIdToLane(node);
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -479,12 +519,14 @@ bool OtaManager::updateNode(uint8_t node, uint32_t build) {
     nodes_[i].updating = true;
     nodes_[i].percent = 0;
   }
-  setStep(String("อัปเดตหุ่น ") + node);
+  setStep(attempt == 1 ? String("อัปเดตหุ่น ") + node
+                       : String("อัปเดตหุ่น ") + node + " (ครั้งที่ " + attempt + "/" + kNodeAttempts + ")");
   nodeRequest_ = node;  // the app task sends the OtaMsg
 
   const uint32_t start = millis();
   String error;
   bool done = false;
+  retry = true;
   while (error.length() == 0) {
     delay(250);
     proto::OtaState state;
@@ -505,13 +547,19 @@ bool OtaManager::updateNode(uint8_t node, uint32_t build) {
     setPercent(pct);
     if (state == proto::OtaState::Failed) {
       error = String("หุ่น ") + node + ": " + nodeErrorText(err);
+      // No room for the image will not change on a second try.
+      retry = err != proto::OtaError::NoSpace;
     } else if (state == proto::OtaState::Done) {
       if (!done) {
         done = true;
         setStep(String("หุ่น ") + node + " ติดตั้งแล้ว รอเปิดเครื่องใหม่", 100);
       }
       if (online && nodeBuild >= build) break;  // back with the new firmware
-      if (now - lastReport > kNodeRejoinMs) error = String("หุ่น ") + node + " ไม่กลับมาออนไลน์หลังอัปเดต";
+      if (now - lastReport > kNodeRejoinMs) {
+        // Flashed but not back: sending the job again cannot help.
+        error = String("หุ่น ") + node + " ไม่กลับมาออนไลน์หลังอัปเดต";
+        retry = false;
+      }
     } else if (now - lastReport > kNodeSilentMs) {
       error = String("หุ่น ") + node + " ไม่ตอบระหว่างอัปเดต (หุ่นยังเป็นเฟิร์มแวร์เดิม)";
     } else if (now - start > kNodeTimeoutMs) {
@@ -522,11 +570,7 @@ bool OtaManager::updateNode(uint8_t node, uint32_t build) {
     std::lock_guard<std::mutex> lock(mutex_);
     nodes_[i].updating = false;
   }
-  if (error.length()) {
-    fail(error);
-    return false;
-  }
-  return true;
+  return error;
 }
 
 bool OtaManager::download(const Part& p, const char* step,

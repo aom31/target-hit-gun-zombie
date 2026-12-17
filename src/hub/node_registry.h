@@ -15,6 +15,7 @@ struct NodeStatus {
   bool online = false;
   bool everSeen = false;
   bool simulated = false;  // test mode: no board, the hub pretends it is online
+  bool helloSeen = false;  // said Hello since the hub started (not only taken in from heartbeats)
   uint32_t lastSeenMs = 0;
   int8_t rssi = 0;          // smoothed: one frame's reading jumps ±10 dB, which flickers the UI
   int8_t rssiRaw = 0;       // the last frame's

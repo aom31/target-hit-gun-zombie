@@ -111,6 +111,8 @@ class OtaManager {
   void install();
   bool updateNodes(const Manifest& m);
   bool updateNode(uint8_t node, uint32_t build);
+  // One try; "" = done. `retry`: worth sending the job again.
+  String updateNodeOnce(uint8_t node, uint32_t build, uint8_t attempt, bool& retry);
   bool installHub(const Part& p);
   bool installWeb(const Part& p);
   bool download(const Part& p, const char* step, const std::function<bool(const uint8_t*, size_t)>& sink);
