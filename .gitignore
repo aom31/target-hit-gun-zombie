@@ -22,5 +22,3 @@ data/www/
 
 # tools/web-vendor: npm packages for `make vendor`
 node_modules/
-
-/src
