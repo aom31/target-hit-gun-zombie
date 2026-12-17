@@ -140,7 +140,7 @@ p { margin: 0 0 10px; }
 
 /* ---------- chips & forms ---------- */
 label.field { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
-input[type="text"], input[type="password"], input[type="number"], select {
+input[type="text"], input[type="password"], input[type="number"], input[type="search"], input[type="date"], select {
   width: 100%; min-height: 50px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
   background: rgb(0 0 0 / 35%); font-size: 17px;
 }
@@ -486,12 +486,12 @@ body::before {
 .cd-ready { display: none; }
 .countdown.ready .cd-rings, .countdown.ready .cd-label, .countdown.ready #countdown-num { display: none; }
 /* reload break: the countdown overlay in cyan */
-.countdown.reload #countdown-num { color: var(--cyan, #4fe3ff); text-shadow: 0 0 60px rgb(79 227 255 / 60%); }
-.countdown.reload .cd-label { color: var(--cyan, #4fe3ff); font-size: clamp(24px, 6vmin, 56px); }
-.countdown.reload .cd-rings i { border-color: var(--cyan, #4fe3ff); }
+.countdown.reload #countdown-num { color: var(--ice); text-shadow: 0 0 60px rgb(79 216 255 / 60%); }
+.countdown.reload .cd-label { color: var(--ice); font-size: clamp(24px, 6vmin, 56px); }
+.countdown.reload .cd-rings i { border-color: var(--ice); }
 .pause-reasons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .pause-reasons .chip.on { border-color: var(--amber); color: var(--amber); background: rgb(255 190 60 / 12%); }
-.prep-break { margin: 0; font-size: 14px; color: var(--cyan, #4fe3ff); display: flex; gap: 6px; align-items: center; }
+.prep-break { margin: 0; font-size: 14px; color: var(--ice); display: flex; gap: 6px; align-items: center; }
 .prep-break svg { width: 16px; height: 16px; flex: none; }
 /* the wait can be long: the tab bar and the demo bar stay usable over it */
 .countdown.ready { z-index: 22; }
@@ -1372,3 +1372,99 @@ body.version-locked:has(.version-lock.full) { overflow: hidden; }
 
 /* Sign-up: the new member's running number, big enough to note down. */
 .member-no-big { margin: 10px 0; font-family: var(--display); font-weight: 800; font-style: italic; font-size: 44px; letter-spacing: .06em; color: var(--gold); text-shadow: 0 0 18px rgb(255 211 79 / 45%); }
+
+/* ---------- home: mode facts, how to play, mannequin status ---------- */
+.mode .mode-text .mode-meta { font-style: normal; font-size: 12.5px; font-weight: 600; color: var(--ink); opacity: .85; margin-top: 4px; letter-spacing: .01em; }
+.mode-grid > .mode:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.how-to { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; counter-reset: how; }
+.how-to li { position: relative; display: grid; justify-items: center; gap: 6px; text-align: center; padding: 14px 8px 12px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; line-height: 1.35; }
+.how-to li .ico { width: 24px; height: 24px; color: var(--toxic); }
+.how-to .how-no { position: absolute; top: 6px; left: 8px; font-family: var(--display); font-weight: 800; font-style: italic; font-size: 13px; color: var(--muted); }
+.how-to li:not(:last-child)::after { content: "›"; position: absolute; right: -8px; top: 50%; transform: translateY(-50%); color: var(--toxic); font-weight: 800; z-index: 1; }
+.status-pill { display: inline-flex; align-items: center; gap: 8px; margin: 14px 0 0; padding: 6px 12px 6px 10px; border-radius: 999px; background: rgb(255 176 32 / 10%); border: 1px solid rgb(255 176 32 / 35%); color: var(--amber); font-size: 13px; }
+.status-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; animation: ready-blink 1.6s ease-in-out infinite; }
+.status-pill.ok { background: rgb(124 255 79 / 8%); border-color: rgb(124 255 79 / 35%); color: var(--toxic); }
+.status-pill:empty { display: none; }
+
+/* ---------- setup: numbered sections, gun cards, prices, bottom bar ---------- */
+.back-link { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); text-decoration: none; font-size: 14px; margin-bottom: 2px; }
+.back-link span { font-size: 22px; line-height: 1; }
+.back-link:hover { color: var(--ink); }
+h2.sec { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 18px; }
+.sec-no { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font-style: normal; font-size: 14px; font-weight: 800; color: var(--toxic-ink); background: var(--toxic); box-shadow: 0 0 10px rgb(124 255 79 / 45%); flex: none; }
+.gun-title { margin-top: 6px; }
+.gun-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.gun-chips .chip.gun { position: relative; display: flex; min-height: 0; width: 100%; padding: 12px 14px; gap: 2px; border-radius: 14px; }
+.gun-chips .chip.gun b { font-size: 16px; padding-right: 22px; }
+.gun-chips .chip.gun small { font-size: 12px; line-height: 1.35; }
+.gun-chips .chip.gun .gc-note { opacity: .8; }
+.gun-chips .chip.gun .gc-price { margin-top: 6px; font-weight: 800; color: var(--gold); font-size: 15px; }
+.gun-chips .chip.gun .gc-price:empty { display: none; }
+.gc-check { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line); font-size: 12px; font-weight: 800; color: transparent; }
+.chip.gun[aria-pressed="true"] .gc-check { background: var(--toxic); border-color: var(--toxic); color: var(--toxic-ink); }
+.member-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.link-btn { background: none; border: 0; padding: 2px 0; color: var(--toxic); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.dur-chips .chip, .diff-cards .chip { flex-direction: column; justify-content: center; gap: 0; line-height: 1.25; }
+.dur-chips .chip { min-height: 56px; padding: 6px 16px; }
+.dur-chips .chip b { font-size: 16px; }
+.dur-chips .dur-price { font-size: 12px; color: var(--gold); }
+.dur-chips .dur-price:empty { display: none; }
+.diff-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.diff-cards .chip { min-height: 92px; padding: 10px 6px; border-radius: 14px; text-align: center; }
+.diff-cards .chip b { font-family: var(--display); font-size: 19px; font-weight: 800; font-style: italic; }
+.diff-cards .chip small { display: grid; gap: 1px; margin-top: 4px; font-size: 11.5px; }
+.diff-cards .chip.diff-0 b { color: var(--toxic); }
+.diff-cards .chip.diff-1 b { color: var(--amber); }
+.diff-cards .chip.diff-2 b { color: #ff7b7b; }
+.diff-cards .chip.diff-1[aria-pressed="true"] { border-color: var(--amber); background: rgb(255 176 32 / 14%); box-shadow: 0 0 14px rgb(255 176 32 / 25%); }
+.setup-bar {
+  position: sticky; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); z-index: 15; margin-top: 6px;
+  display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 16px; border-radius: 18px;
+  background: rgb(10 15 12 / 94%); border: 1px solid rgb(124 255 79 / 35%); box-shadow: 0 10px 30px rgb(0 0 0 / 55%), 0 0 24px rgb(124 255 79 / 10%);
+  backdrop-filter: blur(8px);
+}
+body.demo .setup-bar { bottom: calc(146px + env(safe-area-inset-bottom, 0px)); }
+.sb-sum { display: grid; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.sb-sum b { font-family: var(--display); font-size: 22px; font-weight: 800; color: var(--gold); line-height: 1.1; }
+.sb-sum b.muted { color: var(--muted); font-size: 16px; }
+.sb-sum small { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-sum .sb-why { color: var(--amber); white-space: normal; }
+.sb-sum .sb-why:empty { display: none; }
+.setup-bar #start-btn { flex: none; min-height: 52px; padding: 0 18px; font-size: 17px; gap: 4px; }
+.setup-bar #start-btn .ico { width: 20px; height: 20px; }
+@media (max-width: 360px) { .how-to li { font-size: 12px; } .setup-bar #start-btn { padding: 0 12px; font-size: 15px; } }
+
+/* ---------- pay: paid stamp, START bar ---------- */
+.pay-card.paid { text-align: center; }
+.paid-mark { justify-self: center; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; font-size: 34px; font-weight: 800; color: var(--toxic-ink); background: var(--toxic); box-shadow: 0 0 30px rgb(124 255 79 / 55%); animation: paid-pop .5s cubic-bezier(.2, 1.6, .4, 1) both; }
+@keyframes paid-pop { 0% { transform: scale(.2); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+.pay-card.paid .price-lines li { text-align: left; }
+.pay-bar .sb-sum b { color: var(--toxic); font-size: 19px; }
+.pay-bar #pay-start { min-height: 56px; min-width: 120px; font-family: var(--display); font-size: 22px; font-weight: 800; font-style: italic; letter-spacing: .04em; }
+.pay-bar #pay-start:disabled { animation: none; }
+
+/* ---------- ranking: filters in fewer rows, the board first ---------- */
+.rk-sub { display: flex; flex-wrap: wrap; gap: 6px; }
+.rk-sub .rk-seg[data-group="difficulty"], .rk-sub .rk-seg[data-group="targets"] { flex: 1 1 100%; }
+.rk-sub .rk-seg[data-group="duration"] { flex: 1 1 auto; }
+.rk-sub .rk-seg[data-group="members"] { flex: 0 0 auto; }
+#rk-levels { margin-top: 14px; }
+
+/* ---------- history filter: dates folded away ---------- */
+.filter-panel { gap: 10px; }
+.date-range summary { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; list-style: none; }
+.date-range summary::-webkit-details-marker { display: none; }
+.date-range summary .ico { width: 14px; height: 14px; }
+.date-range[open] summary { margin-bottom: 8px; color: var(--ink); }
+
+/* result: "3 นัด · 12 แต้ม" next to each zone */
+.zone-bar { grid-template-columns: 52px 1fr auto; }
+.zone-bar .v { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.zone-bar .v b { color: var(--ink); }
+
+/* ---------- header: one-line name, the mannequins grouped under a figure ---------- */
+.brand span { white-space: nowrap; }
+@media (max-width: 420px) { .brand span { font-size: 15px; } .brand svg { width: 22px; height: 22px; } }
+.node-group { display: inline-flex; align-items: center; gap: 3px; padding: 2px 3px 2px 6px; border-radius: 999px; border: 1px solid var(--line); }
+.node-group svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 2.2; stroke-linecap: round; }
+.node-group .node-dot { width: 22px; height: 22px; font-size: 11px; }

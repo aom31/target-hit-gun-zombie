@@ -28,8 +28,11 @@
     <div class="status" id="status" aria-live="polite">
       <button class="lang-btn" id="lang-btn" type="button">EN</button>
       <span class="pill" id="conn-pill" data-i18n="กำลังเชื่อมต่อ…">กำลังเชื่อมต่อ…</span>
-      <span class="node-dot" id="node-1" title="หุ่น 1">1</span>
-      <span class="node-dot" id="node-2" title="หุ่น 2">2</span>
+      <span class="node-group" title="หุ่นยิง: เขียว = พร้อม · แดง = หลุด">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="3.2"/><path d="M6 21v-9a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v9"/></svg>
+        <span class="node-dot" id="node-1" title="หุ่น 1">1</span>
+        <span class="node-dot" id="node-2" title="หุ่น 2">2</span>
+      </span>
     </div>
   </header>
 

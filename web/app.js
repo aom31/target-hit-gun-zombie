@@ -1424,6 +1424,7 @@
         // Drop members whose token went stale (PIN reset, account deleted).
         if (!CLOUD) S.members.forEach((mb) => send({ t: 'member_check', id: mb.id, token: mb.token }));
         Stats.load();
+        if (route() === 'home') Views.home.refreshMeta();
         break;
       case 'config':
         if (S.hello) {
@@ -1432,6 +1433,7 @@
           if (m.lane_zones) S.hello.lane_zones = m.lane_zones;
         }
         if (route() === 'setup') render();
+        if (route() === 'home') Views.home.refreshMeta();
         if (route() === 'pay') Views.pay.update(); // payment options or picture changed
         break;
       case 'state':
@@ -1521,6 +1523,8 @@
           );
           break;
         }
+        // Staff confirmed the money on this phone, for this phone's order: onOrders says so.
+        if (m.what === 'order_paid' && S.myOrder) break;
         if (m.msg) toast(tHub(m.msg), 'ok');
         break;
       case 'games_deleted':
@@ -1914,11 +1918,14 @@
   const zoneCenter = (z) => ({ x: ZONE_SHAPES[z].c[0], y: ZONE_SHAPES[z].c[1] });
 
   function figureSvg(lane) {
+    // Each plate shows what a hit there is worth (players read "+5", not a zone number).
+    const points = S.hello?.game?.zone_points ?? [];
     const zones = ZONE_SHAPES.map(
       (z, i) =>
         z.rects
           .map((r) => `<rect class="zone" data-lane="${lane}" data-zone="${i}" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${r.rx}"/>`)
-          .join('') + z.labels.map(([x, y]) => `<text class="zl" x="${x}" y="${y}" text-anchor="middle">${i + 1}</text>`).join(''),
+          .join('') +
+        (points[i] != null ? z.labels.map(([x, y]) => `<text class="zl" x="${x}" y="${y}" text-anchor="middle">+${points[i]}</text>`).join('') : ''),
     ).join('');
     // Plywood silhouette with the five floating plates on top, plus a lock-on reticle.
     return `<svg viewBox="0 0 200 262" role="img" aria-label="${t('หุ่น {n}', { n: lane + 1 })}">
@@ -2514,27 +2521,37 @@
         <div class="mode-grid">
           <button class="mode" data-mode="1" type="button">
             <span class="mode-badge">${icon('target')}</span>
-            <span class="mode-text"><small>SOLO</small><b>${t('เล่นคนเดียว')}</b><span>${t('ยิงหุ่นทั้ง 2 ตัว เป้าขึ้นพร้อมกันได้ 2 จุด')}</span></span>
+            <span class="mode-text"><small>SOLO</small><b>${t('เล่นคนเดียว')}</b><span>${t('ยิงหุ่นทั้ง 2 ตัว เป้าขึ้นพร้อมกันได้ 2 จุด')}</span>${modeMeta(1)}</span>
             ${icon('chevron', 'go')}
           </button>
           <button class="mode duel" data-mode="2" type="button">
             <span class="mode-badge">${icon('swords')}</span>
-            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${t('คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ')}</span></span>
+            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${t('คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ')}</span>${modeMeta(2)}</span>
             ${icon('chevron', 'go')}
           </button>
           <button class="mode ipsc" data-mode="${IPSC}" type="button">
             <span class="mode-badge">${icon('clock')}</span>
-            <span class="mode-text"><small>SPORT</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ')}</span></span>
+            <span class="mode-text"><small>SPORT</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ')}</span>${modeMeta(IPSC)}</span>
             ${icon('chevron', 'go')}
           </button>
         </div>
-        <p class="hint" id="node-hint"></p>
+        <p class="hint status-pill" id="node-hint"></p>
+        <div id="how-to-box">${CLOUD ? '' : howToHtml()}</div>
         <div id="rivals"></div>
         <div id="home-record">${loading()}</div>
         <div class="links">
           ${Install.available() ? `<button class="btn ghost small" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
           <a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a>
         </div>`;
+    },
+    // The price list arrives with the hub's hello: fill in what depends on it.
+    refreshMeta() {
+      $$('.mode[data-mode]').forEach((b) => {
+        const meta = $('.mode-meta', b);
+        if (meta) meta.outerHTML = modeMeta(Number(b.dataset.mode));
+      });
+      const how = $('#how-to-box');
+      if (how && !CLOUD) how.innerHTML = howToHtml();
     },
     async mount(root) {
       $('#install-icon', root)?.addEventListener('click', () => Install.run());
@@ -2580,6 +2597,34 @@
       $('#beat-top', root).addEventListener('click', () => setChallenge(top[0]));
     },
   };
+
+  // Under each mode on the home page: who plays, how long, and the lowest price.
+  function modeMeta(mode) {
+    const p = pricingOn() ? pricing() : null;
+    const durs = durationsOffered();
+    const bits = [];
+    if (mode === IPSC) {
+      bits.push(t('1 คน'), t('จับเวลา'));
+      if (p?.ipsc_price) bits.push(t('{p}/รอบ', { p: baht(p.ipsc_price) }));
+    } else {
+      bits.push(mode === 2 ? t('2 คน') : t('1 คน'), t('{a}–{b} วิ', { a: Math.min(...durs), b: Math.max(...durs) }));
+      const prices = (p?.guns ?? []).flatMap((g) => g.prices ?? []).filter((v) => v > 0);
+      if (prices.length) bits.push(t(mode === 2 ? 'เริ่มคนละ {p}' : 'เริ่ม {p}', { p: baht(Math.min(...prices)) }));
+    }
+    return `<em class="mode-meta">${bits.map(esc).join(' · ')}</em>`;
+  }
+
+  // First time at the range: the whole visit in three steps.
+  function howToHtml() {
+    const items = [
+      ['target', t('เลือกโหมด ปืน และเวลา')],
+      pricingOn() ? ['store', t('จ่ายเงินกับพนักงาน')] : ['user-round', t('ใส่ชื่อผู้เล่น')],
+      ['crosshair', t('ยิงหัวหุ่นเมื่อพร้อม แล้วลุย!')],
+    ];
+    return `<ol class="how-to" aria-label="${t('วิธีเล่น')}">${items
+      .map(([ic, text], i) => `<li><span class="how-no">${i + 1}</span>${icon(ic)}<span>${text}</span></li>`)
+      .join('')}</ol>`;
+  }
 
   function updateStartAvailability() {
     const hint = $('#node-hint');
@@ -2650,13 +2695,19 @@
       st.guns = st.guns.map((g) => (g >= 0 && g < guns.length ? g : -1));
       const players = st.mode === 2 ? 2 : 1;
       // Choosing a gun never changes time or score; it sets the price and goes in the history.
+      const gunSpecText = (g) =>
+        [t(GUN_KINDS[g.kind] ?? ''), t(GUN_POWERS[g.power] ?? ''), g.mag_rounds ? t('แม็ก {n} นัด', { n: g.mag_rounds }) : '']
+          .filter(Boolean)
+          .join(' · ');
       const gunChips = (i) =>
         guns.length
-          ? `<span class="mini-label">${t('เลือกปืน')}</span>
+          ? `<span class="field-title gun-title">${t('เลือกปืน')}</span>
              <div class="chips gun-chips" data-player="${i}">${guns
                .map(
                  (g, gi) => `<button class="chip gun" type="button" data-v="${gi}" aria-pressed="${st.guns[i] === gi}">
-                   <b>${esc(g.name)}</b><small>${t(GUN_KINDS[g.kind] ?? '')}${g.note ? ` · ${esc(g.note)}` : ''}</small></button>`,
+                   <span class="gc-check" aria-hidden="true">✓</span>
+                   <b>${esc(g.name)}</b><small>${esc(gunSpecText(g))}</small>${g.note ? `<small class="gc-note">${esc(g.note)}</small>` : ''}
+                   ${paid ? `<span class="gc-price num" data-gun="${gi}"></span>` : ''}</button>`,
                )
                .join('')}</div><p class="gun-hint small" data-player="${i}" hidden></p>`
           : '';
@@ -2679,19 +2730,21 @@
                      .join('')}</div>`
                  : ''
              }
-             <div class="row member-actions">
-               <button class="btn ghost small" type="button" data-act="login" data-slot="${i}">${t('เข้าสู่ระบบสมาชิก')}</button>
-               <button class="btn ghost small" type="button" data-act="register" data-slot="${i}">${t('สมัครสมาชิก')}</button>
+             <div class="member-actions small">
+               <span>⭐</span>
+               <button class="link-btn" type="button" data-act="login" data-slot="${i}">${t('เข้าสู่ระบบสมาชิก')}</button>
+               <span class="muted">·</span>
+               <button class="link-btn" type="button" data-act="register" data-slot="${i}">${t('สมัครสมาชิก')}</button>
+               <span class="muted">${t('(ไม่บังคับ เก็บประวัติให้)')}</span>
              </div>
-             <div class="member-form stack" id="member-form-${i}" hidden></div>
-             <p class="muted small">${t('ไม่เข้าสู่ระบบก็เล่นได้ แต่เกมจะไม่รวมในประวัติสมาชิก')}</p>`;
-        return `<div class="player-slot stack"><span class="field-title">${title}</span>${body}${gunChips(i)}</div>`;
+             <div class="member-form stack" id="member-form-${i}" hidden></div>`;
+        return `<div class="player-slot stack">${st.mode === 2 ? `<span class="field-title">${title}</span>` : ''}${body}${gunChips(i)}</div>`;
       };
       const title = ipsc ? 'IPSC test speed' : st.mode === 2 ? t('ดวล 2 คน') : t('เล่นคนเดียว');
       // IPSC has no play time or level: it runs until every target is out.
       const rulesPanel = ipsc
         ? `<div class="panel stack ipsc-rules">
-            <h2>${t('กติกา')}</h2>
+            <h2 class="sec"><i class="sec-no">2</i>${t('กติกา')}</h2>
             <ol class="rules">
               <li>${t('กด START แล้วฟังคำสั่ง Shooter → Are you ready → Stand by จากนั้นเสียงบี๊บยาว ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลาทันที')}</li>
               <li>${t('ยิงโดน 2 นัดในเป้าเดียวกัน ไฟเป้านั้นจึงดับ')}</li>
@@ -2702,29 +2755,44 @@
             <p class="record-line" id="record-line"></p>
           </div>`
         : `<div class="panel stack">
-            <h2>${t('เวลาเกม')}</h2>
-            <div class="chips" id="durations">
-              ${offered.map((d) => `<button class="chip" type="button" data-v="${d}" aria-pressed="${!st.trial && d === st.duration}">${t('{s} วิ', { s: d })}</button>`).join('')}
-              ${paid ? `<button class="chip trial" type="button" id="trial-chip" aria-pressed="${st.trial}">${t('ทดลองเล่น {s} วิ', { s: pricing().trial_s })}</button>` : ''}
+            <h2 class="sec"><i class="sec-no">2</i>${t('เวลาเกม')}</h2>
+            <div class="chips dur-chips" id="durations">
+              ${offered
+                .map(
+                  (d) =>
+                    `<button class="chip" type="button" data-v="${d}" aria-pressed="${!st.trial && d === st.duration}"><b>${t('{s} วิ', { s: d })}</b>${
+                      paid ? `<small class="dur-price" data-d="${d}"></small>` : ''
+                    }</button>`,
+                )
+                .join('')}
+              ${
+                paid
+                  ? `<button class="chip trial" type="button" id="trial-chip" aria-pressed="${st.trial}"><b>${t('ทดลองเล่น {s} วิ', { s: pricing().trial_s })}</b><small class="dur-price" data-d="trial"></small></button>`
+                  : ''
+              }
             </div>
-            <h2>${t('ความยาก')}</h2>
-            <div class="chips" id="difficulty">
+          </div>
+          <div class="panel stack">
+            <h2 class="sec"><i class="sec-no">3</i>${t('ความยาก')}</h2>
+            <div class="chips diff-cards" id="difficulty">
               ${DIFFICULTY.map(
                 (label, i) =>
-                  `<button class="chip diff-${i}" type="button" data-v="${i}" aria-pressed="${i === st.difficulty}">${t(label)}${
-                    diff[i] ? ` <small id="diff-info-${i}"></small>` : ''
+                  `<button class="chip diff-${i}" type="button" data-v="${i}" aria-pressed="${i === st.difficulty}"><b>${t(label)}</b>${
+                    diff[i] ? `<small id="diff-info-${i}"></small>` : ''
                   }</button>`,
               ).join('')}
             </div>
             <p class="record-line" id="record-line"></p>
           </div>`;
       return `
+        <a class="back-link" href="#home"><span aria-hidden="true">‹</span> ${t('เลือกโหมดอื่น')}</a>
         <h1 class="page-title">${title}</h1>
         ${paid ? steps(1) : ''}
         <div class="stack">
           <div id="challenge-box"></div>
           ${ownerPanel}
           <div class="panel stack" id="players-panel">
+            <h2 class="sec"><i class="sec-no">1</i>${guns.length ? t('ผู้เล่นและปืน') : t('ผู้เล่น')}</h2>
             ${Array.from({ length: players }, (_, i) => nameField(i)).join('<hr class="sep">')}
           </div>
           ${rulesPanel}
@@ -2737,9 +2805,14 @@
           </div>`
               : ''
           }
-          <button class="btn primary huge block" id="start-btn" type="button">${paid ? t('ไปหน้าชำระเงิน') : free ? `START · ${t('ฟรี')}` : 'START'}</button>
-          <p class="hint" id="start-why" style="text-align:center"></p>
-          <a class="btn ghost block" href="#home">${t('กลับ')}</a>
+          <div class="setup-bar" id="setup-bar">
+            <div class="sb-sum">
+              <b class="num" id="sb-total"></b>
+              <small id="sb-what"></small>
+              <small class="sb-why" id="start-why"></small>
+            </div>
+            <button class="btn primary" id="start-btn" type="button">${paid ? t('ไปหน้าชำระเงิน') : free ? `START · ${t('ฟรี')}` : 'START'} ${icon('chevron')}</button>
+          </div>
         </div>`;
     },
     // What each level gives for the chosen play time, so the customer sees it before paying.
@@ -2765,13 +2838,14 @@
         // Hard lights at random (a hub from before that sends no hard_random: its fixed time).
         const hr = i === HARD ? S.hello?.game?.hard_random : null;
         if (el) {
-          el.textContent = hr
-            ? t(hr.pair_pct > 0 ? '{n} เป้า · ไฟสุ่ม {a}–{b} วิ · ติดพร้อมกันได้ 2 ดวง' : '{n} เป้า · ไฟสุ่ม {a}–{b} วิ', {
-                n: targetCount(i, seconds),
-                a: secs(hr.min_ms),
-                b: secs(hr.max_ms),
-              })
-            : t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: secs(d.active_ms) });
+          const facts = [t('{n} เป้า', { n: targetCount(i, seconds) })];
+          if (hr) {
+            facts.push(t('ไฟสุ่ม {a}–{b} วิ', { a: secs(hr.min_ms), b: secs(hr.max_ms) }));
+            if (hr.pair_pct > 0) facts.push(t('ติดพร้อมกัน 2 ดวง'));
+          } else {
+            facts.push(t('ไฟติด {s} วิ', { s: secs(d.active_ms) }));
+          }
+          el.innerHTML = facts.map((f) => `<span>${esc(f)}</span>`).join('');
         }
       });
     },
@@ -2780,6 +2854,7 @@
         this.showTargets(root);
         this.refreshRecord(root);
         this.showGunHints(root);
+        this.refreshBar(root);
       };
       this.showGunHints(root);
       const pick = (groupId, key) =>
@@ -2833,6 +2908,7 @@
       updateStartAvailability();
       this.refreshPrice(root);
       this.showTargets(root);
+      this.refreshBar(root);
       Stats.load().then(() => {
         refresh();
         $$('.name-input', root).forEach((el) => this.checkName(el));
@@ -2950,8 +3026,54 @@
         } · ${what}</span><b class="num">${baht(l.price)}</b></li>`,
       )
       .join('')}</ul><div class="price-total"><span>${t('รวม')}</span><b class="num">${baht(q.total)}</b></div>`;
-    const btn = $('#start-btn', root);
-    if (btn) btn.textContent = t('ไปหน้าชำระเงิน');
+    // Each gun card: what that gun costs for the play time picked.
+    const p = pricing();
+    const column = p.durations_s.indexOf(S.setup.duration);
+    const gunPrice = (g) => (q.ipsc ? p.ipsc_price ?? 0 : S.setup.trial ? p.trial_price : column >= 0 ? g.prices[column] ?? 0 : 0);
+    $$('.gc-price', root).forEach((el) => {
+      const g = p.guns[Number(el.dataset.gun)];
+      el.textContent = g ? baht(gunPrice(g)) : '';
+    });
+    // Each play time: the total for the guns picked, or the lowest it can be.
+    $$('.dur-price', root).forEach((el) => {
+      const d = el.dataset.d;
+      const col = d === 'trial' ? -1 : p.durations_s.indexOf(Number(d));
+      const per = (gi) => {
+        if (d === 'trial') return p.trial_price ?? 0;
+        const g = p.guns[gi];
+        return g ? g.prices[col] ?? 0 : null;
+      };
+      const chosen = Array.from({ length: q.players }, (_, i) => per(S.setup.guns[i]));
+      if (chosen.every((v) => v != null)) {
+        el.textContent = baht(chosen.reduce((a, b) => a + b, 0));
+      } else {
+        const cheapest = Math.min(...p.guns.map((g) => g.prices[col] ?? Infinity));
+        el.textContent = Number.isFinite(cheapest) ? t('จาก {p}', { p: baht(cheapest * q.players) }) : '';
+      }
+    });
+  };
+
+  // The bar that stays at the bottom: the total (or what will be played) next to the button.
+  Views.setup.refreshBar = function (root) {
+    const st = S.setup;
+    const total = $('#sb-total', root);
+    if (!total) return;
+    const free = pricingOn() && can(ROLE.director) && Boolean(st.free);
+    const paid = pricingOn() && !free;
+    const ipsc = st.mode === IPSC;
+    const players = st.mode === 2 ? 2 : 1;
+    const seconds = st.trial && paid ? pricing().trial_s : st.duration;
+    const what = ipsc ? ipscTargetsText() || 'IPSC' : `${t('{s} วิ', { s: seconds })} · ${t(DIFFICULTY[st.difficulty] ?? '')}`;
+    const missingGun = gunList().length > 0 && st.guns.slice(0, players).some((g) => g < 0);
+    if (paid) {
+      const q = quoteSetup();
+      total.textContent = missingGun ? t('เลือกปืนก่อน') : baht(q.total);
+      total.classList.toggle('muted', missingGun);
+    } else {
+      total.textContent = free ? t('เล่นฟรี') : players === 2 ? t('ดวล 2 คน') : ipsc ? 'IPSC' : t('เล่นคนเดียว');
+      total.classList.remove('muted');
+    }
+    $('#sb-what', root).textContent = what;
   };
 
   // Shows the customer which field is missing: scroll to it and shake it.
@@ -3181,13 +3303,19 @@
         box.innerHTML = `
           <div class="panel stack pay-card paid">
             ${head}
+            <div class="paid-mark" aria-hidden="true">✓</div>
             <div class="pay-amount num">${baht(o.total)}</div>
             ${lines}
-            <p class="hint center">${t('ได้รับเงินแล้ว พร้อมแล้วกด START')}</p>
           </div>
           ${orderPrepHtml(o)}
-          <button class="btn primary huge block" id="pay-start" type="button" data-act="start">START</button>
-          <p class="hint center" id="pay-why"></p>`;
+          <div class="setup-bar pay-bar">
+            <div class="sb-sum">
+              <b>${t('ชำระแล้ว พร้อมเล่น!')}</b>
+              <small>${t('เตรียมปืนให้พร้อม แล้วกด START')}</small>
+              <small class="sb-why" id="pay-why"></small>
+            </div>
+            <button class="btn primary pulse" id="pay-start" type="button" data-act="start">START</button>
+          </div>`;
         this.updateStart();
       }
     },
@@ -4015,7 +4143,7 @@
             </div>
             <div class="zone-bars">
               ${ZONES.map(
-                (z, zi) => `<div class="zone-bar"><span>${t(z)}</span><span class="track"><i style="width:${(Math.max(0, p.zone_points[zi]) / maxPts) * 100}%"></i></span><span class="v num">${p.zone_hits[zi]} · ${p.zone_points[zi]}</span></div>`,
+                (z, zi) => `<div class="zone-bar"><span>${t(z)}</span><span class="track"><i style="width:${(Math.max(0, p.zone_points[zi]) / maxPts) * 100}%"></i></span><span class="v num">${t('{n} นัด', { n: p.zone_hits[zi] })} · <b>${p.zone_points[zi]}</b> ${t('แต้ม')}</span></div>`,
               ).join('')}
             </div>
           </div>`;
@@ -4423,9 +4551,9 @@
           }
           <div class="rk-seg" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
         </div>
-        <div id="rk-levels"></div>
         <div id="board">${loading()}</div>
-        <div id="rk-me"></div>`;
+        <div id="rk-me"></div>
+        <div id="rk-levels"></div>`;
     },
     async mount(root) {
       // The IPSC target counts come from the history.
@@ -4602,7 +4730,7 @@
     html() {
       return `
         <h1 class="page-title">${t('ท้าทาย')}</h1>
-        <p class="muted">${t('เลือกสถิติที่อยากล้ม ระบบจะตั้งโหมด ความยาก และเวลาให้เหมือนรอบนั้น ระหว่างเล่นมีแถบบอกว่ายังขาดอีกกี่แต้ม (IPSC บอกเวลาที่ต้องทำให้ได้)')}</p>
+        <p class="muted">${icon('flame')} ${t('เลือกสถิติที่อยากล้ม แล้วเล่นกติกาเดียวกันทันที')}</p>
         <div id="challenges" class="stack">${loading()}</div>`;
     },
     async mount(root) {
@@ -4746,10 +4874,13 @@
         <div class="chips compact" id="${idPrefix}-mode">${this.modes
           .map(([k, label]) => `<button class="chip" type="button" data-v="${k}" aria-pressed="${(f.mode ?? 'all') === k}">${t(label)}</button>`)
           .join('')}</div>
-        <div class="grid-2">
-          <label class="field small">${t('ตั้งแต่วันที่')}<input type="date" id="${idPrefix}-from" value="${f.from ?? ''}"></label>
-          <label class="field small">${t('ถึงวันที่')}<input type="date" id="${idPrefix}-to" value="${f.to ?? ''}"></label>
-        </div>
+        <details class="date-range" ${f.from || f.to ? 'open' : ''}>
+          <summary>${icon('clock')} ${t('เลือกช่วงวันที่')}</summary>
+          <div class="grid-2">
+            <label class="field small">${t('ตั้งแต่วันที่')}<input type="date" id="${idPrefix}-from" value="${f.from ?? ''}"></label>
+            <label class="field small">${t('ถึงวันที่')}<input type="date" id="${idPrefix}-to" value="${f.to ?? ''}"></label>
+          </div>
+        </details>
       </div>`;
     },
     bind(root, f, idPrefix, onChange) {
@@ -5687,10 +5818,10 @@
       ZONES.forEach((z, zi) => {
         const y = 1090 + zi * 40;
         text(t(z), 72, y + 22, '600 28px', '#c9d3da');
-        box(230, y, 640, 22, 11, 'rgba(255,255,255,0.08)');
-        const w = (Math.max(0, p.zone_points[zi]) / maxPts) * 640;
+        box(230, y, 520, 22, 11, 'rgba(255,255,255,0.08)');
+        const w = (Math.max(0, p.zone_points[zi]) / maxPts) * 520;
         if (w > 0) box(230, y, w, 22, 11, '#7cff4f');
-        text(`${p.zone_hits[zi]} · ${p.zone_points[zi]}`, 1008, y + 22, '600 28px', '#ffffff', 'right');
+        text(`${t('{n} นัด', { n: p.zone_hits[zi] })} · ${p.zone_points[zi]} ${t('แต้ม')}`, 1008, y + 22, '600 28px', '#ffffff', 'right');
       });
     } else {
       g.players.forEach((p, i) => {
