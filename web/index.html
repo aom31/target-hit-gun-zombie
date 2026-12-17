@@ -28,8 +28,11 @@
     <div class="status" id="status" aria-live="polite">
       <button class="lang-btn" id="lang-btn" type="button">EN</button>
       <span class="pill" id="conn-pill" data-i18n="กำลังเชื่อมต่อ…">กำลังเชื่อมต่อ…</span>
-      <span class="node-dot" id="node-1" title="หุ่น 1">1</span>
-      <span class="node-dot" id="node-2" title="หุ่น 2">2</span>
+      <span class="node-group" title="หุ่นยิง: เขียว = พร้อม · แดง = หลุด">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="3.2"/><path d="M6 21v-9a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v9"/></svg>
+        <span class="node-dot" id="node-1" title="หุ่น 1">1</span>
+        <span class="node-dot" id="node-2" title="หุ่น 2">2</span>
+      </span>
     </div>
   </header>
 
@@ -37,6 +40,7 @@
 
   <div id="version-lock" class="version-lock" hidden></div>
   <main id="view" tabindex="-1"></main>
+  <div id="order-dock" class="order-dock" hidden></div>
 
   <nav class="tabbar" id="tabbar" aria-label="เมนูหลัก" data-i18n-aria="เมนูหลัก">
     <a href="#home" data-tab="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg><span data-i18n="เล่น">เล่น</span></a>
