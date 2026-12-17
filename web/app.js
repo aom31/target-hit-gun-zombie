@@ -589,18 +589,30 @@
     last: 0,
     loading: false,
     url: (track) => `sounds/hits/${String(track).padStart(3, '0')}.mp3`,
-    // Files are numbered 001, 002, … with no gaps: load until the first missing one.
+    // How many files there are (001, 002, … with no gaps): sounds/hits/hits.json, kept in
+    // step with the files by tools/hit_sounds.py. null: no list (a web UI from before it).
+    async count() {
+      try {
+        const r = await fetch('sounds/hits/hits.json', { cache: 'no-cache' });
+        const n = r.ok ? (await r.json()).count : null;
+        return Number.isInteger(n) ? clamp(n, 0, this.MAX_TRACKS) : null;
+      } catch {
+        return null;
+      }
+    },
     async preload() {
       const ctx = Sound.ctx;
       if (!S.soundOn || !ctx || this.loading || this.buffers.size) return;
       this.loading = true;
-      for (let track = 1; track <= this.MAX_TRACKS; track++) {
+      const listed = await this.count();
+      // Without the list: load until the first missing file (the browser logs that 404).
+      for (let track = 1; track <= (listed ?? this.MAX_TRACKS); track++) {
         try {
           const r = await fetch(this.url(track));
           if (!r.ok) break;
           this.buffers.set(track, await ctx.decodeAudioData(await r.arrayBuffer()));
         } catch {
-          break;
+          if (listed == null) break;
         }
       }
       this.loading = false;

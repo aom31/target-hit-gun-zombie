@@ -7,6 +7,7 @@ hub's static handler serves `index.html.gz` when `index.html` is requested.
 import gzip
 import os
 import shutil
+import sys
 from pathlib import Path
 
 Import("env")  # noqa: F821  (provided by PlatformIO/SCons)
@@ -23,6 +24,11 @@ SKIP = {"demo.js"}  # browser-only simulator, not needed on the hub
 def build_web():
     project = Path(env.subst("$PROJECT_DIR"))  # noqa: F821
     src = project / "web"
+    # The page learns how many hit sounds there are from hits.json (tools/hit_sounds.py).
+    sys.path.insert(0, str(project / "tools"))
+    import hit_sounds
+
+    hit_sounds.update(src / "sounds" / "hits")
     out = project / "data" / "www"
     if out.exists():
         shutil.rmtree(out)
