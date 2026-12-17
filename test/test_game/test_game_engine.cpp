@@ -122,6 +122,14 @@ PlayedGame playWholeGame(const StartRequest& req, int32_t hitAfterMs) {
   return g;
 }
 
+// Settings without the ready check: the countdown starts with the game, as these
+// tests expect. The ready check has its own tests below.
+GameSettings plainSettings() {
+  GameSettings s;
+  s.readyCheck = false;
+  return s;
+}
+
 StartRequest ipscRequest() {
   StartRequest r = soloRequest();
   r.mode = GameMode::Ipsc;
@@ -294,7 +302,7 @@ void test_random_hard_duel_is_the_same_for_both_players() {
 
 // Hitting one of two lit targets leaves the other lit until its own time is up.
 void test_random_hard_hit_one_of_two_keeps_the_other() {
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.hardRandom.pairPct = 100;  // every turn lights two
   TEST_ASSERT_TRUE(engine->setSettings(s));
   StartRequest r = hardRequest(60, 3);
@@ -313,7 +321,7 @@ void test_random_hard_hit_one_of_two_keeps_the_other() {
 // The ranges must fit the hard pace (a target and its 1 s dark spell per slot), else the
 // rules can't be saved.
 void test_random_hard_ranges_must_fit_the_pace() {
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.hardRandom.maxMs = 1600;  // 24 a minute = 2.5 s each: 1.6 s + 1 s dark is too long
   TEST_ASSERT_FALSE(engine->setSettings(s));
   s = GameSettings{};
@@ -349,7 +357,7 @@ void test_random_hard_ranges_fit_any_pace() {
 // A paid order keeps its pace; if the admin made the hard pace faster meanwhile, the order
 // still plays at random, in ranges cut to fit the pace it was sold with.
 void test_random_hard_order_pace_keeps_random_lights() {
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.difficulty[2] = DifficultyTiming{1000, 30};  // 2 s a target; activeMs = maxMs as the hub keeps it
   s.hardRandom = RandomLights{400, 1000, 1200, 40};
   TEST_ASSERT_TRUE(engine->setSettings(s));
@@ -360,7 +368,7 @@ void test_random_hard_order_pace_keeps_random_lights() {
 
   tearDown();
   setUp();
-  GameSettings wide;
+  GameSettings wide = plainSettings();
   wide.difficulty[2] = DifficultyTiming{1500, 24};
   TEST_ASSERT_TRUE(engine->setSettings(wide));
   StartRequest fast = hardRequest(60, 12);
@@ -376,7 +384,7 @@ void test_random_hard_order_pace_keeps_random_lights() {
 // Late ticks must not add up: with ranges right at the pace's limit (no time to spare)
 // and an uneven tick, every paid target is still lit, for its whole time, before the end.
 void test_random_hard_late_ticks_keep_every_target() {
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.hardRandom = RandomLights{1500, 1500, 1500, 0};  // 1.5 s + 1 s dark = the 2.5 s slot
   TEST_ASSERT_TRUE(engine->setSettings(s));
   for (uint32_t seed = 1; seed <= 10; ++seed) {
@@ -393,7 +401,7 @@ void test_random_hard_late_ticks_keep_every_target() {
 
 // Pausing mid-turn freezes every lit target's time; resuming relights both of a pair.
 void test_random_hard_pause_resume_keeps_both_lit() {
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.hardRandom.pairPct = 100;
   TEST_ASSERT_TRUE(engine->setSettings(s));
   StartRequest r = hardRequest(60, 5);
@@ -421,7 +429,7 @@ void test_random_hard_pause_resume_keeps_both_lit() {
 // A round that lands just after one of a pair went out still counts (grace), while the
 // other stays lit; a burst on the one just hit is ignored, not wrong.
 void test_random_hard_grace_and_burst_per_target() {
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.hardRandom.pairPct = 100;
   TEST_ASSERT_TRUE(engine->setSettings(s));
   StartRequest r = hardRequest(60, 8);
@@ -446,11 +454,112 @@ void test_random_hard_grace_and_burst_per_target() {
   TEST_ASSERT_EQUAL(0, snap.players[0].wrong);
 }
 
+// ---------------------------------------------------------------- ready check
+
+GameSettings readySettings() {
+  GameSettings s;
+  s.readyCheck = true;
+  return s;
+}
+
+void test_ready_check_waits_for_the_head_shot() {
+  TEST_ASSERT_TRUE(engine->setSettings(readySettings()));
+  StartRequest r = soloRequest();
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 0)));
+  auto s = engine->snapshot(0);
+  TEST_ASSERT_TRUE(s.waitingReady);
+  TEST_ASSERT_EQUAL_UINT32(0, s.countdownEndsAt);
+  TEST_ASSERT_EQUAL(0, s.lanes[0].readyZone);  // the head
+  // Time passes and nothing starts.
+  runUntil(0, 60000);
+  TEST_ASSERT_EQUAL(static_cast<int>(GameState::Countdown), static_cast<int>(engine->state()));
+  TEST_ASSERT_TRUE(engine->waitingReady());
+  // A round on another zone does nothing.
+  engine->onHit(0, 2, 60000, 60000);
+  TEST_ASSERT_TRUE(engine->waitingReady());
+  // The head starts the countdown, and no hit is scored.
+  engine->onHit(0, 0, 60010, 60010);
+  s = engine->snapshot(60010);
+  TEST_ASSERT_FALSE(s.waitingReady);
+  TEST_ASSERT_EQUAL_UINT32(60010 + GameSettings{}.countdownMs, s.countdownEndsAt);
+  TEST_ASSERT_EQUAL(-1, s.lanes[0].readyZone);
+  TEST_ASSERT_EQUAL(0, s.players[0].hits);
+  TEST_ASSERT_EQUAL(0, s.players[0].wrong);
+  runUntil(60010, 60010 + GameSettings{}.countdownMs);
+  TEST_ASSERT_EQUAL(static_cast<int>(GameState::Running), static_cast<int>(engine->state()));
+}
+
+void test_ready_check_uses_the_first_zone_in_play() {
+  TEST_ASSERT_TRUE(engine->setSettings(readySettings()));
+  StartRequest r = soloRequest();
+  r.zoneMask[0] = 0b10100;  // no head on this mannequin
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(r, 0)));
+  TEST_ASSERT_EQUAL(2, engine->snapshot(0).lanes[0].readyZone);
+  engine->onHit(0, 0, 10, 10);  // not in play: noise
+  TEST_ASSERT_TRUE(engine->waitingReady());
+  engine->onHit(0, 2, 20, 20);
+  TEST_ASSERT_FALSE(engine->waitingReady());
+}
+
+void test_ready_check_duel_waits_for_both() {
+  TEST_ASSERT_TRUE(engine->setSettings(readySettings()));
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(duelRequest(), 0)));
+  engine->onHit(1, 0, 100, 100);
+  auto s = engine->snapshot(100);
+  TEST_ASSERT_TRUE(s.waitingReady);
+  TEST_ASSERT_EQUAL(0b10, s.readyMask);
+  engine->onHit(1, 0, 150, 150);  // again: still waiting for the other player
+  TEST_ASSERT_TRUE(engine->waitingReady());
+  engine->onHit(0, 0, 200, 200);
+  s = engine->snapshot(200);
+  TEST_ASSERT_FALSE(s.waitingReady);
+  TEST_ASSERT_EQUAL_UINT32(200 + GameSettings{}.countdownMs, s.countdownEndsAt);
+}
+
+void test_ready_check_staff_start_and_pause() {
+  TEST_ASSERT_TRUE(engine->setSettings(readySettings()));
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(duelRequest(), 0)));
+  engine->onHit(0, 0, 100, 100);
+  // Paused while waiting: comes back waiting, and who was ready stays ready.
+  engine->pause(200);
+  TEST_ASSERT_TRUE(engine->snapshot(200).waitingReady);
+  TEST_ASSERT_TRUE(engine->resume(300));
+  auto s = engine->snapshot(300);
+  TEST_ASSERT_TRUE(s.waitingReady);
+  TEST_ASSERT_EQUAL(0b01, s.readyMask);
+  // Staff start without the second player's shot.
+  TEST_ASSERT_TRUE(engine->startCountdown(400));
+  TEST_ASSERT_FALSE(engine->waitingReady());
+  TEST_ASSERT_FALSE(engine->startCountdown(500));  // already counting
+  TEST_ASSERT_EQUAL_UINT32(400 + GameSettings{}.countdownMs, engine->snapshot(500).countdownEndsAt);
+  // A stop while waiting ends cleanly; the next game waits again.
+  engine->stop(600);
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(soloRequest(), 700)));
+  TEST_ASSERT_TRUE(engine->waitingReady());
+  TEST_ASSERT_EQUAL(0, engine->snapshot(700).readyMask);
+}
+
+void test_ready_check_skips_ipsc() {
+  TEST_ASSERT_TRUE(engine->setSettings(readySettings()));
+  startIpsc(ipscRequest());  // counts down straight away
+}
+
+void test_ready_check_lights_the_ready_zone() {
+  TEST_ASSERT_TRUE(engine->setSettings(readySettings()));
+  TEST_ASSERT_EQUAL(static_cast<int>(StartError::None), static_cast<int>(engine->start(soloRequest(), 0)));
+  TEST_ASSERT_FALSE(listener->leds.empty());
+  const auto& led = listener->leds.back();
+  TEST_ASSERT_EQUAL(0, led.lane);
+  TEST_ASSERT_EQUAL(1, led.zoneMask);  // the head only
+  TEST_ASSERT_EQUAL(static_cast<int>(LedColor::Yellow), static_cast<int>(led.steady.color));
+}
+
 }  // namespace
 
 void setUp() {
   listener = new RecordingListener();
   engine = new GameEngine(*listener);
+  engine->setSettings(plainSettings());
 }
 
 void tearDown() {
@@ -532,7 +641,7 @@ void test_hit_on_unlit_zone_is_wrong_and_scores_nothing() {
 }
 
 void test_wrong_penalty_is_applied_when_configured() {
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.wrongPenalty = 2;
   TEST_ASSERT_TRUE(engine->setSettings(s));
   uint32_t t = startAndLight(soloRequest());
@@ -876,7 +985,7 @@ void test_settings_locked_during_game_and_validated() {
 
 void test_gap_between_targets_is_at_least_one_second() {
   for (const auto& d : engine->settings().difficulty) TEST_ASSERT_TRUE(d.slotMs() >= d.activeMs + kMinGapMs);
-  GameSettings s;
+  GameSettings s = plainSettings();
   s.difficulty[1].activeMs = 2500;  // 20 a minute = 3 s each: 2.5 s lit leaves only 0.5 s
   TEST_ASSERT_FALSE(engine->setSettings(s));
 
@@ -1137,5 +1246,11 @@ int main(int, char**) {
   RUN_TEST(test_random_hard_late_ticks_keep_every_target);
   RUN_TEST(test_random_hard_pause_resume_keeps_both_lit);
   RUN_TEST(test_random_hard_grace_and_burst_per_target);
+  RUN_TEST(test_ready_check_waits_for_the_head_shot);
+  RUN_TEST(test_ready_check_uses_the_first_zone_in_play);
+  RUN_TEST(test_ready_check_duel_waits_for_both);
+  RUN_TEST(test_ready_check_staff_start_and_pause);
+  RUN_TEST(test_ready_check_skips_ipsc);
+  RUN_TEST(test_ready_check_lights_the_ready_zone);
   return UNITY_END();
 }

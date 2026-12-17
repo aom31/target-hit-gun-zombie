@@ -1611,10 +1611,6 @@
       if (now === 'countdown' && ipsc && (S.startedHere || route() === 'play')) IpscStart.start(m.game.countdown_ends_at - hubNow());
       if (now === 'running' && prev === 'countdown' && ipsc) S.startedHere = false; // the file keeps playing its beep
       if (prev === 'countdown' && now !== 'countdown' && now !== 'running') IpscStart.stop();
-      if (now === 'countdown' && S.startedHere && !ipsc) {
-        const total = S.hello?.game?.countdown_ms ?? 5000;
-        Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
-      }
       if (now === 'running' && prev === 'countdown' && S.startedHere && !ipsc) {
         if (!Countdown.ready) Sound.go();
         S.startedHere = false; // the file keeps playing its start beep
@@ -1624,6 +1620,14 @@
         S.startedHere = false;
       }
     }
+    // The countdown file plays from when the hub starts counting: right after START, or
+    // once the players shot their ready zones (ready_wait) — however long that took.
+    const cdKey = now === 'countdown' && !m.game.ready_wait ? `${m.game.run}:${m.game.countdown_ends_at}` : null;
+    if (cdKey && cdKey !== S.countdownKey && S.startedHere && m.game.mode !== IPSC) {
+      const total = S.hello?.game?.countdown_ms ?? 5000;
+      Countdown.start(total - (m.game.countdown_ends_at - hubNow()));
+    }
+    S.countdownKey = cdKey;
     Music.sync();
     if (route() === 'pay') Views.pay.updateStart();
     if (route() === 'admin') Admin.renderStatus();
@@ -3349,6 +3353,40 @@
     pausable() {
       return ['running', 'countdown'].includes(S.game?.state);
     },
+    // Before the countdown: each player shoots their mannequin's ready zone (the head) once
+    // gun, magazines and gas are ready. Duel waits for both; solo for either mannequin.
+    showReady(g) {
+      const box = $('#cd-ready');
+      const lanes = (g.lanes ?? []).map((l, i) => ({ ...l, i })).filter((l) => l.in_use && l.ready_zone != null);
+      const key = `${g.run}:${g.ready_mask}:${lanes.map((l) => `${l.i}${l.ready_zone}`).join()}:${S.kiosk}:${window.I18N.lang}`;
+      if (!box || key === this.readyKey) return;
+      this.readyKey = key;
+      const duel = g.mode === 2;
+      const done = (i) => Boolean(g.ready_mask & (1 << i));
+      const zones = [...new Set(lanes.map((l) => l.ready_zone))];
+      const what = zones.length === 1 ? zoneName(zones[0]) : t('เป้าที่กะพริบ');
+      const rows = duel
+        ? lanes.map((l) => {
+            const ok = done(l.i);
+            return `<li class="${ok ? 'ok' : ''}"><b>${nameOf(g.players?.[l.player])}</b><em>${t('หุ่น {n}', { n: l.i + 1 })} · ${zoneName(l.ready_zone)}</em><strong>${ok ? `✓ ${t('พร้อม')}` : t('รอ…')}</strong></li>`;
+          })
+        : [
+            `<li><b>${nameOf(g.players?.[0])}</b><em>${
+              lanes.length === 1
+                ? t('หุ่น {n}', { n: lanes[0].i + 1 })
+                : zones.length === 1
+                  ? t('หุ่นตัวไหนก็ได้')
+                  : lanes.map((l) => `${t('หุ่น {n}', { n: l.i + 1 })} · ${zoneName(l.ready_zone)}`).join(` ${t('หรือ')} `)
+            }</em><strong>${t('รอ…')}</strong></li>`,
+          ];
+      const staff = !CLOUD && !S.kiosk;
+      box.innerHTML = `
+        <h2>${t('ยิง{z}หุ่นเมื่อพร้อม', { z: what })}</h2>
+        <p class="cd-ready-check">${t('แม็กใส่กระสุนเต็ม · แก๊ส/แบตพร้อม · ใส่แว่นแล้ว')}</p>
+        <ul>${rows.join('')}</ul>
+        <p class="muted small">${duel ? t('นับถอยหลังเมื่อพร้อมครบทุกคน') : t('ยิงแล้วนับถอยหลัง {n} วินาที', { n: Math.round((S.hello?.game?.countdown_ms ?? 5000) / 1000) })}</p>
+        ${staff ? `<div class="row"><button class="btn primary" id="ready-go" type="button">${icon('zap')} ${t('เริ่มเลย ไม่ต้องรอ')}</button><button class="btn" id="ready-pause" type="button">${t('พักเกม')}</button></div>` : ''}`;
+    },
     bindHold(btn, action) {
       let timer = 0;
       const fill = $('.fill', btn);
@@ -3521,7 +3559,13 @@
 
       const overlay = $('#countdown');
       overlay.classList.toggle('ipsc', ipsc);
-      if (g.state === 'countdown' && ipsc) {
+      const waiting = g.state === 'countdown' && Boolean(g.ready_wait);
+      overlay.classList.toggle('ready', waiting);
+      if (waiting) {
+        overlay.hidden = false;
+        this.lastCountdown = null;
+        this.showReady(g);
+      } else if (g.state === 'countdown' && ipsc) {
         overlay.hidden = false;
         const left = g.countdown_ends_at - now;
         // A new countdown (or one restarted after a pause) starts the calls over.
@@ -6221,6 +6265,7 @@
               </div>
               <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
               <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
+              <label class="toggle"><input type="checkbox" id="ready-check"> เช็กความพร้อมก่อนเริ่ม: หลังกดเริ่ม ไฟหัวหุ่นจะกะพริบเหลือง ผู้เล่นยิงหัวเมื่อแม็ก แก๊ส และแว่นพร้อม แล้วจึงนับถอยหลัง (ดวล: รอครบทั้งสองคน · ไม่ใช้กับ IPSC · หน้าเกมมีปุ่ม "เริ่มเลย" ไม่ต้องรอ)</label>
               ${DIFFICULTY.map((d, i) =>
                 i === HARD
                   ? `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที (ไฟติดนานเท่าไรตั้งที่ "ยาก: ไฟสุ่ม" ด้านล่าง)</span>
@@ -6476,6 +6521,7 @@
             zone_points: ZONES.map((_, i) => Number($(`#pts-${i}`).value)),
             wrong_penalty: Number($('#penalty').value),
             grace_ms: Number($('#grace').value),
+            ready_check: $('#ready-check').checked,
             difficulty: DIFFICULTY.map((_, i) => ({
               // Hard: the longest a target stays lit, which the hub keeps equal to max_ms.
               active_ms: i === HARD ? readHardRandom().max_ms : Number($(`#act-${i}`).value),
@@ -7324,6 +7370,7 @@
         s.game.zone_points.forEach((v, i) => set(`pts-${i}`, v));
         set('penalty', s.game.wrong_penalty);
         set('grace', s.game.grace_ms);
+        if ($('#ready-check')) $('#ready-check').checked = s.game.ready_check !== false;
         s.game.difficulty.forEach((d, i) => {
           if (i !== HARD) set(`act-${i}`, d.active_ms);
           set(`tpm-${i}`, d.targets_per_min);
@@ -7651,6 +7698,12 @@
       render();
     });
     window.addEventListener('hashchange', render);
+    // The ready screen's "start now" (staff, or a player who skips the ready shot).
+    $('#countdown')?.addEventListener('click', (ev) => {
+      if (ev.target.closest('#ready-go')) send({ t: 'ready_go' });
+      // Someone isn't ready after all (gun jammed, no gas): the paused screen has resume and stop.
+      if (ev.target.closest('#ready-pause')) send({ t: 'pause' });
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && gameActive()) keepAwake(true);
     });

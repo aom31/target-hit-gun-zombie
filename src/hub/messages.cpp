@@ -37,6 +37,7 @@ void gameSettings(JsonObject g, const GameSettings& s) {
   for (uint8_t p : s.zonePoints) pts.add(p);
   g["wrong_penalty"] = s.wrongPenalty;
   g["countdown_ms"] = s.countdownMs;
+  g["ready_check"] = s.readyCheck;
   JsonArray diff = g["difficulty"].to<JsonArray>();
   for (const auto& d : s.difficulty) {
     JsonObject o = diff.add<JsonObject>();
@@ -108,6 +109,10 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
   game["difficulty"] = static_cast<uint8_t>(g.difficulty);
   game["duration_s"] = g.durationS;
   game["countdown_ends_at"] = g.countdownEndsAt;
+  if (g.waitingReady) {
+    game["ready_wait"] = true;
+    game["ready_mask"] = g.readyMask;
+  }
   game["ends_at"] = g.endsAt;
   game["remaining_ms"] = g.remainingMs;
   game["targets"] = g.targets;
@@ -128,6 +133,7 @@ String state(const GameSnapshot& g, uint32_t nowMs, const NodeRegistry& nodes, c
     o["player"] = l.player;
     o["lit"] = l.litMask;
     o["tapped"] = l.tapMask;
+    if (l.readyZone >= 0) o["ready_zone"] = l.readyZone;
   }
 
   JsonArray n = doc["nodes"].to<JsonArray>();

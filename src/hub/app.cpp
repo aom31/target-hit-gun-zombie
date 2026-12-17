@@ -417,7 +417,7 @@ namespace {
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
-      "sim_nodes", "start", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
+      "sim_nodes", "start", "ready_go", "stop", "pause", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -708,6 +708,9 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
     startGame(client, cmd, nowMs);
   } else if (strcmp(type, "pause") == 0) {
     engine_.pause(nowMs);
+  } else if (strcmp(type, "ready_go") == 0) {
+    // Waiting for the ready shots: start the countdown without them (whoever pressed START).
+    engine_.startCountdown(nowMs);
   } else if (strcmp(type, "restart") == 0) {
     restartGame(client, cmd, nowMs);
   } else if (strcmp(type, "stop") == 0) {
@@ -728,7 +731,9 @@ void App::onCommand(uint32_t client, JsonObjectConst cmd, uint32_t nowMs) {
     if (roleOf(client) < Role::Manager && !registry_.node(node).simulated) {
       return reply(client, msg::error("auth_required", "ยิงจำลองได้เฉพาะผู้จัดการขึ้นไป"));
     }
-    if (engine_.state() != GameState::Running) return reply(client, msg::error("not_running", "ยังไม่ได้เริ่มเกม"));
+    if (engine_.state() != GameState::Running && !engine_.waitingReady()) {
+      return reply(client, msg::error("not_running", "ยังไม่ได้เริ่มเกม"));
+    }
     engine_.onHit(nodeIdToLane(node), static_cast<uint8_t>(zone), nowMs, nowMs);
   } else if (isAdmin(client)) {
     onAdminCommand(client, type, cmd, nowMs);

@@ -30,6 +30,7 @@
         wrong_penalty: 0,
         grace_ms: 150,
         countdown_ms: 5000,
+        ready_check: true,
         difficulty: [
           { active_ms: 2500, targets_per_min: 15 },
           { active_ms: 1800, targets_per_min: 20 },
@@ -235,8 +236,31 @@
         mask: g.mode === 2 ? duelZones(2) : settings.nodes[l].zones_enabled,
       }));
       g.state = 'countdown';
-      g.countdownEndsAt = now() + countdownFor(g.mode);
       g.endsAt = 0;
+      // As GameEngine::start: the ready zone is the head if in play, else the first zone
+      // in play; the countdown waits for the ready shots (not IPSC).
+      g.lanes.forEach((l) => (l.readyZone = [0, 1, 2, 3, 4].find((z) => l.mask & (1 << z)) ?? -1));
+      g.readyMask = 0;
+      g.waitReady = settings.game.ready_check !== false && g.mode !== 3;
+      g.countdownEndsAt = g.waitReady ? 0 : now() + countdownFor(g.mode);
+      g.botReadyAt = 0;
+      rev++;
+    }
+
+    // A round on a ready zone (GameEngine::readyHit): duel waits for both players, solo
+    // for either mannequin.
+    function readyHit(li, zone, t) {
+      const lane = g.lanes[li];
+      if (!lane?.inUse || lane.readyZone !== zone || g.readyMask & (1 << li)) return;
+      g.readyMask |= 1 << li;
+      const all = g.lanes.every((l, i) => !l.inUse || g.readyMask & (1 << i));
+      if (g.mode !== 2 || all) return beginCountdown(t);
+      rev++;
+    }
+
+    function beginCountdown(t) {
+      g.waitReady = false;
+      g.countdownEndsAt = t + countdownFor(g.mode);
       rev++;
     }
 
@@ -600,6 +624,7 @@
     }
 
     function onHit(laneIdx, zone, t) {
+      if (g.state === 'countdown' && g.waitReady) return readyHit(laneIdx, zone, t);
       if (g.state !== 'running') return;
       const lane = g.lanes[laneIdx];
       if (!lane?.inUse) return;
@@ -630,6 +655,7 @@
     }
 
     function finish(reason) {
+      g.waitReady = false;
       g.lanes.forEach((l) => {
         l.phase = 'inactive';
         l.on = [];
@@ -673,7 +699,9 @@
 
     function tick() {
       const t = now();
-      if (g.state === 'countdown' && t >= g.countdownEndsAt && g.mode === 3) {
+      if (g.state === 'countdown' && g.waitReady) {
+        if (bot) readyBot(t);
+      } else if (g.state === 'countdown' && t >= g.countdownEndsAt && g.mode === 3) {
         // IPSC start signal: every target lights at once.
         g.state = 'running';
         g.runStart = t;
@@ -726,6 +754,15 @@
       if (rev !== lastSentRev || t - lastSent > 1000) sendState();
     }
 
+    // The bot says ready a moment after the start, one mannequin at a time.
+    function readyBot(t) {
+      if (!g.botReadyAt) g.botReadyAt = t + rand(1200, 2200);
+      if (t < g.botReadyAt) return;
+      g.botReadyAt = t + rand(500, 1200);
+      const li = g.lanes.findIndex((l, i) => l.inUse && !(g.readyMask & (1 << i)));
+      if (li >= 0) readyHit(li, g.lanes[li].readyZone, t);
+    }
+
     function scheduleBot(target, t) {
       const roll = Math.random();
       if (roll < 0.12) return; // too slow this time
@@ -745,6 +782,7 @@
           state: g.state, run: g.run ?? 0, mode: g.mode, difficulty: g.difficulty, duration_s: g.duration,
           ...(g.state === 'paused' ? { interrupted: !!g.interrupted } : {}),
           countdown_ends_at: g.countdownEndsAt, ends_at: g.endsAt, remaining_ms: remaining,
+          ...(waitingReady() ? { ready_wait: true, ready_mask: g.readyMask } : {}),
           targets: g.targets ?? 0, targets_shown: g.slotsLit ?? 0,
           ...(g.mode === 3
             ? {
@@ -759,10 +797,15 @@
             phase: l.phase ?? 'inactive', target: l.on?.[0]?.zone ?? -1, player: l.player ?? 0,
             lit: g.mode === 3 ? l.lit ?? 0 : l.phase === 'active' ? (l.on ?? []).reduce((m, x) => m | (1 << x.zone), 0) : 0,
             tapped: l.tapped ?? 0,
+            ...(waitingReady() && l.inUse && l.readyZone >= 0 ? { ready_zone: l.readyZone } : {}),
           })),
         },
         nodes: online.map((on, i) => ({ id: i + 1, online: on, rssi: -44 - i * 6 })),
       };
+    }
+
+    function waitingReady() {
+      return (g.state === 'countdown' || g.state === 'paused') && !g.endsAt && Boolean(g.waitReady);
     }
 
     function sendState() {
@@ -784,8 +827,10 @@
       if (g.lanes.some((l, i) => l.inUse && !online[i])) return error('node_offline', 'รอให้หุ่นที่ใช้ในเกมนี้กลับมาออนไลน์ก่อน');
       const t = now();
       if (!g.endsAt) {
+        // Still waiting for ready (who was ready stays ready), or count down again.
         g.state = 'countdown';
-        g.countdownEndsAt = t + countdownFor(g.mode);
+        if (!g.waitReady) g.countdownEndsAt = t + countdownFor(g.mode);
+        g.botReadyAt = 0;
       } else {
         const shift = t - g.pausedAt;
         g.endsAt += shift;
@@ -923,6 +968,9 @@
           return;
         case 'pause': return pause();
         case 'resume': return resume();
+        case 'ready_go':
+          if (g.state === 'countdown' && g.waitReady) beginCountdown(now());
+          return;
         case 'restart': return restart(cmd);
         case 'reset':
           if (g.state === 'finished') { g.state = 'idle'; rev++; }
@@ -930,7 +978,7 @@
         case 'sim_hit':
           // The demo lets anyone tap to shoot; on the real hub this needs the admin PIN
           // (or test mode with simulated mannequins).
-          if (g.state !== 'running') return error('not_running', 'ยังไม่ได้เริ่มเกม');
+          if (g.state !== 'running' && !(g.state === 'countdown' && g.waitReady)) return error('not_running', 'ยังไม่ได้เริ่มเกม');
           return onHit(cmd.node - 1, cmd.zone, now());
       }
       if (!admin) return error('auth_required', 'ต้องใส่ PIN ผู้ดูแลก่อน');
@@ -1141,6 +1189,7 @@
     if (Array.isArray(game.zone_points) && game.zone_points.length === ZONES) settings.game.zone_points = [...game.zone_points];
     if (typeof game.wrong_penalty === 'number') settings.game.wrong_penalty = game.wrong_penalty;
     if (game.countdown_ms > 0) settings.game.countdown_ms = game.countdown_ms;
+    if (typeof game.ready_check === 'boolean') settings.game.ready_check = game.ready_check;
     if (Array.isArray(game.difficulty) && game.difficulty.length === 3) {
       settings.game.difficulty = game.difficulty.map((d) => ({ active_ms: d.active_ms, targets_per_min: d.targets_per_min }));
     }

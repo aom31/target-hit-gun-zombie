@@ -8,6 +8,8 @@ constexpr LedSteady kOff{};
 constexpr LedSteady kTargetLook{LedColor::Green, LedFx::Solid, 0};
 constexpr LedSteady kCountdownLook{LedColor::White, LedFx::Blink, 500};
 constexpr LedSteady kPausedLook{LedColor::Yellow, LedFx::Blink, 1000};
+constexpr LedSteady kReadyLook{LedColor::Yellow, LedFx::Blink, 400};  // shoot me when ready
+constexpr LedSteady kReadyDoneLook{LedColor::Green, LedFx::Solid, 0};  // this player is ready
 constexpr uint16_t kTapFlashMs = 120;  // IPSC first hit: brief blue, then the target stays lit
 
 uint8_t zoneBit(uint8_t zone) { return static_cast<uint8_t>(1u << zone); }
@@ -127,11 +129,67 @@ StartError GameEngine::start(const StartRequest& req, uint32_t nowMs) {
 
   state_ = GameState::Countdown;
   ++run_;
-  countdownEndsAt_ = nowMs + countdownMs();
   endsAt_ = 0;
-  allLanesLeds(kCountdownLook);
+  // The ready zone: the head if this mannequin plays it, else its first zone in play.
+  for (uint8_t l = 0; l < kLaneCount; ++l) {
+    const uint8_t mask = lanes_[l].zoneMask;
+    readyZone_[l] = -1;
+    for (uint8_t z = 0; z < kZoneCount && readyZone_[l] < 0; ++z) {
+      if (mask & zoneBit(z)) readyZone_[l] = static_cast<int8_t>(z);
+    }
+  }
+  readyMask_ = 0;
+  waitReady_ = settings_.readyCheck && !ipsc;
+  if (waitReady_) {
+    countdownEndsAt_ = 0;
+    showReady();
+  } else {
+    countdownEndsAt_ = nowMs + countdownMs();
+    allLanesLeds(kCountdownLook);
+  }
   bump();
   return StartError::None;
+}
+
+// Waiting for ready: each mannequin in play blinks its ready zone; a player who shot
+// theirs sees it steady green.
+void GameEngine::showReady() {
+  allLanesLeds(kOff);
+  for (uint8_t l = 0; l < kLaneCount; ++l) {
+    if (!lanes_[l].inUse || readyZone_[l] < 0) continue;
+    const bool ready = readyMask_ & zoneBit(l);
+    listener_.setLaneLeds(l, zoneBit(static_cast<uint8_t>(readyZone_[l])), ready ? kReadyDoneLook : kReadyLook, LedColor::Off, 0);
+  }
+}
+
+// A round on a ready zone. Duel: each player says ready on their own mannequin and the
+// countdown waits for both. Solo: one player, so any mannequin's ready zone will do.
+void GameEngine::readyHit(uint8_t l, uint8_t zone, uint32_t nowMs) {
+  if (!lanes_[l].inUse || readyZone_[l] != static_cast<int8_t>(zone) || (readyMask_ & zoneBit(l))) return;
+  readyMask_ |= zoneBit(l);
+  bool all = true;
+  for (uint8_t k = 0; k < kLaneCount; ++k) {
+    if (lanes_[k].inUse && !(readyMask_ & zoneBit(k))) all = false;
+  }
+  if (mode_ != GameMode::Duel || all) {
+    beginCountdown(nowMs);
+    return;
+  }
+  showReady();
+  bump();
+}
+
+bool GameEngine::startCountdown(uint32_t nowMs) {
+  if (!waitingReady()) return false;
+  beginCountdown(nowMs);
+  return true;
+}
+
+void GameEngine::beginCountdown(uint32_t nowMs) {
+  waitReady_ = false;
+  countdownEndsAt_ = nowMs + countdownMs();
+  allLanesLeds(kCountdownLook);
+  bump();
 }
 
 void GameEngine::stop(uint32_t nowMs) {
@@ -162,10 +220,15 @@ void GameEngine::pause(uint32_t nowMs) {
 bool GameEngine::resume(uint32_t nowMs) {
   if (state_ != GameState::Paused) return false;
   if (endsAt_ == 0) {
-    // Paused during countdown: count down again.
+    // Paused before the start: still waiting for ready (who was ready stays ready), or
+    // count down again.
     state_ = GameState::Countdown;
-    countdownEndsAt_ = nowMs + countdownMs();
-    allLanesLeds(kCountdownLook);
+    if (waitReady_) {
+      showReady();
+    } else {
+      countdownEndsAt_ = nowMs + countdownMs();
+      allLanesLeds(kCountdownLook);
+    }
     bump();
     return true;
   }
@@ -204,6 +267,7 @@ bool GameEngine::resume(uint32_t nowMs) {
 void GameEngine::tick(uint32_t nowMs) {
   switch (state_) {
     case GameState::Countdown:
+      if (waitReady_) break;  // the countdown begins with the ready shots (or staff)
       if (reached(nowMs, countdownEndsAt_)) {
         state_ = GameState::Running;
         runStartMs_ = nowMs;
@@ -274,7 +338,9 @@ void GameEngine::tick(uint32_t nowMs) {
 }
 
 void GameEngine::onHit(uint8_t laneIndex, uint8_t zone, uint32_t hitMs, uint32_t nowMs) {
-  if (state_ != GameState::Running || laneIndex >= kLaneCount || zone >= kZoneCount) return;
+  if (laneIndex >= kLaneCount || zone >= kZoneCount) return;
+  if (waitingReady()) return readyHit(laneIndex, zone, nowMs);
+  if (state_ != GameState::Running) return;
   Lane& lane = lanes_[laneIndex];
   if (!lane.inUse) return;
   // A zone this mannequin doesn't use (no piezo wired, or switched off by the admin)
@@ -327,6 +393,8 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
   s.difficulty = difficulty_;
   s.durationS = durationS_;
   s.countdownEndsAt = countdownEndsAt_;
+  s.waitingReady = (state_ == GameState::Countdown || state_ == GameState::Paused) && endsAt_ == 0 && waitReady_;
+  s.readyMask = readyMask_;
   s.endsAt = endsAt_;
   s.playerCount = playerCount_;
   s.targets = targetCount_;
@@ -366,6 +434,7 @@ GameSnapshot GameEngine::snapshot(uint32_t nowMs) const {
     s.lanes[l].target = mode_ == GameMode::Ipsc ? -1 : lanes_[l].firstLit();
     s.lanes[l].player = lanes_[l].player;
     s.lanes[l].tapMask = lanes_[l].tapMask;
+    s.lanes[l].readyZone = s.waitingReady && lanes_[l].inUse ? readyZone_[l] : -1;
     s.lanes[l].litMask = mode_ == GameMode::Ipsc ? lanes_[l].litMask
                          : lanes_[l].phase == LanePhase::Active ? lanes_[l].litZones() : 0;
   }
@@ -646,6 +715,7 @@ uint32_t GameEngine::lastShotMs() const {
 
 void GameEngine::finish(EndReason reason, uint32_t nowMs) {
   (void)nowMs;
+  waitReady_ = false;
   if (reason == EndReason::Finished) {
     allLanesLeds(kOff, LedColor::White, static_cast<uint16_t>(settings_.finishFlashMs));
   } else {

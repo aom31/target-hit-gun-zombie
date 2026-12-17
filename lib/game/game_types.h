@@ -125,6 +125,10 @@ struct GameSettings {
   // (the longest a target stays lit) by whoever sets them (hub settings, admin form).
   RandomLights hardRandom;
   uint32_t countdownMs = 5000;  // matches the length of the phone's countdown sound
+  // Before the countdown, each player shoots their mannequin's ready zone (the head) to
+  // say gun, mags and gas are ready; staff can start without it. Not IPSC (it has its
+  // own range calls).
+  bool readyCheck = true;
   uint32_t graceMs = 150;
   uint32_t feedbackHitMs = 300;
   uint32_t feedbackMissMs = 150;
@@ -210,6 +214,7 @@ struct LaneView {
   uint8_t player = 0;
   uint8_t litMask = 0;  // zones lit now (IPSC lights several at once)
   uint8_t tapMask = 0;  // IPSC: lit zones that already took their first round
+  int8_t readyZone = -1;  // waiting for ready: the zone to shoot on this mannequin
 };
 
 // IPSC: one round that landed on a lit target, timed from the start signal.
@@ -225,7 +230,9 @@ struct GameSnapshot {
   GameMode mode = GameMode::Solo;
   Difficulty difficulty = Difficulty::Normal;
   uint16_t durationS = 0;
-  uint32_t countdownEndsAt = 0;
+  uint32_t countdownEndsAt = 0;  // 0 while waiting for ready
+  bool waitingReady = false;     // countdown not begun: players shoot their ready zone first
+  uint8_t readyMask = 0;         // lanes whose player shot their ready zone
   uint32_t endsAt = 0;
   uint32_t remainingMs = 0;
   uint8_t playerCount = 0;

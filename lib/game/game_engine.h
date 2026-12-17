@@ -32,6 +32,8 @@ class GameEngine {
   void stop(uint32_t nowMs);
   void pause(uint32_t nowMs);
   bool resume(uint32_t nowMs);
+  // Waiting for ready: begin the countdown now (staff, or players who skip it).
+  bool startCountdown(uint32_t nowMs);
   void reset();  // Finished -> Idle
 
   // hitMs is when the node detected the hit (receive time minus reported age).
@@ -40,6 +42,7 @@ class GameEngine {
 
   GameState state() const { return state_; }
   bool isActive() const;  // countdown, running or paused
+  bool waitingReady() const { return state_ == GameState::Countdown && waitReady_; }
   bool laneInUse(uint8_t lane) const { return lane < kLaneCount && lanes_[lane].inUse; }
   uint32_t revision() const { return revision_; }
   GameSnapshot snapshot(uint32_t nowMs) const;
@@ -78,6 +81,9 @@ class GameEngine {
   };
 
   void enterGap(uint8_t lane);
+  void showReady();
+  void readyHit(uint8_t lane, uint8_t zone, uint32_t nowMs);
+  void beginCountdown(uint32_t nowMs);
   void lightSlot(uint32_t nowMs);
   void scheduleSlot();
   void lightRandom(uint32_t nowMs);
@@ -105,6 +111,9 @@ class GameEngine {
   Difficulty difficulty_ = Difficulty::Normal;
   uint16_t durationS_ = 0;
   uint32_t countdownEndsAt_ = 0;
+  bool waitReady_ = false;   // in Countdown, before it counts: waiting for the players' ready shots
+  uint8_t readyMask_ = 0;    // lanes whose player shot their ready zone
+  std::array<int8_t, kLaneCount> readyZone_{{-1, -1}};
   uint32_t endsAt_ = 0;
   uint32_t pausedAt_ = 0;
   uint8_t playerCount_ = 0;
