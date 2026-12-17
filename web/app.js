@@ -45,7 +45,6 @@
   // Ranking page: the season-points board (every mode together) in place of a game mode.
   const POINTS = 0;
   const PERIODS = ['day', 'week', 'month', 'all'];
-  const POINT_RULES = 'เล่นจบ 1 เกม = 10 แต้ม · เกรด S +15 · A +10 · B +6 · C +3 · ชนะดวล +5 · IPSC เคลียร์ครบ = 20';
   // Targets a game shows (per player in a duel): the level's pace times the play
   // time, whatever the shooting speed. Same formula as targetCount() in lib/game/game_types.h.
   const targetCount = (level, seconds) => {
@@ -152,6 +151,18 @@
   const { t, tHub, playerName } = window.I18N;
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  // Trusted UI text (from t()) with each space-separated phrase kept whole, so Thai lines
+  // break between phrases, not inside a word. A number stays with the word after it, and
+  // a "·" with the phrase before it. CSS: .ph.
+  const phrases = (s) => {
+    const out = [];
+    for (const w of String(s).split(' ')) {
+      const prev = out.at(-1);
+      if (prev != null && (/^[\d.,–-]+$/.test(prev.split(' ').at(-1)) || /^[·›]$/.test(w))) out[out.length - 1] = `${prev} ${w}`;
+      else out.push(w);
+    }
+    return out.map((w) => `<span class="ph">${w}</span>`).join(' ');
+  };
   const esc = (v) =>
     String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -1248,10 +1259,7 @@
     if (route() === 'pay') Views.pay.update();
     if (route() === 'admin') Admin.renderOrders();
     if (route() === 'admin') Admin.renderStatus();
-    if (route() === 'home') {
-      const box = $('#my-order-link');
-      if (box) box.innerHTML = myOrder() ? `<a class="btn primary block" href="#pay">${t('กลับไปหน้าชำระเงิน')}</a>` : '';
-    }
+    syncOrderDock();
   }
 
   // ------------------------------------------------------------------ rankings and stats
@@ -1377,7 +1385,7 @@
       return this.bestEach(this.board(category, history).filter((r) => this.inPeriod(r, period)));
     },
     // Season points: one board for every mode. Playing earns them, playing well earns
-    // more (POINT_RULES says the same in words on the ranking page).
+    // more (rankInfoHtml and levelLadderHtml show the same on the ranking page).
     points(r) {
       if (r.category && this.timed(r.category)) return 20; // an IPSC run is only saved as finished when every target is out
       const bonus = { S: 15, A: 10, B: 6, C: 3, D: 0 }[this.grade(r)] ?? 0;
@@ -1424,6 +1432,7 @@
         // Drop members whose token went stale (PIN reset, account deleted).
         if (!CLOUD) S.members.forEach((mb) => send({ t: 'member_check', id: mb.id, token: mb.token }));
         Stats.load();
+        if (route() === 'home') Views.home.refreshMeta();
         break;
       case 'config':
         if (S.hello) {
@@ -1432,6 +1441,7 @@
           if (m.lane_zones) S.hello.lane_zones = m.lane_zones;
         }
         if (route() === 'setup') render();
+        if (route() === 'home') Views.home.refreshMeta();
         if (route() === 'pay') Views.pay.update(); // payment options or picture changed
         break;
       case 'state':
@@ -1521,6 +1531,8 @@
           );
           break;
         }
+        // Staff confirmed the money on this phone, for this phone's order: onOrders says so.
+        if (m.what === 'order_paid' && S.myOrder) break;
         if (m.msg) toast(tHub(m.msg), 'ok');
         break;
       case 'games_deleted':
@@ -1779,6 +1791,25 @@
     Music.sync(); // stops when leaving the play screen
     $$('#tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === TABS[name]));
     VersionLock.sync();
+    syncOrderDock();
+  }
+
+  // This phone's open order rides above the tab bar on the browsing pages, like an
+  // ongoing order in a delivery app: seen from every page, in thumb reach, and the top of
+  // each page stays the page's own. Not where the order is already the subject (pay), where
+  // a bottom bar of its own sits (setup), nor in the game, the big screen or staff pages.
+  const DOCK_ROUTES = new Set(['home', 'ranking', 'challenge', 'dare', 'history', 'players', 'me', 'game', 'card', 'result']);
+  function syncOrderDock() {
+    const dock = $('#order-dock');
+    if (!dock) return;
+    const html = !S.kiosk && DOCK_ROUTES.has(document.body.dataset.route) ? orderNotice() : '';
+    const show = Boolean(html);
+    if (show && dock.innerHTML !== html) dock.innerHTML = html;
+    if (dock.hidden === show) dock.hidden = !show;
+    document.body.classList.toggle('has-dock', show);
+    // The demo's own bar sits where the dock would; stand on top of it.
+    const bar = document.body.classList.contains('demo') && $('.demo-bar');
+    if (bar) dock.style.setProperty('--demo-h', `${bar.offsetHeight}px`);
   }
 
   // ------------------------------------------------------------------ shared widgets
@@ -1914,11 +1945,14 @@
   const zoneCenter = (z) => ({ x: ZONE_SHAPES[z].c[0], y: ZONE_SHAPES[z].c[1] });
 
   function figureSvg(lane) {
+    // Each plate shows what a hit there is worth (players read "+5", not a zone number).
+    const points = S.hello?.game?.zone_points ?? [];
     const zones = ZONE_SHAPES.map(
       (z, i) =>
         z.rects
           .map((r) => `<rect class="zone" data-lane="${lane}" data-zone="${i}" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${r.rx}"/>`)
-          .join('') + z.labels.map(([x, y]) => `<text class="zl" x="${x}" y="${y}" text-anchor="middle">${i + 1}</text>`).join(''),
+          .join('') +
+        (points[i] != null ? z.labels.map(([x, y]) => `<text class="zl" x="${x}" y="${y}" text-anchor="middle">+${points[i]}</text>`).join('') : ''),
     ).join('');
     // Plywood silhouette with the five floating plates on top, plus a lock-on reticle.
     return `<svg viewBox="0 0 200 262" role="img" aria-label="${t('หุ่น {n}', { n: lane + 1 })}">
@@ -2426,6 +2460,30 @@
         <p class="muted small">${t('ระดับนับจากแต้มสะสมตลอดกาล ไม่รีเซ็ต ส่วนอันดับรายวัน/สัปดาห์/เดือนเริ่มนับใหม่ทุกรอบ · เกมที่หยุดก่อนหมดเวลาไม่ได้แต้ม')}</p>
       </div>`;
   }
+  // Top of the ranking page, seen on arrival: how season points come (Stats.points), the
+  // levels lifetime points lead to, and this phone's player on them. Open for the full ladder.
+  const rankInfoHtml = (lv) => `<details class="panel rk-info">
+      <summary>
+        <div class="ri-row">
+          <span class="ri-label">${icon('flame')} ${t('แต้มสะสม')}</span>
+          <span class="ri-chips">
+            <span class="pt">${t('จบเกม')} <b>+10</b></span>
+            <span class="pt g-s">S <b>+15</b></span><span class="pt g-a">A <b>+10</b></span><span class="pt g-b">B <b>+6</b></span><span class="pt g-c">C <b>+3</b></span>
+            <span class="pt duel">${t('ชนะดวล')} <b>+5</b></span>
+            <span class="pt ipsc">IPSC <b>20</b></span>
+          </span>
+        </div>
+        <div class="ri-row">
+          <span class="ri-label">${icon('trophy')} ${t('ระดับ')}</span>
+          <span class="ri-levels">${Progress.LEVELS.map(
+            (l, i) => `<span class="${lv && lv.idx === i ? 'here' : ''}" title="${l.name}">${levelEmblem(l, 'md')}<em>${l.name}</em><small class="num">${l.min}</small></span>`,
+          ).join('')}</span>
+        </div>
+        ${lv ? `<div class="ri-me">${levelChip(lv)}<span>${t('คุณมี {n} แต้ม', { n: lv.points })}</span>${levelBar(lv)}</div>` : ''}
+        <span class="ri-more">${t('แตะดูรายละเอียด')} ›</span>
+      </summary>
+      ${levelLadderHtml(lv)}
+    </details>`;
   // Folded: one row of every level with its points; open for the full ladder.
   const levelLadderBox = (lv, open = false) => `<details class="panel level-box" ${open ? 'open' : ''}>
       <summary><span class="lad-sum-title">${icon('trophy')} ${t('ระดับผู้เล่น')}</span>
@@ -2472,7 +2530,7 @@
         }),
       };
     }
-    return { above: null, text: t('คุณคือเจ้าของสถิติตลอดกาล 👑 รักษาไว้ให้ได้') };
+    return { above: null, text: phrases(t('คุณคือเจ้าของสถิติตลอดกาล 👑 รักษาไว้ให้ได้')) };
   }
 
   // The setup that plays a game again: same players, same rules.
@@ -2499,7 +2557,13 @@
   Views.home = {
     html() {
       const active = gameActive();
+      // What concerns this customer now comes first, above the logo: their game, their
+      // payment, who just overtook them.
       return `
+        <div class="home-alerts">
+          ${active ? `<a class="btn primary huge block pulse" href="#play">${t('กลับไปที่เกม')}</a>` : ''}
+          <div id="rivals"></div>
+        </div>
         <section class="hero">
           <svg class="hero-reticle" viewBox="0 0 200 200" aria-hidden="true">
             <circle cx="100" cy="100" r="92" class="r1"/><circle cx="100" cy="100" r="64" class="r2"/><circle cx="100" cy="100" r="34" class="r3"/>
@@ -2507,34 +2571,41 @@
           </svg>
           <span class="eyebrow">${icon('skull')} TARGET SHOOTING CHALLENGE</span>
           <h1 class="title">ZOMBIE<br><em>BLASTER</em></h1>
-          <p class="tagline">${t('ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ')}</p>
+          <p class="tagline">${phrases(t('ไฟขึ้นตรงไหน ยิงตรงนั้น · ยิ่งไว ยิ่งแม่น ยิ่งขึ้นอันดับ'))}</p>
         </section>
-        ${active ? `<a class="btn primary huge block pulse" href="#play">${t('กลับไปที่เกม')}</a>` : ''}
-        <div id="my-order-link">${myOrder() ? `<a class="btn primary block" href="#pay">${t('กลับไปหน้าชำระเงิน')}</a>` : ''}</div>
         <div class="mode-grid">
           <button class="mode" data-mode="1" type="button">
             <span class="mode-badge">${icon('target')}</span>
-            <span class="mode-text"><small>SOLO</small><b>${t('เล่นคนเดียว')}</b><span>${t('ยิงหุ่นทั้ง 2 ตัว เป้าขึ้นพร้อมกันได้ 2 จุด')}</span></span>
+            <span class="mode-text"><small>SOLO</small><b>${t('เล่นคนเดียว')}</b><span>${phrases(t('ยิงหุ่นทั้ง 2 ตัว เป้าขึ้นพร้อมกันได้ 2 จุด'))}</span>${modeMeta(1)}</span>
             ${icon('chevron', 'go')}
           </button>
           <button class="mode duel" data-mode="2" type="button">
             <span class="mode-badge">${icon('swords')}</span>
-            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${t('คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ')}</span></span>
+            <span class="mode-text"><small>VERSUS</small><b>${t('ดวล 2 คน')}</b><span>${phrases(t('คนละหุ่น เป้าขึ้นพร้อมกัน จุดเดียวกัน ใครแต้มสูงกว่าชนะ'))}</span>${modeMeta(2)}</span>
             ${icon('chevron', 'go')}
           </button>
           <button class="mode ipsc" data-mode="${IPSC}" type="button">
             <span class="mode-badge">${icon('clock')}</span>
-            <span class="mode-text"><small>SPORT</small><b>IPSC test speed</b><span>${t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ')}</span></span>
+            <span class="mode-text"><small>SPORT</small><b>IPSC test speed</b><span>${phrases(t('ไฟติดทุกจุดพร้อมกัน ยิงโดน 2 นัดไฟดับ · จับเวลาทุกนัด · ใครเร็วสุดขึ้นอันดับ'))}</span>${modeMeta(IPSC)}</span>
             ${icon('chevron', 'go')}
           </button>
         </div>
-        <p class="hint" id="node-hint"></p>
-        <div id="rivals"></div>
+        <p class="hint status-pill" id="node-hint"></p>
+        <div id="how-to-box">${CLOUD ? '' : howToHtml()}</div>
         <div id="home-record">${loading()}</div>
         <div class="links">
           ${Install.available() ? `<button class="btn ghost small" type="button" id="install-icon">${t('เพิ่มไอคอนลงหน้าจอ')}</button>` : ''}
           <a class="btn ghost small" href="#admin">${t('ผู้ดูแลระบบ')}</a>
         </div>`;
+    },
+    // The price list arrives with the hub's hello: fill in what depends on it.
+    refreshMeta() {
+      $$('.mode[data-mode]').forEach((b) => {
+        const meta = $('.mode-meta', b);
+        if (meta) meta.outerHTML = modeMeta(Number(b.dataset.mode));
+      });
+      const how = $('#how-to-box');
+      if (how && !CLOUD) how.innerHTML = howToHtml();
     },
     async mount(root) {
       $('#install-icon', root)?.addEventListener('click', () => Install.run());
@@ -2580,6 +2651,51 @@
       $('#beat-top', root).addEventListener('click', () => setChallenge(top[0]));
     },
   };
+
+  // Under each mode on the home page: who plays, how long, and the lowest price.
+  // Home: this phone's open order as a small ticket (what, how much, where it stands) that
+  // leads back to the pay page. Empty when there is none.
+  function orderNotice() {
+    const o = myOrder();
+    if (!o) return '';
+    const ico = o.mode === IPSC ? 'clock' : o.mode === 2 ? 'swords' : 'target';
+    const what = o.mode === IPSC ? modeName(o.mode) : `${modeName(o.mode)} · ${t('{s} วิ', { s: o.duration_s })}`;
+    return `<a class="order-ticket ${o.paid ? 'paid' : 'due'}" href="#pay">
+        <span class="ot-ico">${icon(ico)}</span>
+        <span class="ot-text">
+          <span class="ot-state"><i></i>${o.paid ? t('จ่ายแล้ว · รอพนักงานเริ่มเกม') : t('รอชำระเงิน')}</span>
+          <b>${what}</b>
+        </span>
+        <span class="ot-go"><b class="num">${baht(o.total)}</b><small>${o.paid ? t('ดูรายการ') : t('ไปจ่าย')} ›</small></span>
+      </a>`;
+  }
+
+  function modeMeta(mode) {
+    const p = pricingOn() ? pricing() : null;
+    const durs = durationsOffered();
+    const bits = [];
+    if (mode === IPSC) {
+      bits.push(t('1 คน'), t('จับเวลา'));
+      if (p?.ipsc_price) bits.push(t('{p}/รอบ', { p: baht(p.ipsc_price) }));
+    } else {
+      bits.push(mode === 2 ? t('2 คน') : t('1 คน'), t('{a}–{b} วิ', { a: Math.min(...durs), b: Math.max(...durs) }));
+      const prices = (p?.guns ?? []).flatMap((g) => g.prices ?? []).filter((v) => v > 0);
+      if (prices.length) bits.push(t(mode === 2 ? 'เริ่มคนละ {p}' : 'เริ่ม {p}', { p: baht(Math.min(...prices)) }));
+    }
+    return `<em class="mode-meta">${bits.map(esc).join(' · ')}</em>`;
+  }
+
+  // First time at the range: the whole visit in three steps.
+  function howToHtml() {
+    const items = [
+      ['target', t('เลือกโหมด ปืน และเวลา')],
+      pricingOn() ? ['store', t('จ่ายเงินกับพนักงาน')] : ['user-round', t('ใส่ชื่อผู้เล่น')],
+      ['crosshair', t('ยิงหัวหุ่นเมื่อพร้อม แล้วลุย!')],
+    ];
+    return `<ol class="how-to" aria-label="${t('วิธีเล่น')}">${items
+      .map(([ic, text], i) => `<li><span class="how-no">${i + 1}</span>${icon(ic)}<span>${text}</span></li>`)
+      .join('')}</ol>`;
+  }
 
   function updateStartAvailability() {
     const hint = $('#node-hint');
@@ -2650,13 +2766,19 @@
       st.guns = st.guns.map((g) => (g >= 0 && g < guns.length ? g : -1));
       const players = st.mode === 2 ? 2 : 1;
       // Choosing a gun never changes time or score; it sets the price and goes in the history.
+      const gunSpecText = (g) =>
+        [t(GUN_KINDS[g.kind] ?? ''), t(GUN_POWERS[g.power] ?? ''), g.mag_rounds ? t('แม็ก {n} นัด', { n: g.mag_rounds }) : '']
+          .filter(Boolean)
+          .join(' · ');
       const gunChips = (i) =>
         guns.length
-          ? `<span class="mini-label">${t('เลือกปืน')}</span>
+          ? `<span class="field-title gun-title">${t('เลือกปืน')}</span>
              <div class="chips gun-chips" data-player="${i}">${guns
                .map(
                  (g, gi) => `<button class="chip gun" type="button" data-v="${gi}" aria-pressed="${st.guns[i] === gi}">
-                   <b>${esc(g.name)}</b><small>${t(GUN_KINDS[g.kind] ?? '')}${g.note ? ` · ${esc(g.note)}` : ''}</small></button>`,
+                   <span class="gc-check" aria-hidden="true">✓</span>
+                   <b>${esc(g.name)}</b><small>${esc(gunSpecText(g))}</small>${g.note ? `<small class="gc-note">${esc(g.note)}</small>` : ''}
+                   ${paid ? `<span class="gc-price num" data-gun="${gi}"></span>` : ''}</button>`,
                )
                .join('')}</div><p class="gun-hint small" data-player="${i}" hidden></p>`
           : '';
@@ -2679,19 +2801,21 @@
                      .join('')}</div>`
                  : ''
              }
-             <div class="row member-actions">
-               <button class="btn ghost small" type="button" data-act="login" data-slot="${i}">${t('เข้าสู่ระบบสมาชิก')}</button>
-               <button class="btn ghost small" type="button" data-act="register" data-slot="${i}">${t('สมัครสมาชิก')}</button>
+             <div class="member-actions small">
+               <span>⭐</span>
+               <button class="link-btn" type="button" data-act="login" data-slot="${i}">${t('เข้าสู่ระบบสมาชิก')}</button>
+               <span class="muted">·</span>
+               <button class="link-btn" type="button" data-act="register" data-slot="${i}">${t('สมัครสมาชิก')}</button>
+               <span class="muted">${t('(ไม่บังคับ เก็บประวัติให้)')}</span>
              </div>
-             <div class="member-form stack" id="member-form-${i}" hidden></div>
-             <p class="muted small">${t('ไม่เข้าสู่ระบบก็เล่นได้ แต่เกมจะไม่รวมในประวัติสมาชิก')}</p>`;
-        return `<div class="player-slot stack"><span class="field-title">${title}</span>${body}${gunChips(i)}</div>`;
+             <div class="member-form stack" id="member-form-${i}" hidden></div>`;
+        return `<div class="player-slot stack">${st.mode === 2 ? `<span class="field-title">${title}</span>` : ''}${body}${gunChips(i)}</div>`;
       };
       const title = ipsc ? 'IPSC test speed' : st.mode === 2 ? t('ดวล 2 คน') : t('เล่นคนเดียว');
       // IPSC has no play time or level: it runs until every target is out.
       const rulesPanel = ipsc
         ? `<div class="panel stack ipsc-rules">
-            <h2>${t('กติกา')}</h2>
+            <h2 class="sec"><i class="sec-no">2</i>${t('กติกา')}</h2>
             <ol class="rules">
               <li>${t('กด START แล้วฟังคำสั่ง Shooter → Are you ready → Stand by จากนั้นเสียงบี๊บยาว ไฟจะติดพร้อมกันทุกจุดที่เปิดใช้ และเริ่มจับเวลาทันที')}</li>
               <li>${t('ยิงโดน 2 นัดในเป้าเดียวกัน ไฟเป้านั้นจึงดับ')}</li>
@@ -2702,29 +2826,44 @@
             <p class="record-line" id="record-line"></p>
           </div>`
         : `<div class="panel stack">
-            <h2>${t('เวลาเกม')}</h2>
-            <div class="chips" id="durations">
-              ${offered.map((d) => `<button class="chip" type="button" data-v="${d}" aria-pressed="${!st.trial && d === st.duration}">${t('{s} วิ', { s: d })}</button>`).join('')}
-              ${paid ? `<button class="chip trial" type="button" id="trial-chip" aria-pressed="${st.trial}">${t('ทดลองเล่น {s} วิ', { s: pricing().trial_s })}</button>` : ''}
+            <h2 class="sec"><i class="sec-no">2</i>${t('เวลาเกม')}</h2>
+            <div class="chips dur-chips" id="durations">
+              ${offered
+                .map(
+                  (d) =>
+                    `<button class="chip" type="button" data-v="${d}" aria-pressed="${!st.trial && d === st.duration}"><b>${t('{s} วิ', { s: d })}</b>${
+                      paid ? `<small class="dur-price" data-d="${d}"></small>` : ''
+                    }</button>`,
+                )
+                .join('')}
+              ${
+                paid
+                  ? `<button class="chip trial" type="button" id="trial-chip" aria-pressed="${st.trial}"><b>${t('ทดลองเล่น {s} วิ', { s: pricing().trial_s })}</b><small class="dur-price" data-d="trial"></small></button>`
+                  : ''
+              }
             </div>
-            <h2>${t('ความยาก')}</h2>
-            <div class="chips" id="difficulty">
+          </div>
+          <div class="panel stack">
+            <h2 class="sec"><i class="sec-no">3</i>${t('ความยาก')}</h2>
+            <div class="chips diff-cards" id="difficulty">
               ${DIFFICULTY.map(
                 (label, i) =>
-                  `<button class="chip diff-${i}" type="button" data-v="${i}" aria-pressed="${i === st.difficulty}">${t(label)}${
-                    diff[i] ? ` <small id="diff-info-${i}"></small>` : ''
+                  `<button class="chip diff-${i}" type="button" data-v="${i}" aria-pressed="${i === st.difficulty}"><b>${t(label)}</b>${
+                    diff[i] ? `<small id="diff-info-${i}"></small>` : ''
                   }</button>`,
               ).join('')}
             </div>
             <p class="record-line" id="record-line"></p>
           </div>`;
       return `
+        <a class="back-link" href="#home"><span aria-hidden="true">‹</span> ${t('เลือกโหมดอื่น')}</a>
         <h1 class="page-title">${title}</h1>
         ${paid ? steps(1) : ''}
         <div class="stack">
           <div id="challenge-box"></div>
           ${ownerPanel}
           <div class="panel stack" id="players-panel">
+            <h2 class="sec"><i class="sec-no">1</i>${guns.length ? t('ผู้เล่นและปืน') : t('ผู้เล่น')}</h2>
             ${Array.from({ length: players }, (_, i) => nameField(i)).join('<hr class="sep">')}
           </div>
           ${rulesPanel}
@@ -2737,9 +2876,14 @@
           </div>`
               : ''
           }
-          <button class="btn primary huge block" id="start-btn" type="button">${paid ? t('ไปหน้าชำระเงิน') : free ? `START · ${t('ฟรี')}` : 'START'}</button>
-          <p class="hint" id="start-why" style="text-align:center"></p>
-          <a class="btn ghost block" href="#home">${t('กลับ')}</a>
+          <div class="setup-bar" id="setup-bar">
+            <div class="sb-sum">
+              <b class="num" id="sb-total"></b>
+              <small id="sb-what"></small>
+              <small class="sb-why" id="start-why"></small>
+            </div>
+            <button class="btn primary" id="start-btn" type="button">${paid ? t('ไปหน้าชำระเงิน') : free ? `START · ${t('ฟรี')}` : 'START'} ${icon('chevron')}</button>
+          </div>
         </div>`;
     },
     // What each level gives for the chosen play time, so the customer sees it before paying.
@@ -2765,13 +2909,14 @@
         // Hard lights at random (a hub from before that sends no hard_random: its fixed time).
         const hr = i === HARD ? S.hello?.game?.hard_random : null;
         if (el) {
-          el.textContent = hr
-            ? t(hr.pair_pct > 0 ? '{n} เป้า · ไฟสุ่ม {a}–{b} วิ · ติดพร้อมกันได้ 2 ดวง' : '{n} เป้า · ไฟสุ่ม {a}–{b} วิ', {
-                n: targetCount(i, seconds),
-                a: secs(hr.min_ms),
-                b: secs(hr.max_ms),
-              })
-            : t('{n} เป้า · ไฟ {s} วิ', { n: targetCount(i, seconds), s: secs(d.active_ms) });
+          const facts = [t('{n} เป้า', { n: targetCount(i, seconds) })];
+          if (hr) {
+            facts.push(t('ไฟสุ่ม {a}–{b} วิ', { a: secs(hr.min_ms), b: secs(hr.max_ms) }));
+            if (hr.pair_pct > 0) facts.push(t('ติดพร้อมกัน 2 ดวง'));
+          } else {
+            facts.push(t('ไฟติด {s} วิ', { s: secs(d.active_ms) }));
+          }
+          el.innerHTML = facts.map((f) => `<span>${esc(f)}</span>`).join('');
         }
       });
     },
@@ -2780,6 +2925,7 @@
         this.showTargets(root);
         this.refreshRecord(root);
         this.showGunHints(root);
+        this.refreshBar(root);
       };
       this.showGunHints(root);
       const pick = (groupId, key) =>
@@ -2833,6 +2979,7 @@
       updateStartAvailability();
       this.refreshPrice(root);
       this.showTargets(root);
+      this.refreshBar(root);
       Stats.load().then(() => {
         refresh();
         $$('.name-input', root).forEach((el) => this.checkName(el));
@@ -2950,8 +3097,54 @@
         } · ${what}</span><b class="num">${baht(l.price)}</b></li>`,
       )
       .join('')}</ul><div class="price-total"><span>${t('รวม')}</span><b class="num">${baht(q.total)}</b></div>`;
-    const btn = $('#start-btn', root);
-    if (btn) btn.textContent = t('ไปหน้าชำระเงิน');
+    // Each gun card: what that gun costs for the play time picked.
+    const p = pricing();
+    const column = p.durations_s.indexOf(S.setup.duration);
+    const gunPrice = (g) => (q.ipsc ? p.ipsc_price ?? 0 : S.setup.trial ? p.trial_price : column >= 0 ? g.prices[column] ?? 0 : 0);
+    $$('.gc-price', root).forEach((el) => {
+      const g = p.guns[Number(el.dataset.gun)];
+      el.textContent = g ? baht(gunPrice(g)) : '';
+    });
+    // Each play time: the total for the guns picked, or the lowest it can be.
+    $$('.dur-price', root).forEach((el) => {
+      const d = el.dataset.d;
+      const col = d === 'trial' ? -1 : p.durations_s.indexOf(Number(d));
+      const per = (gi) => {
+        if (d === 'trial') return p.trial_price ?? 0;
+        const g = p.guns[gi];
+        return g ? g.prices[col] ?? 0 : null;
+      };
+      const chosen = Array.from({ length: q.players }, (_, i) => per(S.setup.guns[i]));
+      if (chosen.every((v) => v != null)) {
+        el.textContent = baht(chosen.reduce((a, b) => a + b, 0));
+      } else {
+        const cheapest = Math.min(...p.guns.map((g) => g.prices[col] ?? Infinity));
+        el.textContent = Number.isFinite(cheapest) ? t('จาก {p}', { p: baht(cheapest * q.players) }) : '';
+      }
+    });
+  };
+
+  // The bar that stays at the bottom: the total (or what will be played) next to the button.
+  Views.setup.refreshBar = function (root) {
+    const st = S.setup;
+    const total = $('#sb-total', root);
+    if (!total) return;
+    const free = pricingOn() && can(ROLE.director) && Boolean(st.free);
+    const paid = pricingOn() && !free;
+    const ipsc = st.mode === IPSC;
+    const players = st.mode === 2 ? 2 : 1;
+    const seconds = st.trial && paid ? pricing().trial_s : st.duration;
+    const what = ipsc ? ipscTargetsText() || 'IPSC' : `${t('{s} วิ', { s: seconds })} · ${t(DIFFICULTY[st.difficulty] ?? '')}`;
+    const missingGun = gunList().length > 0 && st.guns.slice(0, players).some((g) => g < 0);
+    if (paid) {
+      const q = quoteSetup();
+      total.textContent = missingGun ? t('เลือกปืนก่อน') : baht(q.total);
+      total.classList.toggle('muted', missingGun);
+    } else {
+      total.textContent = free ? t('เล่นฟรี') : players === 2 ? t('ดวล 2 คน') : ipsc ? 'IPSC' : t('เล่นคนเดียว');
+      total.classList.remove('muted');
+    }
+    $('#sb-what', root).textContent = what;
   };
 
   // Shows the customer which field is missing: scroll to it and shake it.
@@ -3181,13 +3374,19 @@
         box.innerHTML = `
           <div class="panel stack pay-card paid">
             ${head}
+            <div class="paid-mark" aria-hidden="true">✓</div>
             <div class="pay-amount num">${baht(o.total)}</div>
             ${lines}
-            <p class="hint center">${t('ได้รับเงินแล้ว พร้อมแล้วกด START')}</p>
           </div>
           ${orderPrepHtml(o)}
-          <button class="btn primary huge block" id="pay-start" type="button" data-act="start">START</button>
-          <p class="hint center" id="pay-why"></p>`;
+          <div class="setup-bar pay-bar">
+            <div class="sb-sum">
+              <b>${t('ชำระแล้ว พร้อมเล่น!')}</b>
+              <small>${t('เตรียมปืนให้พร้อม แล้วกด START')}</small>
+              <small class="sb-why" id="pay-why"></small>
+            </div>
+            <button class="btn primary pulse" id="pay-start" type="button" data-act="start">START</button>
+          </div>`;
         this.updateStart();
       }
     },
@@ -4015,7 +4214,7 @@
             </div>
             <div class="zone-bars">
               ${ZONES.map(
-                (z, zi) => `<div class="zone-bar"><span>${t(z)}</span><span class="track"><i style="width:${(Math.max(0, p.zone_points[zi]) / maxPts) * 100}%"></i></span><span class="v num">${p.zone_hits[zi]} · ${p.zone_points[zi]}</span></div>`,
+                (z, zi) => `<div class="zone-bar"><span>${t(z)}</span><span class="track"><i style="width:${(Math.max(0, p.zone_points[zi]) / maxPts) * 100}%"></i></span><span class="v num">${t('{n} นัด', { n: p.zone_hits[zi] })} · <b>${p.zone_points[zi]}</b> ${t('แต้ม')}</span></div>`,
               ).join('')}
             </div>
           </div>`;
@@ -4406,6 +4605,7 @@
           <span class="rk-reset">${icon('clock')} ${this.resetText(f.period)}</span>
           ${seg('period', PERIODS.map((p) => [p, periodName(p)]), f.period, 'rk-tabs')}
         </section>
+        <div id="rk-levels">${rankInfoHtml(null)}</div>
         <div class="rk-modes" data-group="mode">${modes
           .map(
             ([v, ic, label, sub]) => `<button class="rk-mode ${v === POINTS ? 'points' : ''}" type="button" data-v="${v}" aria-pressed="${v === f.mode}">
@@ -4423,9 +4623,8 @@
           }
           <div class="rk-seg" data-group="members"><button class="chip member" type="button" data-v="${f.members ? 0 : 1}" aria-pressed="${Boolean(f.members)}">⭐ ${t('เฉพาะสมาชิก')}</button></div>
         </div>
-        <div id="rk-levels"></div>
-        <div id="board">${loading()}</div>
-        <div id="rk-me"></div>`;
+        <div id="rk-me"></div>
+        <div id="board">${loading()}</div>`;
     },
     async mount(root) {
       // The IPSC target counts come from the history.
@@ -4445,6 +4644,24 @@
         render();
       };
       for (const sel of ['.rk-hero', '.rk-modes', '#rank-filters', '#board']) $(sel, root).addEventListener('click', onPick);
+      // A long board: find a name, see more, jump to your own place.
+      this.q = '';
+      this.shown = RK_PAGE;
+      $('#board', root).addEventListener('input', (ev) => {
+        if (ev.target.id !== 'rk-q') return;
+        this.q = ev.target.value;
+        this.drawRows(root);
+      });
+      $('#board', root).addEventListener('click', (ev) => {
+        if (ev.target.closest('#rk-more')) {
+          this.shown += RK_PAGE;
+          this.drawRows(root);
+        }
+      });
+      $('#rk-me', root).addEventListener('click', (ev) => {
+        if (!ev.target.closest('#rk-find-me')) return;
+        $('#board .rk-list li.me', root)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
       await Stats.load();
       if (route() !== 'ranking') return;
       const f = this.filter();
@@ -4452,7 +4669,7 @@
       this.levels = new Map(Stats.pointsBoard('all').map((p) => [Stats.who(p), Progress.level(p.points)]));
       // Which levels there are and the points each takes, with this phone's player on it.
       const myLevel = [...this.mine()].map((k) => this.levels.get(k)).find(Boolean) ?? null;
-      $('#rk-levels', root).innerHTML = levelLadderBox(myLevel);
+      if (myLevel) $('#rk-levels', root).innerHTML = rankInfoHtml(myLevel);
       if (f.mode === POINTS) return this.drawPoints(root, f);
       const category = this.category(f);
       const board = Stats.membersOnly(Stats.periodBoard(category, f.period), f.members);
@@ -4486,6 +4703,7 @@
           extra: (r) => (timed ? '' : gradeBadge(Stats.grade(r), 'sm')),
         })}
         <p class="muted small rk-foot">${t('{period} · แสดงผลดีที่สุดของแต่ละคน', { period: periodName(f.period) })}</p>${this.membersNote(f)}`;
+      this.drawRows(root);
       $('#beat-1', root).addEventListener('click', () => setChallenge(board[0]));
       this.drawMe(root, board, {
         gap: (me, above) => (timed ? t('เร็วขึ้นอีก {gap}', { gap: Stats.gap(me, above) }) : t('อีก {n} แต้ม', { n: above.score - me.score + 1 })),
@@ -4496,9 +4714,8 @@
     drawPoints(root, f) {
       const board = Stats.membersOnly(Stats.pointsBoard(f.period), f.members);
       const box = $('#board', root);
-      const rules = `<div class="panel rk-rules"><b>${icon('trophy')} ${t('แต้มสะสมคิดยังไง')}</b><p class="muted small">${t(POINT_RULES)}</p></div>`;
       if (!board.length) {
-        box.innerHTML = this.empty(t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) }), '', f) + rules;
+        box.innerHTML = this.empty(t('{period} ยังไม่มีใครเก็บแต้ม', { period: periodName(f.period) }), '', f);
         return;
       }
       box.innerHTML = `
@@ -4510,7 +4727,8 @@
           gap: (p, above) => `−${above.points - p.points}`,
           extra: () => '',
         })}
-        ${this.membersNote(f)}${rules}`;
+        ${this.membersNote(f)}`;
+      this.drawRows(root);
       this.drawMe(root, board, { gap: (me, above) => t('อีก {n} แต้ม', { n: above.points - me.points + 1 }), challenge: false });
     },
     empty(title, more, f) {
@@ -4551,21 +4769,55 @@
         })
         .join('')}</div>`;
     },
-    // Fourth place on (the podium has the first three).
-    rows(board, { href, value, sub, gap, extra }) {
+    // Fourth place on (the podium has the first three). Drawn into #rk-rows by drawRows:
+    // a page at a time, a name search over the whole board, and your own place with the
+    // players around it even when it is far down a board of thousands.
+    rows(board, opts) {
+      this.rowArgs = { board, opts };
+      if (board.length <= 3) return '';
+      return `<div class="rk-rows">
+          ${board.length > 10 ? `<input type="search" id="rk-q" class="rk-q" autocomplete="off" placeholder="${t('ค้นหาชื่อในอันดับ ({n} คน)', { n: board.length })}" value="${esc(this.q ?? '')}">` : ''}
+          <div id="rk-rows"></div>
+        </div>`;
+    },
+    rowHtml(r, i, { href, value, sub, gap, extra }, board, mine) {
+      const tier = i < 10 ? 'elite' : '';
+      return `<li class="${tier} ${mine.has(Stats.who(r)) ? 'me' : ''}"><a href="${href(r)}">
+          <span class="rk-rank num">${i + 1}</span>${this.avatar(r)}
+          <span class="nm">${starName(r)}<small>${this.levelOf(r)} ${sub(r)}</small></span>
+          ${extra(r)}<span class="rk-val"><b class="num pts">${value(r)}</b>${i > 0 ? `<small class="rk-gap num">${gap(r, board[i - 1])}</small>` : ''}</span></a></li>`;
+    },
+    drawRows(root) {
+      const box = $('#rk-rows', root);
+      if (!box || !this.rowArgs) return;
+      const { board, opts } = this.rowArgs;
       const mine = this.mine();
-      const rest = board.slice(3, 50);
-      if (!rest.length) return '';
-      return `<ol class="rk-list">${rest
-        .map((r, k) => {
-          const i = k + 3;
-          const tier = i < 10 ? 'elite' : '';
-          return `<li class="${tier} ${mine.has(Stats.who(r)) ? 'me' : ''}"><a href="${href(r)}">
-              <span class="rk-rank num">${i + 1}</span>${this.avatar(r)}
-              <span class="nm">${starName(r)}<small>${this.levelOf(r)} ${sub(r)}</small></span>
-              ${extra(r)}<span class="rk-val"><b class="num pts">${value(r)}</b><small class="rk-gap num">${gap(r, board[i - 1])}</small></span></a></li>`;
-        })
-        .join('')}</ol>`;
+      const q = (this.q ?? '').trim().toLowerCase();
+      let items;
+      if (q) {
+        items = board.map((_, i) => i).filter((i) => playerName(board[i].name ?? '').toLowerCase().includes(q)).slice(0, RK_PAGE);
+      } else {
+        const end = Math.min(board.length, this.shown ?? RK_PAGE);
+        items = [];
+        for (let i = 3; i < end; i++) items.push(i);
+        // Your place beyond this page: a gap, then you with two either side.
+        const me = board.findIndex((r) => mine.has(Stats.who(r)));
+        if (me >= end) {
+          items.push('gap');
+          for (let i = Math.max(end, me - 2); i <= Math.min(board.length - 1, me + 2); i++) items.push(i);
+        }
+      }
+      const list = items
+        .map((i) => (i === 'gap' ? `<li class="rk-gap-row" aria-hidden="true">⋮</li>` : this.rowHtml(board[i], i, opts, board, mine)))
+        .join('');
+      const end = Math.min(board.length, this.shown ?? RK_PAGE);
+      box.innerHTML = q && !items.length
+        ? `<p class="muted center">${t('ไม่พบชื่อนี้ในอันดับ')}</p>`
+        : `<ol class="rk-list">${list}</ol>${
+            !q && board.length > end
+              ? `<button class="btn ghost block" type="button" id="rk-more">${t('ดูอันดับ {a}–{b}', { a: end + 1, b: Math.min(board.length, end + RK_PAGE) })}</button>`
+              : ''
+          }`;
     },
     // Pinned bar: where you stand and the gap to the next place.
     drawMe(root, board, { gap, challenge }) {
@@ -4581,7 +4833,7 @@
       const me = board[i];
       const above = board[i - 1];
       box.innerHTML = `<div class="rk-me-bar">
-          <span class="rk-rank num">${i + 1}</span>
+          <button class="rk-rank num" type="button" id="rk-find-me" title="${t('ดูตำแหน่งของฉันในตาราง')}">${i + 1}<small>/${board.length}</small></button>
           <span class="nm"><b>${t('คุณ')} · ${starName(me)} ${this.levelOf(me)}</b><small>${
             above ? t('{gap} จะแซง {name}', { gap: gap(me, above), name: starName(above) }) : t('คุณคืออันดับ 1! 👑')
           }</small></span>
@@ -4596,13 +4848,15 @@
     },
   };
 
+  const RK_PAGE = 50; // ranking rows drawn at a time
+
   // ------------------------------------------------------------------ views: challenge
 
   Views.challenge = {
     html() {
       return `
         <h1 class="page-title">${t('ท้าทาย')}</h1>
-        <p class="muted">${t('เลือกสถิติที่อยากล้ม ระบบจะตั้งโหมด ความยาก และเวลาให้เหมือนรอบนั้น ระหว่างเล่นมีแถบบอกว่ายังขาดอีกกี่แต้ม (IPSC บอกเวลาที่ต้องทำให้ได้)')}</p>
+        <p class="muted">${icon('flame')} ${t('เลือกสถิติที่อยากล้ม แล้วเล่นกติกาเดียวกันทันที')}</p>
         <div id="challenges" class="stack">${loading()}</div>`;
     },
     async mount(root) {
@@ -4746,10 +5000,13 @@
         <div class="chips compact" id="${idPrefix}-mode">${this.modes
           .map(([k, label]) => `<button class="chip" type="button" data-v="${k}" aria-pressed="${(f.mode ?? 'all') === k}">${t(label)}</button>`)
           .join('')}</div>
-        <div class="grid-2">
-          <label class="field small">${t('ตั้งแต่วันที่')}<input type="date" id="${idPrefix}-from" value="${f.from ?? ''}"></label>
-          <label class="field small">${t('ถึงวันที่')}<input type="date" id="${idPrefix}-to" value="${f.to ?? ''}"></label>
-        </div>
+        <details class="date-range" ${f.from || f.to ? 'open' : ''}>
+          <summary>${icon('clock')} ${t('เลือกช่วงวันที่')}</summary>
+          <div class="grid-2">
+            <label class="field small">${t('ตั้งแต่วันที่')}<input type="date" id="${idPrefix}-from" value="${f.from ?? ''}"></label>
+            <label class="field small">${t('ถึงวันที่')}<input type="date" id="${idPrefix}-to" value="${f.to ?? ''}"></label>
+          </div>
+        </details>
       </div>`;
     },
     bind(root, f, idPrefix, onChange) {
@@ -5164,17 +5421,50 @@
     async mount(root) {
       await Stats.load();
       if (route() !== 'players') return;
-      const players = Stats.players();
-      $('#players-body', root).innerHTML = players.length
-        ? `<ol class="board-list">${players
+      this.players = Stats.players();
+      this.shown = RK_PAGE;
+      this.q = '';
+      const body = $('#players-body', root);
+      if (!this.players.length) {
+        body.innerHTML = `<div class="panel"><p class="muted">${t('ยังไม่มีผู้เล่น')}</p></div>`;
+        return;
+      }
+      const mine = Views.ranking.mine();
+      const me = this.players.findIndex((p) => mine.has(Stats.who(p)));
+      body.innerHTML = `
+        ${me >= 0 ? `<div class="rk-me-bar"><span class="rk-rank num">${me + 1}<small>/${this.players.length}</small></span><span class="nm"><b>${t('คุณ')} · ${starName(this.players[me])}</b><small>${t('{n} เกม', { n: this.players[me].games })}</small></span></div>` : ''}
+        ${this.players.length > 10 ? `<input type="search" id="pl-q" class="rk-q" autocomplete="off" placeholder="${t('ค้นหาชื่อ ({n} คน)', { n: this.players.length })}">` : ''}
+        <div id="pl-list"></div>
+        <p class="muted small">${t('เรียงตามคะแนนสูงสุดของแต่ละคน (ทุกโหมดรวมกัน) แตะชื่อเพื่อดูเกมที่ดีที่สุด')}</p>`;
+      $('#pl-q', root)?.addEventListener('input', (ev) => {
+        this.q = ev.target.value;
+        this.draw(root);
+      });
+      body.addEventListener('click', (ev) => {
+        if (!ev.target.closest('#pl-more')) return;
+        this.shown += RK_PAGE;
+        this.draw(root);
+      });
+      this.draw(root);
+    },
+    draw(root) {
+      const q = (this.q ?? '').trim().toLowerCase();
+      const mine = Views.ranking.mine();
+      const rows = this.players.map((p, i) => ({ p, i })).filter(({ p }) => !q || playerName(p.name ?? '').toLowerCase().includes(q));
+      const shown = rows.slice(0, q ? RK_PAGE : this.shown);
+      $('#pl-list', root).innerHTML = shown.length
+        ? `<ol class="board-list">${shown
             .map(
-              (p, i) => `<li><a href="#game/${p.best.id}">${rankChip(i + 1)}
+              ({ p, i }) => `<li class="${mine.has(Stats.who(p)) ? 'me' : ''}"><a href="#game/${p.best.id}">${rankChip(i + 1)}
                 <span class="nm">${starName(p)}<small>${t('{n} เกม', { n: p.games })} · ${t('แม่น {n}%', { n: p.shots ? Math.round((p.hits / p.shots) * 100) : 0 })}${p.wins ? ` · ${t('ชนะ {n}', { n: p.wins })}` : ''}</small></span>
                 <span class="num pts">${Stats.value(p.best)}</span></a></li>`,
             )
-            .join('')}</ol>
-           <p class="muted small">${t('เรียงตามคะแนนสูงสุดของแต่ละคน (ทุกโหมดรวมกัน) แตะชื่อเพื่อดูเกมที่ดีที่สุด')}</p>`
-        : `<div class="panel"><p class="muted">${t('ยังไม่มีผู้เล่น')}</p></div>`;
+            .join('')}</ol>${
+            !q && rows.length > shown.length
+              ? `<button class="btn ghost block" type="button" id="pl-more">${t('ดูเพิ่มอีก {n} คน', { n: Math.min(RK_PAGE, rows.length - shown.length) })}</button>`
+              : ''
+          }`
+        : `<p class="muted center">${t('ไม่พบชื่อนี้')}</p>`;
     },
   };
 
@@ -5687,10 +5977,10 @@
       ZONES.forEach((z, zi) => {
         const y = 1090 + zi * 40;
         text(t(z), 72, y + 22, '600 28px', '#c9d3da');
-        box(230, y, 640, 22, 11, 'rgba(255,255,255,0.08)');
-        const w = (Math.max(0, p.zone_points[zi]) / maxPts) * 640;
+        box(230, y, 520, 22, 11, 'rgba(255,255,255,0.08)');
+        const w = (Math.max(0, p.zone_points[zi]) / maxPts) * 520;
         if (w > 0) box(230, y, w, 22, 11, '#7cff4f');
-        text(`${p.zone_hits[zi]} · ${p.zone_points[zi]}`, 1008, y + 22, '600 28px', '#ffffff', 'right');
+        text(`${t('{n} นัด', { n: p.zone_hits[zi] })} · ${p.zone_points[zi]} ${t('แต้ม')}`, 1008, y + 22, '600 28px', '#ffffff', 'right');
       });
     } else {
       g.players.forEach((p, i) => {

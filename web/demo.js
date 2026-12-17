@@ -1324,6 +1324,16 @@
         charged: true, pay: id % 3 === 0 ? 'cash' : 'transfer', trial: false, price: price * players.length,
       });
     }
+    // ?demo&many=2000: that many more players this week, to try the long boards.
+    const many = Math.min(5000, Number(new URLSearchParams(location.search).get('many')) || 0);
+    for (let k = 0; k < many; k++) {
+      const p = player(`${window.I18N?.lang === 'en' ? 'Player' : 'ผู้เล่น'} ${k + 1}`, 60, 1);
+      Object.assign(p, { gun: 'AR GBB', price: 150 });
+      games.push({
+        id: games.length + 1, ts: Date.now() - rnd(1, 3000) * 60000, mode: 'solo', difficulty: 'normal', duration_s: 60,
+        ended: 'finished', winner: -1, players: [p], charged: true, pay: 'cash', trial: false, price: 150,
+      });
+    }
     return games;
   }
 
