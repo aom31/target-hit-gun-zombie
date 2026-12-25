@@ -63,6 +63,25 @@ void test_old_and_new_heartbeats_are_accepted() {
   TEST_ASSERT_FALSE(decodeHeartbeat(raw, kOld - 1, got));
 }
 
+void test_old_and_new_ota_reports_are_accepted() {
+  OtaStatusMsg sent = {};
+  fillHeader(sent.h, MsgType::OtaStatus, 1, 3);
+  sent.state = OtaState::Failed;
+  sent.error = OtaError::Http;
+  sent.detail = -11;
+  const uint8_t* raw = reinterpret_cast<const uint8_t*>(&sent);
+  constexpr size_t kOld = sizeof(OtaStatusMsg) - sizeof(int16_t);
+  OtaStatusMsg got;
+  TEST_ASSERT_TRUE(decodeOtaStatus(raw, kOld, got));
+  TEST_ASSERT_TRUE(got.error == OtaError::Http);
+  TEST_ASSERT_EQUAL_INT16(0, got.detail);
+  TEST_ASSERT_TRUE(decodeOtaStatus(raw, sizeof(sent), got));
+  TEST_ASSERT_EQUAL_INT16(-11, got.detail);
+  TEST_ASSERT_FALSE(decodeOtaStatus(raw, kOld - 1, got));
+  // A hub from before `detail` reads the start of the longer report as it always did.
+  TEST_ASSERT_EQUAL_UINT32(sizeof(Header) + 3, kOld);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_old_hello_without_build_is_build_zero);
@@ -70,5 +89,6 @@ int main() {
   RUN_TEST(test_truncated_hello_is_rejected);
   RUN_TEST(test_ota_messages_fit_a_frame_and_need_ack);
   RUN_TEST(test_old_and_new_heartbeats_are_accepted);
+  RUN_TEST(test_old_and_new_ota_reports_are_accepted);
   return UNITY_END();
 }

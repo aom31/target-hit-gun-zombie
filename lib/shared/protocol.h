@@ -173,7 +173,11 @@ struct OtaStatusMsg {
   OtaState state;
   uint8_t percent;
   OtaError error;
+  // Added later, only for finding out what went wrong (see decodeOtaStatus): an HTTP
+  // status or negative HTTPClient error, or kOtaDetailWifi + the Wi-Fi disconnect reason.
+  int16_t detail;
 };
+constexpr int16_t kOtaDetailWifi = 1000;
 
 struct CommandMsg {
   Header h;
@@ -245,6 +249,15 @@ inline bool decodeHeartbeat(const uint8_t* data, size_t len, HeartbeatMsg& out) 
   if (data == nullptr || len < kOldSize) return false;
   out = HeartbeatMsg{};
   std::memcpy(&out, data, len < sizeof(HeartbeatMsg) ? kOldSize : sizeof(HeartbeatMsg));
+  return true;
+}
+
+// An update report from firmware without `detail`: it reads as 0.
+inline bool decodeOtaStatus(const uint8_t* data, size_t len, OtaStatusMsg& out) {
+  constexpr size_t kOldSize = sizeof(OtaStatusMsg) - sizeof(int16_t);
+  if (data == nullptr || len < kOldSize) return false;
+  out = OtaStatusMsg{};
+  std::memcpy(&out, data, len < sizeof(OtaStatusMsg) ? kOldSize : sizeof(OtaStatusMsg));
   return true;
 }
 

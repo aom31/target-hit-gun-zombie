@@ -86,9 +86,9 @@ void NodeLink::hopChannel(uint32_t nowMs) {
   const bool searching = !paired_ ? (nowMs - searchStartedMs_ > kHopDwellMs)
                                   : (static_cast<int32_t>(nowMs - lastHeard()) > static_cast<int32_t>(kSearchAfterLossMs));
   if (!searching || nowMs - lastHopMs_ < kHopDwellMs) return;
-  // Joined to the hub's Wi-Fi (downloading an update): the radio is on the hub's
-  // channel by definition, and a hop would cut the download.
-  if (WiFi.status() == WL_CONNECTED) return;
+  // Joining or joined to the hub's Wi-Fi (an update): the radio is on the hub's channel
+  // already, and a hop would fail the join or cut the download.
+  if (holdChannel_) return;
   lastHopMs_ = nowMs;
   setChannel(static_cast<uint8_t>(channel_ % kMaxChannel + 1));
 }
@@ -117,7 +117,7 @@ void NodeLink::handleFrame(const RxFrame& f, uint32_t nowMs) {
     if (decode(f.data, f.len, b)) {
       // Channels overlap: a node one or two channels off still catches some beacons,
       // so it stopped hopping yet lost most of its heartbeats. Go where the hub says.
-      if (b.channel >= 1 && b.channel <= kMaxChannel && b.channel != channel_) setChannel(b.channel);
+      if (b.channel >= 1 && b.channel <= kMaxChannel && b.channel != channel_ && !holdChannel_) setChannel(b.channel);
       // The hub's clock went back: it restarted and has forgotten us. Say Hello again,
       // or the hub only knows us from heartbeats (no firmware details).
       if (helloAcked_ && b.hubTimeMs + kHubRestartSlackMs < lastHubTimeMs_) {
@@ -267,13 +267,14 @@ void NodeLink::sendHit(const sensing::Detection& d, uint32_t detectedAgoMs, uint
   queueReliable(&m, sizeof(m), MsgType::Hit, m.h.seq, nowMs - detectedAgoMs, nowMs);
 }
 
-void NodeLink::sendOtaStatus(OtaState state, uint8_t percent, OtaError error) {
+void NodeLink::sendOtaStatus(OtaState state, uint8_t percent, OtaError error, int16_t detail) {
   if (!paired_) return;
   OtaStatusMsg m;
   fillHeader(m.h, MsgType::OtaStatus, nodeId_, nextSeq());
   m.state = state;
   m.percent = percent;
   m.error = error;
+  m.detail = detail;
   esp_now_send(hubMac_, reinterpret_cast<const uint8_t*>(&m), sizeof(m));
 }
 

@@ -34,6 +34,14 @@ bool SensorTask::begin(const std::array<uint8_t, kZoneCount>& pins, const sensin
   return esp_timer_start_periodic(timer_, kFramePeriodUs) == ESP_OK;
 }
 
+void SensorTask::pause() {
+  if (timer_ != nullptr) esp_timer_stop(timer_);
+}
+
+void SensorTask::resume() {
+  if (timer_ != nullptr) esp_timer_start_periodic(timer_, kFramePeriodUs);
+}
+
 void SensorTask::configure(const sensing::ArbiterConfig& cfg) {
   portENTER_CRITICAL(&mux_);
   pendingConfig_ = cfg;

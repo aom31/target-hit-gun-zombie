@@ -37,6 +37,10 @@ class SensorTask {
   void requestCalibration() { calibrationRequested_.store(true); }
   void guardFor(uint32_t us) { guardUntilUs_.store(static_cast<uint32_t>(esp_timer_get_time()) + us); }
 
+  // Stops sampling (frees most of core 1 while an update runs) and starts it again.
+  void pause();
+  void resume();
+
   bool nextDetection(sensing::Detection& out) { return xQueueReceive(queue_, &out, 0) == pdTRUE; }
   SensorStats stats() const;
 

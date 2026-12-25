@@ -55,6 +55,8 @@ LedColor ZoneLeds::zoneColor(uint8_t zone, uint32_t nowMs) const {
   switch (overlay_) {
     case Overlay::Boot:
       return bootColor_;
+    case Overlay::Updating:
+      return zone == 0 ? LedColor::Magenta : LedColor::Off;
     case Overlay::Searching:
       return zone == 0 && blinkOn(nowMs, 1000) ? LedColor::Cyan : LedColor::Off;
     case Overlay::LinkLost:
