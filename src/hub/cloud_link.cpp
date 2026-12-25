@@ -555,6 +555,16 @@ void CloudLink::run() {
       // before they expire, so signing in again won't help and only burns RAM on TLS:
       // keep the token, close the connection to free its memory, and retry rarely.
       tls.stop();
+      {
+        // One refused path fails the whole PATCH. Incidents need the newest rules: if those
+        // are not published yet, drop the incidents rather than hold up the live view.
+        Lock l(mutex_);
+        paths_.erase(std::remove_if(paths_.begin(), paths_.end(),
+                                    [](const std::pair<String, String>& p) {
+                                      return p.first.startsWith("admin/incidents/");
+                                    }),
+                     paths_.end());
+      }
       setError(String("Firebase ไม่ให้เขียน (HTTP ") + code +
                ") ตรวจว่าใส่ /roles/<UID ของ hub> = \"hub\" และตั้ง rules ตาม firebase/database.rules.json แล้ว"
                " · จะลองใหม่ทุก 1 นาที");

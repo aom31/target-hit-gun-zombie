@@ -33,6 +33,8 @@ struct NodeStatus {
   std::array<uint16_t, kZoneCount> baseline{};
   std::array<uint16_t, kZoneCount> noise{};
   std::array<uint16_t, kZoneCount> threshold{};
+  std::array<uint16_t, kZoneCount> weakCount{};  // strikes below the threshold, since the node started
+  std::array<uint16_t, kZoneCount> weakPeak{};
   std::array<LedSteady, kZoneCount> desired{};
   std::array<uint8_t, kZoneCount> mismatches{};
 };

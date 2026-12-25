@@ -51,10 +51,12 @@ void fillHeartbeat(proto::HeartbeatMsg& m) {
     m.baseline[z] = s.baseline[z];
     m.noise[z] = s.noise[z];
     m.threshold[z] = settings.threshold[z];
+    m.weakCount[z] = s.weakCount[z];
+    m.weakPeak[z] = s.weakPeak[z];
     m.ledState[z] = leds.steady()[z].packed();
   }
   m.flags = static_cast<uint8_t>((s.tuning ? proto::kFlagTuning : 0) | (s.calibrated ? proto::kFlagCalibrated : 0) |
-                                 (configured ? proto::kFlagConfigured : 0));
+                                 (configured ? proto::kFlagConfigured : 0) | proto::kFlagWeakStats);
   m.hitCount = s.detections;
 }
 

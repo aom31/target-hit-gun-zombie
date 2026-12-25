@@ -8,6 +8,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+#include <array>
+#include <deque>
 #include <vector>
 
 #include "cloud_link.h"
@@ -16,12 +18,14 @@
 #include "history_store.h"
 #include "hub_link.h"
 #include "hub_settings.h"
+#include "incident_log.h"
 #include "link_log.h"
 #include "member_store.h"
 #include "orders.h"
 #include "ota_manager.h"
 #include "node_registry.h"
 #include "sd_archive.h"
+#include "sensor_health.h"
 #include "status_lights.h"
 #include "web_server.h"
 
@@ -106,6 +110,18 @@ class App : public game::GameListener {
   void nodeLeds(uint8_t node, uint8_t zoneMask, const LedSteady& steady, LedColor flash = LedColor::Off,
                 uint16_t flashMs = 0);
   void setTuning(uint8_t node, bool on);
+  // A node tuning (or not) against the hub's wish: put it right. A node left in tuning
+  // mode reports shots as readings, so nothing a player hits scores.
+  void reconcileTuning(uint8_t node, bool nodeTuning, uint32_t nowMs);
+
+  // Remote diagnosis: sensor health, the latest shots, and incidents for /admin/incidents.
+  void noteShot(uint8_t node, uint8_t zone, const uint16_t* peaks, bool tuning, uint32_t nowMs);
+  void feedHealth(uint8_t node, uint32_t nowMs);
+  void watchHealth(uint32_t nowMs);  // once a second: reports what changed
+  void forgetHealth(uint8_t node);   // its settings or calibration changed
+  String shotsJson(uint32_t nowMs) const;
+  // Before a remote change: kept in the command's log entry so the page can undo it.
+  void keepPrevious(uint32_t client, uint8_t node);
 
   // Crosstalk calibration.
   void startCrosstalk(uint32_t client, uint8_t node, uint8_t shots);
@@ -153,6 +169,30 @@ class App : public game::GameListener {
   uint32_t nextOrderId_ = 1;
   uint32_t lastOrderSweepMs_ = 0;
   uint8_t tuningMask_ = 0;  // bit n = node n in live tuning mode
+  std::array<uint32_t, kLaneCount> tuneWrongSinceMs_{};  // 0 = the node agrees with tuningMask_
+  uint8_t tuneReported_ = 0;       // bit n = this episode is in the incident log
+  uint32_t remoteTuneOffAtMs_ = 0; // tuning started from the public site ends by itself; 0 = none
+  diag::SensorHealth health_;
+  IncidentLog incidents_;
+  bool bootReported_ = false;
+  uint32_t lastHealthMs_ = 0;
+  uint32_t lastActiveMs_ = 0;      // last tick with a game on
+  bool everActive_ = false;
+  struct Down {
+    bool down = false;
+    uint32_t atMs = 0;
+    uint32_t backMs = 0;
+  };
+  std::array<Down, kLaneCount> down_{};
+  struct Shot {
+    uint32_t atMs = 0;
+    uint8_t node = 0, zone = 0;
+    bool tuning = false, game = false;
+    std::array<uint16_t, kZoneCount> peaks{};
+  };
+  static constexpr size_t kMaxShots = 20;
+  std::deque<Shot> shots_;         // newest last
+  uint32_t shotSeq_ = 0;
   bool storageOk_ = true;
   bool radioOk_ = true;
   uint32_t lastBroadcastRev_ = 0;
@@ -168,6 +208,7 @@ class App : public game::GameListener {
   bool interrupted_ = false;       // the game in progress was paused by a mannequin dropping
   const char* pauseReason_ = nullptr;  // why staff paused it, for the screens: "gun" or "ammo"
   bool restarting_ = false;        // the game being saved now is stopped for a restart
+  String cloudPrev_;               // what the running cloud command replaced (JSON)
   std::vector<String> cloudReplies_;  // what the running cloud command replied
   // The last errors phones on the range were sent, newest last. /admin/log only holds
   // commands sent from the public site, so a problem at the shop shows up only here.

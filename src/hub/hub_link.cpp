@@ -115,7 +115,7 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
     }
     case MsgType::Heartbeat: {
       HeartbeatMsg m;
-      if (decode(f.data, f.len, m) && handlers_.onHeartbeat) handlers_.onHeartbeat(h.nodeId, m, f.rssi);
+      if (decodeHeartbeat(f.data, f.len, m) && handlers_.onHeartbeat) handlers_.onHeartbeat(h.nodeId, m, f.rssi);
       break;
     }
     case MsgType::Peaks: {

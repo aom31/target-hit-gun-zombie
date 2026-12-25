@@ -18,6 +18,8 @@ struct SensorStats {
   std::array<uint16_t, kZoneCount> baseline{};
   std::array<uint16_t, kZoneCount> noise{};
   std::array<uint16_t, kZoneCount> trigger{};
+  std::array<uint16_t, kZoneCount> weakCount{};
+  std::array<uint16_t, kZoneCount> weakPeak{};
   bool calibrated = false;
   bool tuning = false;
   uint32_t detections = 0;

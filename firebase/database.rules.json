@@ -44,6 +44,13 @@
           ".validate": "!newData.exists() || (newData.child('t').isString() && newData.child('t').val().length <= 24 && newData.child('at').val() === now)"
         }
       },
+      "incidents": {
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin' && !newData.exists()",
+        "$slot": {
+          ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'hub'",
+          ".validate": "$slot.matches(/^i[0-9]{3}$/) && newData.hasChildren(['kind', 'at'])"
+        }
+      },
       "log": {
         ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'hub') && !newData.exists()",
         "$cmd": {

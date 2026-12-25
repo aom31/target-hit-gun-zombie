@@ -47,6 +47,8 @@ uint8_t NodeRegistry::onHeartbeat(uint8_t nodeId, const proto::HeartbeatMsg& m, 
     n.baseline[z] = m.baseline[z];
     n.noise[z] = m.noise[z];
     n.threshold[z] = m.threshold[z];
+    n.weakCount[z] = m.weakCount[z];
+    n.weakPeak[z] = m.weakPeak[z];
     const LedSteady reported = LedSteady::fromPacked(m.ledState[z]);
     if (reported.sameLook(n.desired[z])) {
       n.mismatches[z] = 0;

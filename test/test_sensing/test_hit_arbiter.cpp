@@ -155,6 +155,51 @@ void test_baseline_follows_slow_drift() {
   TEST_ASSERT_UINT16_WITHIN(5, kRest + 100, arb->baseline(0));
 }
 
+// A strike below the threshold is no hit, but it is counted on its zone, once.
+void test_weak_strike_is_counted_not_scored() {
+  calibrate();
+  TEST_ASSERT_EQUAL(0, strike(2, 200, 60));
+  feed(rest(), 400);
+  TEST_ASSERT_EQUAL_UINT16(1, arb->weakCount(2));
+  TEST_ASSERT_TRUE(arb->weakPeak(2) >= 190);
+  TEST_ASSERT_EQUAL(0, strike(2, 200, 60));
+  feed(rest(), 400);
+  TEST_ASSERT_EQUAL_UINT16(2, arb->weakCount(2));
+  for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
+    if (ch != 2) TEST_ASSERT_EQUAL_UINT16(0, arb->weakCount(ch));
+  }
+}
+
+// A real hit that builds up slowly and rings on afterwards leaves no weak strikes.
+void test_real_hit_is_not_a_weak_strike() {
+  calibrate();
+  int hits = 0;
+  for (int i = 1; i <= 10; ++i) {
+    Frame f = rest();
+    f[1] = static_cast<uint16_t>(kRest + 100 * i);
+    hits += feed(f, 1);
+  }
+  for (int i = 400; i > 0; --i) {
+    Frame f = rest();
+    f[1] = static_cast<uint16_t>(kRest + i * 2);
+    f[3] = static_cast<uint16_t>(kRest + i / 2);
+    hits += feed(f, 1);
+  }
+  feed(rest(), 400);
+  TEST_ASSERT_TRUE(hits >= 1);
+  for (uint8_t ch = 0; ch < kZoneCount; ++ch) TEST_ASSERT_EQUAL_UINT16(0, arb->weakCount(ch));
+}
+
+void test_quiet_input_has_no_weak_strikes() {
+  calibrate();
+  for (int i = 0; i < 20000; ++i) {
+    Frame f = rest();
+    for (uint8_t ch = 0; ch < kZoneCount; ++ch) f[ch] = static_cast<uint16_t>(kRest + (i * 7 + ch * 3) % 9);
+    feed(f, 1);
+  }
+  for (uint8_t ch = 0; ch < kZoneCount; ++ch) TEST_ASSERT_EQUAL_UINT16(0, arb->weakCount(ch));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_calibration_sets_baseline);
@@ -168,5 +213,8 @@ int main(int, char**) {
   RUN_TEST(test_guard_window_suppresses_led_glitch);
   RUN_TEST(test_tuning_mode_triggers_near_noise_floor);
   RUN_TEST(test_baseline_follows_slow_drift);
+  RUN_TEST(test_weak_strike_is_counted_not_scored);
+  RUN_TEST(test_real_hit_is_not_a_weak_strike);
+  RUN_TEST(test_quiet_input_has_no_weak_strikes);
   return UNITY_END();
 }

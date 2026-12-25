@@ -95,6 +95,8 @@ void SensorTask::publishStats() {
     s.baseline[ch] = arbiter_.baseline(ch);
     s.noise[ch] = arbiter_.noise(ch);
     s.trigger[ch] = arbiter_.trigger(ch);
+    s.weakCount[ch] = arbiter_.weakCount(ch);
+    s.weakPeak[ch] = arbiter_.weakPeak(ch);
   }
   s.calibrated = arbiter_.calibrated();
   s.tuning = arbiter_.tuning();

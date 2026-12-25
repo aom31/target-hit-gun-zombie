@@ -347,6 +347,10 @@ String nodesDetail(const NodeRegistry& nodes, const HubSettings& s) {
     o["calibrated"] = (n.flags & proto::kFlagCalibrated) != 0;
     array5(o, "baseline", n.baseline);
     array5(o, "noise", n.noise);
+    if (n.flags & proto::kFlagWeakStats) {
+      array5(o, "weak", n.weakCount);
+      array5(o, "weak_peak", n.weakPeak);
+    }
     array5(o, "threshold", s.nodes[nodeIdToLane(id)].threshold);
     o["zones_enabled"] = s.nodes[nodeIdToLane(id)].zonesEnabled;
   }
@@ -434,6 +438,37 @@ String ota(const OtaManager::Status& s) {
     o["updating"] = s.nodes[i].updating;
     o["percent"] = s.nodes[i].percent;
   }
+  return serialize(doc);
+}
+
+String sensorHealth(const diag::SensorHealth& h, const NodeRegistry& nodes) {
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  for (uint8_t id = 1; id <= kLaneCount; ++id) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = id;
+    o["weak_known"] = (nodes.node(id).flags & proto::kFlagWeakStats) != 0;
+    JsonArray zones = o["zones"].to<JsonArray>();
+    for (uint8_t z = 0; z < kZoneCount; ++z) {
+      const diag::ZoneHealth& s = h.zone(id, z);
+      JsonObject e = zones.add<JsonObject>();
+      e["state"] = diag::toString(s.state);
+      e["sure"] = s.sure;
+      e["hits"] = s.hits;
+      e["weak"] = s.weak;
+      e["unfelt"] = s.unfelt;
+      e["missed"] = s.missStreak;
+      e["idle"] = s.idleHits;
+    }
+  }
+  return serialize(doc);
+}
+
+String hardware(const HubSettings& s) {
+  JsonDocument all;
+  s.toJson(all.to<JsonObject>(), false);
+  JsonDocument doc;
+  doc.set(all["hardware"]);
   return serialize(doc);
 }
 

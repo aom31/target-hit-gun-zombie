@@ -46,11 +46,29 @@ void test_ota_messages_fit_a_frame_and_need_ack() {
   TEST_ASSERT_FALSE(requiresAck(MsgType::OtaStatus));
 }
 
+// A mannequin not updated yet sends a heartbeat without the weak-strike fields.
+void test_old_and_new_heartbeats_are_accepted() {
+  HeartbeatMsg sent = {};
+  fillHeader(sent.h, MsgType::Heartbeat, 1, 3);
+  sent.hitCount = 42;
+  sent.weakCount[4] = 7;
+  const uint8_t* raw = reinterpret_cast<const uint8_t*>(&sent);
+  constexpr size_t kOld = sizeof(HeartbeatMsg) - 2 * kZoneCount * sizeof(uint16_t);
+  HeartbeatMsg got;
+  TEST_ASSERT_TRUE(decodeHeartbeat(raw, kOld, got));
+  TEST_ASSERT_EQUAL_UINT32(42, got.hitCount);
+  TEST_ASSERT_EQUAL_UINT16(0, got.weakCount[4]);
+  TEST_ASSERT_TRUE(decodeHeartbeat(raw, sizeof(sent), got));
+  TEST_ASSERT_EQUAL_UINT16(7, got.weakCount[4]);
+  TEST_ASSERT_FALSE(decodeHeartbeat(raw, kOld - 1, got));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_old_hello_without_build_is_build_zero);
   RUN_TEST(test_new_hello_carries_build);
   RUN_TEST(test_truncated_hello_is_rejected);
   RUN_TEST(test_ota_messages_fit_a_frame_and_need_ack);
+  RUN_TEST(test_old_and_new_heartbeats_are_accepted);
   return UNITY_END();
 }
