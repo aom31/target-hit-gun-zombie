@@ -13,6 +13,7 @@ HubLink* HubLink::instance_ = nullptr;
 
 namespace {
 const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+constexpr uint32_t kBusyBeaconMs = 100;
 }
 
 bool HubLink::begin(uint8_t channel, RawSink sink, Handlers handlers) {
@@ -125,7 +126,7 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
     }
     case MsgType::OtaStatus: {
       OtaStatusMsg m;
-      if (decode(f.data, f.len, m) && handlers_.onOtaStatus) handlers_.onOtaStatus(h.nodeId, m);
+      if (decodeOtaStatus(f.data, f.len, m) && handlers_.onOtaStatus) handlers_.onOtaStatus(h.nodeId, m);
       break;
     }
     default:
@@ -134,7 +135,7 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
 }
 
 void HubLink::poll(uint32_t nowMs, uint8_t gameState) {
-  if (nowMs - lastBeaconMs_ >= kBeaconIntervalMs) {
+  if (nowMs - lastBeaconMs_ >= (busyBeacons_ ? kBusyBeaconMs : kBeaconIntervalMs)) {
     lastBeaconMs_ = nowMs;
     BeaconMsg b;
     fillHeader(b.h, MsgType::Beacon, kHubNodeId, nextSeq());

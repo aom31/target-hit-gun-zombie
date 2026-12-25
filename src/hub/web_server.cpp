@@ -10,7 +10,7 @@
 #include <memory>
 
 #include "history_store.h"
-#include "ota_manager.h"
+#include "node_image.h"
 #include "storage.h"
 #include "system_config.h"
 #include "web_activity.h"
@@ -159,10 +159,7 @@ void WebServer::begin(SdArchive& archive, Callbacks callbacks) {
 
 void WebServer::addDataRoutes() {
   // Over-the-air update of the mannequins: they join the hub Wi-Fi and fetch this.
-  server_.on("/ota/node.bin", HTTP_GET, [](AsyncWebServerRequest* req) {
-    if (!storage::data().exists(OtaManager::kNodePath)) return req->send(404, "text/plain", "no update staged");
-    req->send(storage::data(), OtaManager::kNodePath, "application/octet-stream");
-  });
+  server_.on("/ota/node.bin", HTTP_GET, node_image::serve);
 
   server_.on("/history.jsonl", HTTP_GET, [](AsyncWebServerRequest* req) {
     sendLines(req, "text/plain; charset=utf-8", nullptr, String(), storage::data().open(HistoryStore::kPath, "r"),

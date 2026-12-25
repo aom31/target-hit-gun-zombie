@@ -64,7 +64,7 @@ legacy/              โค้ดรุ่นแรก
 | [lib/esp_node_io/mp3_player.cpp](lib/esp_node_io/mp3_player.cpp) | คุม DFPlayer Mini (เล่นเสียงตอนโดนยิง) |
 | [src/node/node_link.cpp](src/node/node_link.cpp) | หา hub จาก beacon (hop channel ถ้าจำเป็น) แล้วส่ง Hello, Hit (มี ack + retry) และ Heartbeat |
 | [src/node/node_settings.cpp](src/node/node_settings.cpp) | เก็บค่าจูนไว้ใน NVS โดยถือค่าจาก hub เป็นหลัก (hub ส่ง Config ทุกครั้งที่หุ่น join) |
-| [src/node/node_ota.cpp](src/node/node_ota.cpp) | OTA: เกาะ Wi-Fi ของ hub แล้วโหลด `node.bin` ลง A/B slot และเช็ค MD5 ถ้าบูตใหม่แล้วไม่ register กับ hub ทันเวลาจะ rollback |
+| [src/node/node_ota.cpp](src/node/node_ota.cpp) | OTA: เกาะ Wi-Fi ของ hub แล้วโหลด `node.bin` ลง A/B slot (สายขาดก็โหลดต่อจากจุดเดิม) และเช็ค MD5 ถ้าบูตใหม่แล้วไม่ register กับ hub ทันเวลาจะ rollback |
 | [lib/esp_node_io/node_pins.h](lib/esp_node_io/node_pins.h) | การต่อขาของหุ่น |
 
 ### 4.2 Hub: `src/hub/`
@@ -85,7 +85,8 @@ legacy/              โค้ดรุ่นแรก
 | [history_store.cpp](src/hub/history_store.cpp) | ประวัติ 300 เกมล่าสุดใน `/history.jsonl` บน flash |
 | [sd_archive.cpp](src/hub/sd_archive.cpp) | เก็บทุกเกมลง microSD (`/target-range/games.jsonl`) แบบ best-effort ใน task แยกบน core 0 |
 | [cloud_link.cpp](src/hub/cloud_link.cpp) | ส่งข้อมูลขึ้น Firebase Realtime DB ใน task `cloud` บน core 0 และหยุดชั่วคราวตอนมีมือถือกำลังโหลดหน้าเว็บ (ดู [web_activity.h](src/hub/web_activity.h)) |
-| [ota_manager.cpp](src/hub/ota_manager.cpp) | เช็ค manifest เป็นระยะ แล้วรอ admin กด Install (และต้องไม่มีเกมกำลังเล่น) โดยติดตั้งตามลำดับ หุ่น → firmware hub → web UI |
+| [ota_manager.cpp](src/hub/ota_manager.cpp) | เช็ค manifest เป็นระยะ แล้วรอ admin กด Install (และต้องไม่มีเกมกำลังเล่น) โดยติดตั้งตามลำดับ หุ่น → firmware hub → web UI หุ่นที่อัปเดตไม่ผ่านไม่ทำให้ส่วนอื่นหยุด สาเหตุเก็บใน `/ota-report.json` และส่งเข้าประวัติปัญหาหลังติดตั้งจบ |
+| [node_image.cpp](src/hub/node_image.cpp) | แจก `node.bin` ให้หุ่นจาก PSRAM และให้โหลดต่อจากจุดที่ขาดด้วย `?from=<byte>` |
 | [storage.cpp](src/hub/storage.cpp) | mount 2 พาร์ทิชัน LittleFS: `userdata` สำหรับ settings/history (ไม่โดนลบตอน `uploadfs`) และ `spiffs` สำหรับไฟล์เว็บ |
 | [status_lights.cpp](src/hub/status_lights.cpp) | ไฟ LED หน้ากล่อง: เขียว พร้อม, เหลือง รอ, แดง มีปัญหา |
 | [cloud_config.h](src/hub/cloud_config.h) | ค่า Firebase และ root CA ต้องตั้งให้ตรงกับ `web/cloud-config.js` |
@@ -121,6 +122,7 @@ section ใน `app.js`:
 - ข้อความที่เปลี่ยน state (Hello, Hit, Led, Config, Command) ต้องมี ack/retry และฝั่งรับตัดตัวซ้ำด้วยคู่ `(nodeId, seq)`
 - Beacon, Heartbeat และ Peaks ส่งแบบไม่ต้องรอ ack
 - Heartbeat มีจำนวนนัดที่เบากว่า threshold (`weakCount`, `weakPeak`) ต่อท้าย หุ่นรุ่นเก่าส่งมาแบบสั้น จึงต้องอ่านด้วย `decodeHeartbeat()`
+- **hub ใหม่ต้องคุยกับหุ่นรุ่นเก่าได้เสมอ** เพราะ hub อัปเดตได้แม้หุ่นอัปเดตไม่ผ่าน จึงเพิ่ม field ได้เฉพาะท้าย struct พร้อม decoder ที่รับแบบสั้น (`decodeHello`, `decodeHeartbeat`, `decodeOtaStatus`) และห้ามเปลี่ยน `kVersion` โดยไม่มีแผนย้าย
 - `kSystemId` ใน [system_config.h](lib/shared/system_config.h) ต้องตรงกันทั้ง hub และหุ่น (ถ้ามีสนามสองชุดใกล้กันให้ตั้งค่าต่างกัน)
 
 ### 4.5 ดูและแก้ปัญหาจากระยะไกล
@@ -131,6 +133,7 @@ section ใน `app.js`:
 |---|---|
 | [lib/diag/sensor_health.h](lib/diag/sensor_health.h) | เดาจากการยิงจริงว่าโซนไหน `weak`, `silent`, `noisy` หรือ `stuck` เกณฑ์ทั้งหมดอยู่ใน `HealthLimits` |
 | [src/hub/incident_log.h](src/hub/incident_log.h) | บันทึกปัญหาลง `/admin/incidents/i000`–`i199` แบบวนทับ และจำสิ่งที่รายงานแล้วใน `/diag.json` |
+| [lib/diag/ota_cause.h](lib/diag/ota_cause.h) | แยกสาเหตุที่อัปเดตหุ่นไม่สำเร็จ เช่น ไฟตก โปรแกรมค้าง WiFi เต็ม บันทึกทุกครั้งที่ลองเป็น `ota_node` และผลรวมเป็น `ota` |
 | `App::reconcileTuning` | ปิดโหมดจูนที่ค้างบนหุ่น เพราะระหว่างค้างจะยิงแล้วไม่นับคะแนน |
 | `cloudAllowed()` ใน [app.cpp](src/hub/app.cpp) | คำสั่งที่สั่งจากเว็บได้ ราคา กติกา PIN สมาชิก และ WiFi ทำได้เฉพาะบน WiFi สนาม |
 

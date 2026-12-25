@@ -188,6 +188,26 @@
     r && Array.isArray(r.count)
       ? { ...r, channel: num(r.channel), count: r.count.map(num), strongest: (r.strongest ?? []).map(num) }
       : null;
+  // Why updating a mannequin failed: keys from lib/diag/ota_cause.cpp.
+  const OTA_CAUSES = {
+    power_off: 'ไฟเข้าหุ่นขาด',
+    brownout: 'ไฟเลี้ยงหุ่นตก',
+    crash: 'โปรแกรมในหุ่นล้ม',
+    hang: 'โปรแกรมในหุ่นค้าง (watchdog)',
+    restarted: 'หุ่นรีสตาร์ทกลางทาง',
+    no_reply: 'หุ่นเงียบไปและไม่กลับมา',
+    stalled: 'สัญญาณขาดช่วง',
+    join: 'ต่อ WiFi ของ hub ไม่ได้',
+    ap_full: 'WiFi ของ hub เต็ม',
+    download: 'การส่งไฟล์ขาดกลางทาง',
+    flash_write: 'เขียนเฟิร์มแวร์ไม่สำเร็จ',
+    checksum: 'ไฟล์ที่ได้รับเสียหาย',
+    no_space: 'ไม่มีที่ว่าง ต้องเสียบสายแฟลช',
+    rolled_back: 'เฟิร์มแวร์ใหม่เริ่มไม่ผ่าน ย้อนกลับเวอร์ชันเดิม',
+    not_back: 'ติดตั้งแล้วแต่ไม่กลับมาออนไลน์',
+    too_slow: 'ใช้เวลานานเกินไป',
+  };
+
   // Why a mannequin lost the hub (hub: link_log.h). The hub sends a cause code; the
   // words and the fix live here. Unknown codes are dropped, never shown as given.
   const LINK_CAUSES = {
@@ -7639,6 +7659,26 @@
         const c = Object.hasOwn(LINK_CAUSES, e.cause ?? '') ? LINK_CAUSES[e.cause] : null;
         return { tag: c?.tag ?? 'warn', title: `${who} หลุด${e.down_s != null ? ` ${e.down_s} วิ` : ''}`, detail: [c?.label, e.rssi ? `สัญญาณ ${e.rssi} dBm` : ''].filter(Boolean).join(' · ') };
       }
+      if (e.kind === 'ota_node') {
+        const ok = e.cause === 'ok';
+        const why = Object.hasOwn(OTA_CAUSES, e.cause ?? '') ? OTA_CAUSES[e.cause] : String(e.cause ?? '');
+        const code = num(e.detail);
+        return {
+          tag: ok ? 'ok' : 'bad',
+          title: `${who} อัปเดต #${num(e.target)} ${ok ? 'สำเร็จ' : 'ไม่สำเร็จ'} (ครั้งที่ ${num(e.attempt)})`,
+          detail: [
+            ok ? '' : why,
+            ok ? '' : `ค้างที่ ${num(e.percent) ?? 0}%`,
+            e.rssi ? `สัญญาณ ${num(e.rssi)} dBm` : '',
+            `ต่อ WiFi hub ${num(e.clients) ?? 0} เครื่อง`,
+            code ? (code >= 1000 ? `WiFi reason ${code - 1000}` : `รหัส ${code}`) : '',
+          ].filter(Boolean).join(' · '),
+        };
+      }
+      if (e.kind === 'ota') {
+        const r = { ok: ['ok', 'ครบ'], partial: ['warn', 'แต่ยังเหลือหุ่น'], failed: ['bad', 'ไม่สำเร็จ'] }[e.result] ?? ['', ''];
+        return { tag: r[0], title: `ติดตั้ง #${num(e.target)} ${r[1]}`, detail: [`hub เดิม #${num(e.from)}`, e.left ? `หุ่นค้าง ${num(e.left)} ตัว` : '', e.error ?? ''].filter(Boolean).join(' · ') };
+      }
       if (e.kind === 'tuning_stuck') return { tag: 'bad', title: `${who} ค้างโหมดจูน`, detail: 'ยิงแล้วไม่นับคะแนนระหว่างค้าง · hub สั่งปิดให้แล้ว' };
       if (e.kind === 'hub_boot') return { tag: ['poweron', 'software'].includes(e.reset) ? '' : 'bad', title: 'hub เปิดเครื่อง', detail: `สาเหตุ ${e.reset}` };
       return { tag: '', title: String(e.kind), detail: '' };
@@ -8105,6 +8145,7 @@
           : `<span class="muted small">${o.wifi ? (o.phase === 'checking' ? 'กำลังตรวจ…' : 'ยังไม่ได้ตรวจเวอร์ชัน') : 'hub ยังไม่ได้ต่อ WiFi ร้าน ตรวจเวอร์ชันไม่ได้'}</span>`}
         ${o.step ? `<div class="stack-sm"><b class="small">${esc(o.step)}${working && o.percent ? ` ${o.percent}%` : ''}</b>${working ? `<div class="progress"><i style="width:${o.percent}%"></i></div>` : ''}</div>` : ''}
         ${o.rollback_build ? `<span class="small" style="color:var(--blood)">เฟิร์มแวร์ #${o.rollback_build} ถูกย้อนกลับอัตโนมัติ: ${esc(o.rollback_reason || '')}</span>` : ''}
+        ${working ? '' : o.nodes.filter((n) => n.failed).map((n) => `<span class="small" style="color:var(--blood)">หุ่น ${n.id} ยังเป็นเวอร์ชันเดิม: ${esc(n.failed.text)}${n.failed.percent ? ` · ค้างที่ ${n.failed.percent}%` : ''} · ลองแล้ว ${n.failed.attempts} ครั้ง · ยังเล่นได้ตามปกติ กดติดตั้งอีกครั้งเมื่อพร้อม</span>`).join('')}
         ${o.notice ? `<span class="small" style="color:var(--amber)">${esc(o.notice)}</span>` : ''}
         ${o.error ? `<span class="small" style="color:var(--blood)">${esc(o.error)}</span>` : ''}`;
       if (install) install.disabled = !o.supported || !needs || working || o.phase === 'checking' || gameActive();

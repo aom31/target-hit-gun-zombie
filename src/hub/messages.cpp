@@ -437,6 +437,13 @@ String ota(const OtaManager::Status& s) {
     o["build"] = s.nodes[i].build;
     o["updating"] = s.nodes[i].updating;
     o["percent"] = s.nodes[i].percent;
+    if (s.nodes[i].failed != diag::OtaCause::None) {
+      JsonObject f = o["failed"].to<JsonObject>();
+      f["cause"] = diag::toString(s.nodes[i].failed);
+      f["text"] = diag::describe(s.nodes[i].failed);
+      f["percent"] = s.nodes[i].failedPercent;
+      f["attempts"] = s.nodes[i].attempts;
+    }
   }
   return serialize(doc);
 }

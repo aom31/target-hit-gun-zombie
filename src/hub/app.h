@@ -145,6 +145,7 @@ class App : public game::GameListener {
   CloudLink cloud_;
   OtaManager ota_;
   uint32_t otaRev_ = 0;
+  uint8_t otaNode_ = 0;  // the mannequin being updated: its lights are dimmed
   uint32_t lastOtaMs_ = 0;
   HistoryStore history_;
   SdArchive archive_;

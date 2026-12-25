@@ -18,6 +18,7 @@ using namespace tr::game;
 
 namespace {
 
+constexpr uint8_t kOtaBrightness = 10;  // while a mannequin updates
 constexpr uint8_t kRadioQueueDepth = 32;
 constexpr uint8_t kWebQueueDepth = 12;
 constexpr uint32_t kTaskStack = 12288;
@@ -354,7 +355,21 @@ void App::tickOta(uint32_t nowMs) {
   ota_.confirmBoot(storageOk_, radioOk_, nowMs);
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     const NodeStatus& n = registry_.node(node);
-    ota_.setNode(node, n.online && !n.simulated, n.build);
+    ota_.setNode(node, n.online && !n.simulated, n.build, n.rssi);
+  }
+  // Dim the lights of the mannequin that is updating (its supply also feeds Wi-Fi and
+  // flash writes), and give the last one its brightness back. Before the job itself.
+  if (const uint8_t node = ota_.updatingNode(); node != otaNode_) {
+    const uint8_t before = otaNode_;
+    otaNode_ = node;
+    link_.setBusyBeacons(node != 0);
+    if (before != 0) pushConfig(before);
+    if (node != 0) pushConfig(node);
+  }
+  String incident;
+  while (ota_.takeIncident(incident)) {
+    JsonDocument e;
+    if (deserializeJson(e, incident) == DeserializationError::Ok) incidents_.add(cloud_, e, epochNow(nowMs));
   }
   // The install wants a mannequin updated: hand it the file details and our Wi-Fi.
   if (const uint8_t node = ota_.takeNodeRequest()) {
@@ -1455,6 +1470,7 @@ void App::onHello(uint8_t node, const proto::HelloMsg& m) {
   const bool known = before.everSeen && !before.simulated && before.helloSeen;
   linkLog_.onHello(node, m.resetReason, nowMs, before.online, known);
   registry_.onHello(node, m, nowMs);
+  ota_.onNodeHello(node, m.build, m.resetReason);
   welcome(node);
 }
 
@@ -1695,7 +1711,8 @@ void App::pushConfig(uint8_t node) {
   }
   c.lockoutMs = settings_.hardware.lockoutMs;
   c.arbiterWindowMs = settings_.hardware.arbiterWindowMs;
-  c.brightness = settings_.hardware.brightness;
+  c.brightness = node == otaNode_ ? std::min(settings_.hardware.brightness, kOtaBrightness)
+                                  : settings_.hardware.brightness;
   c.colorOrder = settings_.hardware.colorOrder;
   c.ledProtocol = settings_.hardware.ledProtocol;
   c.volume = settings_.hardware.volume;
