@@ -20,7 +20,7 @@ namespace tr::io {
 
 class ZoneLeds {
  public:
-  enum class Overlay : uint8_t { None, Searching, LinkLost, Identify, Boot };
+  enum class Overlay : uint8_t { None, Searching, LinkLost, Identify, Boot, Updating };
 
   bool begin(uint8_t pin, uint8_t pixelsPerZone, LedProtocol protocol);
   void configure(uint8_t brightness, ColorOrder order, LedProtocol protocol);

@@ -34,6 +34,10 @@ class HitArbiter {
   static constexpr uint16_t kTuneFloor = 25;   // minimum trigger level in tuning mode
   static constexpr uint8_t kTuneNoiseFactor = 4;
   static constexpr uint32_t kMaxSettleUs = 250000;
+  static constexpr uint16_t kWeakFloor = 40;       // a weak strike is at least this,
+  static constexpr uint8_t kWeakNoiseFactor = 8;   // this many times the noise,
+  static constexpr uint8_t kWeakThresholdDiv = 4;  // and a quarter of the threshold
+  static constexpr uint32_t kWeakQuietUs = 20000;  // quiet needed before the next one counts
 
   void configure(const ArbiterConfig& cfg) { cfg_ = cfg; }
   const ArbiterConfig& config() const { return cfg_; }
@@ -57,10 +61,18 @@ class HitArbiter {
   uint16_t noise(uint8_t ch) const { return static_cast<uint16_t>(noise_[ch] + 0.5f); }
   uint16_t trigger(uint8_t ch) const;
 
+  // Strikes that were felt but stayed below the threshold: never hits, only counted so
+  // a "shot but not scored" complaint can be told apart from a dead sensor.
+  uint16_t weakCount(uint8_t ch) const { return weakCount_[ch]; }
+  uint16_t weakPeak(uint8_t ch) const { return weakPeak_[ch]; }  // the latest one
+
  private:
   enum class Phase : uint8_t { Idle, Capture, Settle };
 
   static bool reached(uint32_t now, uint32_t t) { return static_cast<int32_t>(now - t) >= 0; }
+  uint16_t weakLevel(uint8_t ch) const;
+  void trackWeak(const std::array<uint16_t, kZoneCount>& delta, uint32_t nowUs);
+  void holdWeak(uint32_t untilUs);
   void adapt(const std::array<uint16_t, kZoneCount>& raw, const std::array<uint16_t, kZoneCount>& delta);
 
   ArbiterConfig cfg_;
@@ -78,6 +90,15 @@ class HitArbiter {
   uint32_t detectedAtUs_ = 0;
   uint32_t guardUntilUs_ = 0;
   uint8_t quietFrames_ = 0;
+
+  // Weak strikes: bookkeeping only, never read by the hit decision above.
+  std::array<uint16_t, kZoneCount> weakCount_{};
+  std::array<uint16_t, kZoneCount> weakPeak_{};
+  std::array<uint16_t, kZoneCount> weakPeaks_{};  // of the one being captured
+  bool weakActive_ = false;
+  bool weakHeld_ = false;
+  uint32_t weakEndsUs_ = 0;
+  uint32_t weakHoldUs_ = 0;
 };
 
 }  // namespace tr::sensing

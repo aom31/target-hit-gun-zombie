@@ -15,6 +15,7 @@
 #include "member_store.h"
 #include "orders.h"
 #include "ota_manager.h"
+#include "sensor_health.h"
 #include "sd_archive.h"
 #include "storage.h"
 
@@ -51,6 +52,10 @@ String nodesDetail(const NodeRegistry& nodes, const HubSettings& s);
 String linkLog(const LinkLog& log, uint32_t nowMs, int64_t epochOffsetMs);
 String peaks(uint8_t nodeId, uint8_t zone, const uint16_t* peaks, bool fromHit);
 String crosstalk(const CrosstalkTest& t, const CrosstalkReport* report);
+// Which piezos look broken and why (sensor_health.h), for developers.
+String sensorHealth(const diag::SensorHealth& h, const NodeRegistry& nodes);
+// The hardware section alone (no Wi-Fi password in it, unlike settings()).
+String hardware(const HubSettings& s);
 String settings(const HubSettings& s);
 // Over-the-air update: versions, what is happening, the last problem (admins only).
 String ota(const OtaManager::Status& s);

@@ -46,6 +46,9 @@ class HubLink {
   // The radio moved channel (it follows the shop router): beacons carry the new one.
   // 0 = not sure right now: the mannequins keep the channel they are on.
   void setChannel(uint8_t channel) { channel_ = channel; }
+  // A mannequin is updating: beacons go out much more often, because one that hears none
+  // for 5 s goes looking on other channels, which cuts its download.
+  void setBusyBeacons(bool on) { busyBeacons_ = on; }
   void handleFrame(const RawFrame& f, uint32_t nowMs);
   void poll(uint32_t nowMs, uint8_t gameState);
 
@@ -92,6 +95,7 @@ class HubLink {
   uint32_t orderCounter_ = 0;
   uint16_t seq_ = 0;
   uint32_t lastBeaconMs_ = 0;
+  bool busyBeacons_ = false;
 };
 
 }  // namespace tr::hub

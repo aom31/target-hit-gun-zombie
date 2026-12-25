@@ -4,6 +4,8 @@
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 
+#include <algorithm>
+
 #include "mp3_player.h"
 #include "node_link.h"
 #include "node_ota.h"
@@ -20,6 +22,8 @@ constexpr uint32_t kLedGuardUs = 3000;       // ignore piezo input right after t
 constexpr uint32_t kCalibrationWaitMs = 2000;
 constexpr uint32_t kIdentifyMs = 3000;
 constexpr uint32_t kWatchdogS = 5;
+constexpr uint32_t kOtaWatchdogS = 30;       // an update waits on the network for longer
+constexpr uint8_t kOtaBrightness = 10;
 constexpr uint32_t kSelfTestStepMs = 300;
 
 node::NodeSettings settings;
@@ -51,10 +55,12 @@ void fillHeartbeat(proto::HeartbeatMsg& m) {
     m.baseline[z] = s.baseline[z];
     m.noise[z] = s.noise[z];
     m.threshold[z] = settings.threshold[z];
+    m.weakCount[z] = s.weakCount[z];
+    m.weakPeak[z] = s.weakPeak[z];
     m.ledState[z] = leds.steady()[z].packed();
   }
   m.flags = static_cast<uint8_t>((s.tuning ? proto::kFlagTuning : 0) | (s.calibrated ? proto::kFlagCalibrated : 0) |
-                                 (configured ? proto::kFlagConfigured : 0));
+                                 (configured ? proto::kFlagConfigured : 0) | proto::kFlagWeakStats);
   m.hitCount = s.detections;
 }
 
@@ -94,15 +100,28 @@ void ledSelfTest() {
   leds.render(millis());
 }
 
-// Runs an update the hub asked for. Every zone shows magenta while it runs.
+void setWatchdog(uint32_t seconds) {
+  esp_task_wdt_config_t wdt = {};
+  wdt.timeout_ms = seconds * 1000;
+  wdt.trigger_panic = true;
+  esp_task_wdt_reconfigure(&wdt);
+}
+
+// Runs an update the hub asked for. One zone shows a dim magenta while it runs: Wi-Fi
+// and flash writes already load the supply, so the lights and the piezo sampling
+// (2 kHz on this same core) step aside.
 void runOta() {
   otaRequested = false;
   Serial.printf("# OTA: updating from the hub (%lu bytes)\n", static_cast<unsigned long>(otaJob.size));
-  leds.setOverlay(io::ZoneLeds::Overlay::Boot);
-  leds.setBootColor(LedColor::Magenta);
+  static_assert(kOtaWatchdogS * 1000 > 2 * node::ota::kMaxBlockMs, "the watchdog would cut a slow download");
+  setWatchdog(kOtaWatchdogS);
+  sensor.pause();
+  radio.holdChannel(true);
+  leds.configure(std::min(settings.brightness, kOtaBrightness), settings.colorOrder, settings.ledProtocol);
+  leds.setOverlay(io::ZoneLeds::Overlay::Updating);
   uint32_t lastSentMs = 0;
   uint8_t lastPct = 255;
-  const proto::OtaError err = node::ota::run(otaJob, [&](proto::OtaState state, uint8_t pct) {
+  const node::ota::Failure failure = node::ota::run(otaJob, [&](proto::OtaState state, uint8_t pct) {
     const uint32_t nowMs = millis();
     radio.poll(nowMs);  // keep heartbeats going so the hub keeps us listed
     leds.render(nowMs);
@@ -113,12 +132,18 @@ void runOta() {
     }
   });
   // Only failures get here: success restarts the board.
-  Serial.printf("# OTA failed, error %u; still running the old firmware\n", static_cast<unsigned>(err));
+  Serial.printf("# OTA failed, error %u (%d); still running the old firmware\n", static_cast<unsigned>(failure.error),
+                failure.detail);
   for (uint8_t i = 0; i < 3; ++i) {
-    radio.sendOtaStatus(proto::OtaState::Failed, 0, err);
+    radio.sendOtaStatus(proto::OtaState::Failed, 0, failure.error, failure.detail);
     delay(50);
   }
   leds.setOverlay(io::ZoneLeds::Overlay::None);
+  applyHardwareSettings();
+  radio.holdChannel(false);
+  sensor.resume();
+  esp_task_wdt_reset();
+  setWatchdog(kWatchdogS);
 }
 
 void updateOverlay(uint32_t nowMs) {
@@ -189,10 +214,7 @@ void setup() {
   h.fillHeartbeat = fillHeartbeat;
   if (!radio.begin(nodeId, h)) Serial.println("# ESP-NOW init failed");
 
-  esp_task_wdt_config_t wdt = {};
-  wdt.timeout_ms = kWatchdogS * 1000;
-  wdt.trigger_panic = true;
-  esp_task_wdt_reconfigure(&wdt);
+  setWatchdog(kWatchdogS);
   esp_task_wdt_add(nullptr);
   Serial.println("# ready");
 }
