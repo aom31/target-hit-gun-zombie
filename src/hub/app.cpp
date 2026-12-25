@@ -1243,12 +1243,14 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
   } else if (strcmp(type, "crosstalk_start") == 0) {
     if (!validNode(cmd, node) || !idle) return reply(client, msg::error("bad_request", "ทดสอบได้เฉพาะตอนไม่มีเกม"));
     startCrosstalk(client, node, static_cast<uint8_t>(constrain(cmd["shots"] | 5, 1, 20)));
+    remoteTuneOffAtMs_ = 0;
     if (client == kCloudClient && crosstalk_.active()) {
       remoteTuneOffAtMs_ = (nowMs + kRemoteTuneMs) | 1u;
       reply(client, msg::ok(type, "เริ่มทดสอบแล้ว ให้คนที่สนามยิงโซนที่ไฟติด"));
     }
   } else if (strcmp(type, "crosstalk_cancel") == 0) {
     stopCrosstalk();
+    remoteTuneOffAtMs_ = 0;
   } else if (strcmp(type, "apply_suggested") == 0) {
     if (!validNode(cmd, node) || !hasReport_ || crosstalk_.nodeId() != node) {
       return reply(client, msg::error("bad_request", "ยังไม่มีผลทดสอบของหุ่นนี้"));

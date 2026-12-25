@@ -120,7 +120,22 @@ section ใน `app.js`:
 - ข้อความ: Beacon, Hello, Hit, Heartbeat, Peaks, Led, Config, Sound, Ota, OtaStatus, Command, Ack
 - ข้อความที่เปลี่ยน state (Hello, Hit, Led, Config, Command) ต้องมี ack/retry และฝั่งรับตัดตัวซ้ำด้วยคู่ `(nodeId, seq)`
 - Beacon, Heartbeat และ Peaks ส่งแบบไม่ต้องรอ ack
+- Heartbeat มีจำนวนนัดที่เบากว่า threshold (`weakCount`, `weakPeak`) ต่อท้าย หุ่นรุ่นเก่าส่งมาแบบสั้น จึงต้องอ่านด้วย `decodeHeartbeat()`
 - `kSystemId` ใน [system_config.h](lib/shared/system_config.h) ต้องตรงกันทั้ง hub และหุ่น (ถ้ามีสนามสองชุดใกล้กันให้ตั้งค่าต่างกัน)
+
+### 4.5 ดูและแก้ปัญหาจากระยะไกล
+
+หน้าผู้ดูแลบนเว็บ public (ล็อกอินบัญชีที่มี role `admin`) อ่าน `/admin/status` และส่งคำสั่งผ่าน `/admin/q`
+
+| ส่วน | หน้าที่ |
+|---|---|
+| [lib/diag/sensor_health.h](lib/diag/sensor_health.h) | เดาจากการยิงจริงว่าโซนไหน `weak`, `silent`, `noisy` หรือ `stuck` เกณฑ์ทั้งหมดอยู่ใน `HealthLimits` |
+| [src/hub/incident_log.h](src/hub/incident_log.h) | บันทึกปัญหาลง `/admin/incidents/i000`–`i199` แบบวนทับ และจำสิ่งที่รายงานแล้วใน `/diag.json` |
+| `App::reconcileTuning` | ปิดโหมดจูนที่ค้างบนหุ่น เพราะระหว่างค้างจะยิงแล้วไม่นับคะแนน |
+| `cloudAllowed()` ใน [app.cpp](src/hub/app.cpp) | คำสั่งที่สั่งจากเว็บได้ ราคา กติกา PIN สมาชิก และ WiFi ทำได้เฉพาะบน WiFi สนาม |
+
+- ห้ามส่ง `msg::settings()` กลับไปหาคำสั่งจากเว็บ เพราะมีรหัส WiFi สนามและคำตอบถูกเก็บใน `/admin/log`
+- แก้ `firebase/database.rules.json` แล้วต้อง deploy เอง (`firebase deploy --only database`) ก่อนอัปเดต hub เพราะ CI ไม่ได้ทำให้
 
 ## 5. Flow หลักของเกม
 

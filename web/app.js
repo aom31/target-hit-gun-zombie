@@ -203,6 +203,42 @@
   };
   // ESP-IDF reset reasons of the hub itself (its "boot" entry).
   const HUB_BOOT = { 1: 'เสียบไฟ / ไฟดับแล้วติด', 3: 'สั่งรีสตาร์ทหรืออัปเดต', 4: 'โปรแกรมค้าง', 5: 'โปรแกรมค้าง', 6: 'โปรแกรมค้าง', 7: 'โปรแกรมค้าง', 9: 'ไฟเลี้ยงตก', 14: 'ไฟกระตุก', 15: 'โปรแกรมค้าง' };
+  // What the hub makes of each piezo (lib/diag/sensor_health.h): the state code comes from
+  // the hub, the words and the fix live here. Unknown codes show as "not known yet".
+  const SENSOR_STATES = {
+    ok: { tag: 'ok', label: 'ปกติ', fix: '' },
+    weak: { tag: 'warn', label: 'สัญญาณอ่อน', fix: 'ยิงโดนแต่แรงไม่ถึง threshold: ลด threshold ของโซนนี้ ถ้ายังอ่อนให้คนที่สนามเช็คว่า piezo ติดแน่นกับแผ่นและกาวไม่ร่อน' },
+    silent: { tag: 'bad', label: 'ไม่ตอบสนอง', fix: 'ให้คนที่สนามเคาะโซนนี้ในโหมดจูน ถ้าไม่มีสัญญาณแปลว่าสายหรือ piezo ขาด ปิดโซนให้ร้านเล่นต่อได้จนกว่าจะซ่อม' },
+    noisy: { tag: 'warn', label: 'รวน', fix: 'มีสัญญาณทั้งที่ไม่มีใครยิง และทำให้โซนอื่นนับตกได้: เพิ่ม threshold หรือปิดโซน แล้วเช็คสายชีลด์และกราวด์' },
+    stuck: { tag: 'bad', label: 'ค้าง', fix: 'สัญญาณค้างจนหุ่นทั้งตัวนับไม่ได้: กด Calibrate ขณะไม่มีใครแตะหุ่น ถ้าไม่หายให้ปิดโซนนี้' },
+    off: { tag: '', label: 'ปิดอยู่', fix: 'โซนนี้ปิดไว้ เกมจะไม่ใช้โซนนี้เป็นเป้า' },
+    unknown: { tag: '', label: 'ข้อมูลยังไม่พอ', fix: 'ยังมีการยิงไม่พอให้ตัดสิน รอให้มีเกม หรือเปิดโหมดจูนแล้วให้คนที่สนามเคาะโซนนี้' },
+  };
+  const sensorState = (k) => (Object.hasOwn(SENSOR_STATES, k ?? '') ? k : 'unknown');
+  const five = (a) => ZONES.map((_, i) => num(a?.[i]) ?? 0);
+  // RTDB hands back a sparse array as an object: take the values either way.
+  const cleanHealth = (list) =>
+    Object.values(list ?? {}).map((n) => ({
+      id: num(n?.id),
+      weak_known: n?.weak_known === true,
+      zones: ZONES.map((_, i) => {
+        const z = n?.zones?.[i] ?? {};
+        const o = { state: sensorState(z.state), sure: z.sure === true };
+        for (const k of ['hits', 'weak', 'unfelt', 'missed', 'idle']) o[k] = num(z[k]) ?? 0;
+        return o;
+      }),
+    }));
+  const cleanShots = (s) =>
+    Object.values(s?.items ?? {}).map((x) => ({
+      ago_ms: num(x?.ago_ms) ?? 0, node: num(x?.node), zone: num(x?.zone) ?? 0, tune: x?.tune === true, game: x?.game === true, peaks: five(x?.peaks),
+    }));
+  const cleanCrosstalk = (x) =>
+    x && {
+      node: num(x.node), active: x.active === true, done: x.done === true, zone: num(x.zone) ?? 0, shot: num(x.shot) ?? 0,
+      shots_per_zone: num(x.shots_per_zone) ?? 0,
+      ...(x.matrix ? { matrix: ZONES.map((_, i) => five(x.matrix[i])), suggested: five(x.suggested), ratio_x10: five(x.ratio_x10) } : {}),
+    };
+
   const LINK_NUMS = ['ago_s', 'at', 'a', 'b', 'node', 'down_s', 'rssi', 'rssi_min', 'node_rssi', 'ch', 'crowd', 'reset'];
   const HUB_EVENTS = ['boot', 'channel', 'router_lost', 'router_joined'];
   const cleanLinkLog = (items) =>
@@ -7123,7 +7159,7 @@
             <a class="btn" href="#history">${icon('clock')} ประวัติทุกเกม</a>
           </div>
           ${this.devHtml()}
-          <p class="muted small">การตั้งค่า ราคา จูนเซนเซอร์ สมาชิก และยืนยันชำระเงิน ทำได้ที่หน้าผู้ดูแลบนมือถือที่ต่อ WiFi สนามเท่านั้น</p>
+          <p class="muted small">ราคา กติกาเกม WiFi, PIN สมาชิก และยืนยันชำระเงิน ทำได้ที่หน้าผู้ดูแลบนมือถือที่ต่อ WiFi สนามเท่านั้น</p>
           <button class="btn ghost block" type="button" id="ca-out">ออกจากระบบ</button>
         </div>`;
     },
@@ -7142,11 +7178,57 @@
           <details class="card" open>
             <summary>สถานะระบบ (ระยะไกล)</summary>
             <div class="stack">
+              <div id="dev-offline"></div>
               <div id="dev-sys" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
               <div id="cloud-status" class="stack-sm"></div>
               <button class="btn small" type="button" data-dev="status">ขอสถานะล่าสุดจาก hub</button>
               <p class="muted small">hub ส่งสถานะทุก 1 นาที หลังสั่งคำสั่งใดก็ตาม จะรับคำสั่งและส่งสถานะทุกไม่กี่วินาทีเป็นเวลา 10 นาที คำสั่งแรกอาจรอได้ถึง 30 วินาที</p>
             </div>
+          </details>
+          <details class="card" open>
+            <summary>สุขภาพเซนเซอร์</summary>
+            <div class="stack">
+              <p class="muted small">ระบบเดาจากการยิงจริง กดที่โซนเพื่อดูหลักฐานและวิธีแก้ แก้ค่าได้เฉพาะตอนไม่มีเกม</p>
+              <div id="dev-health" class="stack"><span class="muted small">กำลังโหลด…</span></div>
+              <div id="dev-zone" class="stack-sm"></div>
+            </div>
+          </details>
+          <details class="card" id="dev-test">
+            <summary>ทดสอบเซนเซอร์กับคนที่สนาม</summary>
+            <div class="stack">
+              <p class="muted small">โทรหาคนที่สนามแล้วให้เคาะหรือยิงทีละโซน สัญญาณขึ้นช้าราว 5–10 วินาที ระหว่างทดสอบ hub จะไม่ให้เริ่มเกม (crosstalk) และปิดเองใน 10 นาที</p>
+              <div class="chips" id="dev-tune-node">${[1, 2].map((id) => `<button class="chip" type="button" data-node="${id}" aria-pressed="${S.tuneNode === id}">หุ่น ${id}</button>`).join('')}</div>
+              <div class="row">
+                <button class="btn small" type="button" data-dev="tune_on">เปิดโหมดจูน</button>
+                <button class="btn small ghost" type="button" data-dev="tune_off">ปิดโหมดจูน</button>
+                <button class="btn small" type="button" data-dev="xt_start">ทดสอบ crosstalk (โซนละ 5 นัด)</button>
+                <button class="btn small ghost" type="button" data-dev="xt_cancel">ยกเลิก crosstalk</button>
+              </div>
+              <div id="dev-shots" class="stack-sm"></div>
+              <p id="xt-status" class="small"></p>
+              <div id="xt-report" class="stack-sm"></div>
+            </div>
+          </details>
+          <details class="card" open>
+            <summary>ประวัติปัญหา</summary>
+            <div class="stack">
+              <div class="row">
+                <select id="dev-inc-node" aria-label="กรองตามหุ่น"><option value="0">ทั้งหมด</option><option value="1">หุ่น 1</option><option value="2">หุ่น 2</option></select>
+                <button class="btn small" type="button" data-dev="inc_copy">คัดลอกสรุป</button>
+              </div>
+              <div id="dev-incidents" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
+            </div>
+          </details>
+          <details class="card">
+            <summary>ค่าฮาร์ดแวร์ (มีผลกับหุ่นทุกตัว)</summary>
+            <form class="stack" id="dev-hw">
+              <label class="stack-sm small">ช่วงพักหลังนับ 1 นัด (lockout, ms) <input name="lockout_ms" type="number" min="20" max="1000" required></label>
+              <label class="stack-sm small">ช่วงเวลาตัดสินว่าโดนโซนไหน (ms) <input name="arbiter_ms" type="number" min="2" max="30" required></label>
+              <label class="stack-sm small">ความสว่างไฟ <input name="brightness" type="number" min="10" max="255" required></label>
+              <label class="stack-sm small">ลำดับสีไฟ <select name="color_order">${['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'].map((o) => `<option>${o}</option>`).join('')}</select></label>
+              <label class="stack-sm small">ความเร็วสัญญาณไฟ <select name="led_khz"><option value="800">800 kHz</option><option value="400">400 kHz</option></select></label>
+              <button class="btn small" type="submit" disabled>บันทึกและส่งไปที่หุ่น</button>
+            </form>
           </details>
           <details class="card" open>
             <summary>อัปเดตซอฟต์แวร์ทั้งระบบ</summary>
@@ -7238,17 +7320,72 @@
           toast(`${label ?? t}: ส่งแล้ว รอ hub รับคำสั่ง`, 'ok');
           this.devPending = (this.devPending ?? 0) + 1;
           this.devRefresh();
+          return true;
         } catch (err) {
           toast(`ส่งคำสั่งไม่ได้ (${err.message})`, 'bad');
+          return false;
         }
       };
+      // A settings change is built from the last status, so a second one has to wait until
+      // the hub has reported the first: otherwise it would put the old values back.
+      const change = async (t, args, label) => {
+        if (this.devLock) return toast('รอ hub ยืนยันค่าที่เพิ่งส่งก่อน', 'bad');
+        this.devLock = { at: this.devStatus?.at ?? 0 };
+        if (!(await cmd(t, args, label))) this.devLock = null;
+        this.drawDevZone();
+      };
+      this.devLock = null;
+      this.devDraft = null;
+      this.devHwDirty = false;
+      this.incidentsAt = 0;
       // On the freshly rendered page, not on #view (which outlives every render).
       $('#cloud-admin', root).addEventListener('click', (ev) => {
         const b = ev.target.closest('[data-dev], [data-node-action]');
         if (!b) return;
         const [act, arg] = (b.dataset.dev ?? b.dataset.nodeAction).split(':');
         const node = Number(arg);
-        if (act === 'status') cmd('status', {}, 'ขอสถานะ');
+        const zone = this.devZone;
+        const live = S.nodesDetail.find((n) => n.id === zone?.node);
+        if (act === 'zone') {
+          const [n, z] = arg.split('-').map(Number);
+          this.devZone = zone?.node === n && zone.zone === z ? null : { node: n, zone: z };
+          this.devDraft = null;
+          this.drawDevHealth();
+          this.drawDevZone(true);
+        } else if (act === 'thr_save' && live) {
+          const v = Number($('#dev-thr', root).value);
+          if (!Number.isInteger(v) || v < 10 || v > 4095) return toast('threshold ต้องเป็น 10–4095', 'bad');
+          const threshold = five(live.threshold);
+          threshold[zone.zone] = v;
+          if (confirm(`เปลี่ยน threshold หุ่น ${zone.node} โซน${ZONES[zone.zone]} เป็น ${v}?`)) {
+            this.devDraft = null;
+            change('save_node', { node: zone.node, threshold }, 'บันทึก threshold');
+          }
+        } else if (act === 'zone_toggle' && live) {
+          const mask = num(live.zones_enabled) ^ (1 << zone.zone);
+          if (!mask) return toast('ต้องเปิดใช้อย่างน้อย 1 โซน', 'bad');
+          const on = Boolean(mask & (1 << zone.zone));
+          if (confirm(`${on ? 'เปิด' : 'ปิด'}โซน${ZONES[zone.zone]} ของหุ่น ${zone.node}?`)) {
+            change('save_zones', { node: zone.node, zones_enabled: mask }, on ? 'เปิดโซน' : 'ปิดโซน');
+          }
+        } else if (act === 'undo') {
+          const prev = this.devLog?.[arg]?.prev;
+          if (!prev || !confirm('ย้อนกลับไปใช้ค่าก่อนคำสั่งนี้?')) return;
+          if (prev.hardware) {
+            this.devHwDirty = false;
+            change('save_hardware', { hardware: prev.hardware }, 'ย้อนค่าฮาร์ดแวร์');
+          } else {
+            change('save_node', { node: num(prev.node), threshold: five(prev.threshold), zones_enabled: num(prev.zones_enabled) }, 'ย้อนค่าเซนเซอร์');
+          }
+        } else if (act === 'tune_on' || act === 'tune_off') {
+          cmd('tune', { node: S.tuneNode, on: act === 'tune_on' }, act === 'tune_on' ? 'เปิดโหมดจูน' : 'ปิดโหมดจูน');
+        } else if (act === 'xt_start') cmd('crosstalk_start', { node: S.tuneNode, shots: 5 }, 'ทดสอบ crosstalk');
+        else if (act === 'xt_cancel') cmd('crosstalk_cancel', {}, 'ยกเลิก crosstalk');
+        else if (act === 'inc_copy') {
+          Promise.resolve(navigator.clipboard?.writeText(this.incidentReport()))
+            .then(() => toast('คัดลอกแล้ว', 'ok'))
+            .catch(() => toast('คัดลอกไม่ได้', 'bad'));
+        } else if (act === 'status') cmd('status', {}, 'ขอสถานะ');
         else if (act === 'stop') cmd('stop', {}, 'หยุดเกม');
         else if (act === 'test_start') cmd('start', { mode: 3, test: true }, 'เกมทดสอบ');
         else if (act === 'reboot_hub') confirm('รีสตาร์ท hub? เกมที่เล่นอยู่จะหยุด') && cmd('reboot_hub', {}, 'รีสตาร์ท hub');
@@ -7264,6 +7401,33 @@
           if (typed.trim() !== word) return toast('ยกเลิก: พิมพ์คำยืนยันไม่ตรง', 'bad');
           cmd(reset ? 'factory_reset' : 'clear_history', {}, reset ? 'รีเซ็ต hub' : 'ล้างประวัติ hub');
         }
+      });
+      $('#dev-tune-node', root).addEventListener('click', (ev) => {
+        const chip = ev.target.closest('.chip');
+        if (!chip) return;
+        S.tuneNode = Number(chip.dataset.node);
+        $$('#dev-tune-node .chip', root).forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+        this.drawDevShots();
+        this.updateCrosstalk();
+      });
+      $('#xt-report', root).addEventListener('click', (ev) => {
+        if (ev.target.id === 'xt-apply' && confirm(`ใช้ threshold ที่แนะนำกับหุ่น ${S.crosstalk.node}?`)) {
+          change('apply_suggested', { node: S.crosstalk.node }, 'ใช้ค่าที่แนะนำ');
+        }
+      });
+      $('#dev-zone', root).addEventListener('input', (ev) => {
+        if (ev.target.id === 'dev-thr') this.devDraft = ev.target.value;
+      });
+      $('#dev-inc-node', root).addEventListener('change', () => this.drawIncidents());
+      $('#dev-hw', root).addEventListener('input', () => (this.devHwDirty = true));
+      $('#dev-hw', root).addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const f = new FormData(ev.target);
+        const hardware = { ...this.devStatus?.hardware, color_order: f.get('color_order') };
+        for (const k of ['lockout_ms', 'arbiter_ms', 'brightness', 'led_khz']) hardware[k] = Number(f.get(k));
+        if (!confirm('ส่งค่าฮาร์ดแวร์ใหม่ไปที่หุ่นทุกตัว?')) return;
+        this.devHwDirty = false;
+        change('save_hardware', { hardware }, 'บันทึกค่าฮาร์ดแวร์');
       });
       $('#sim-nodes', root).addEventListener('change', (ev) => cmd('sim_nodes', { on: ev.target.checked }, 'โหมดทดสอบ'));
       $$('[data-wipe]', root).forEach((b) =>
@@ -7307,9 +7471,18 @@
           CloudAuth.db('admin/log', {}, '&orderBy=%22$key%22&limitToLast=30'),
           CloudAuth.db('admin/q'),
         ]);
+        // Up to 200 entries: read now and then, not every five seconds.
+        if (Date.now() - (this.incidentsAt ?? 0) > 60000) {
+          this.incidentsAt = Date.now();
+          this.incidents = await CloudAuth.db('admin/incidents').catch(() => null);
+        }
         if (route() !== 'admin' || !$('#dev-sys')) return;
         this.devStatus = status;
+        this.devLog = log ?? {};
+        const pending = Object.keys(queue ?? {}).filter((k) => k !== '_now').length;
+        if (this.devLock && !pending && (status?.at ?? 0) > this.devLock.at) this.devLock = null;
         if (status) {
+          S.crosstalk = cleanCrosstalk(status.crosstalk);
           S.ota = status.ota ?? null;
           S.cloud = status.cloud ?? null;
           S.nodesDetail = cleanNodes(status.nodes?.nodes);
@@ -7320,13 +7493,180 @@
         this.updateOta();
         this.updateCloud();
         this.updateNodes();
-        this.drawDevSys(status, Object.keys(queue ?? {}).filter((k) => k !== '_now').length);
+        this.drawDevSys(status, pending);
+        this.drawDevHealth();
+        this.drawDevZone();
+        this.drawDevShots();
+        this.drawDevHw();
+        this.updateCrosstalk();
+        this.drawIncidents();
         this.drawDevLog(log);
         this.drawDevProblems(status);
       } catch (err) {
         const box = $('#dev-sys');
         if (box) box.innerHTML = `<span class="small" style="color:var(--blood)">อ่านสถานะไม่ได้ (${esc(err.message)}) ตรวจว่า publish rules ล่าสุดแล้ว</span>`;
       }
+    },
+    drawDevHealth() {
+      const box = $('#dev-health');
+      if (!box) return;
+      const st = this.devStatus;
+      if (!st?.health) {
+        box.innerHTML = '<span class="muted small">hub เฟิร์มแวร์นี้ยังไม่วินิจฉัยเซนเซอร์ (ต้องอัปเดตก่อน)</span>';
+        return;
+      }
+      box.innerHTML = cleanHealth(st.health)
+        .map((h) => {
+          const n = S.nodesDetail.find((x) => x.id === h.id);
+          return `<div class="node-row">
+            <div class="node-head"><b>หุ่น ${h.id}</b>
+              <span class="tag ${n?.online ? 'ok' : 'bad'}">${n?.sim ? 'จำลอง' : n?.online ? 'ออนไลน์' : 'ไม่ออนไลน์'}</span>
+              ${n?.tuning ? '<span class="tag warn">โหมดจูน: ไม่นับคะแนน</span>' : ''}
+              ${n?.online && !h.weak_known ? '<span class="tag warn">firmware หุ่นเก่า: ยังไม่เห็นนัดที่เบาเกินไป</span>' : ''}
+            </div>
+            <div class="dev-zones">${h.zones
+              .map((z, i) => {
+                const s = SENSOR_STATES[z.state];
+                const on = this.devZone?.node === h.id && this.devZone.zone === i;
+                return `<button type="button" class="dev-z ${s.tag}" data-dev="zone:${h.id}-${i}" aria-pressed="${on}"><b>${ZONES[i]}</b><span>${s.label}</span></button>`;
+              })
+              .join('')}</div>
+          </div>`;
+        })
+        .join('');
+    },
+    // Evidence and fixes for the zone picked above. force: another zone was picked.
+    drawDevZone(force = false) {
+      const box = $('#dev-zone');
+      if (!box) return;
+      if (!force && document.activeElement?.id === 'dev-thr') return; // typing
+      const pick = this.devZone;
+      const h = pick && cleanHealth(this.devStatus?.health).find((x) => x.id === pick.node)?.zones[pick.zone];
+      const n = pick && S.nodesDetail.find((x) => x.id === pick.node);
+      if (!h || !n) {
+        box.innerHTML = '';
+        return;
+      }
+      const i = pick.zone;
+      const s = SENSOR_STATES[h.state];
+      const bad = ['weak', 'silent', 'noisy', 'stuck'].includes(h.state);
+      const thr = five(n.threshold)[i];
+      const on = Boolean(num(n.zones_enabled) & (1 << i));
+      const wait = this.devLock ? 'disabled' : '';
+      const facts = [
+        `นับได้ล่าสุด ${h.hits} นัด`,
+        n.weak ? `เบาเกินไป ${h.weak} นัด${five(n.weak_peak)[i] ? ` (ล่าสุดแรง ${five(n.weak_peak)[i]})` : ''}` : '',
+        h.unfelt ? `โซนอื่นโดน ${h.unfelt} นัดโดยช่องนี้ไม่รู้สึกเลย` : '',
+        h.missed ? `เป็นเป้าแล้วพลาดติดกัน ${h.missed} ครั้ง` : '',
+        h.idle ? `นับทั้งที่ไม่มีเกม ${h.idle} ครั้ง` : '',
+        `noise ${five(n.noise)[i]} · baseline ${five(n.baseline)[i]} · threshold ${thr}`,
+      ].filter(Boolean);
+      box.innerHTML = `<div class="node-row">
+        <div class="node-head"><b>หุ่น ${pick.node} · ${ZONES[i]}</b>
+          <span class="tag ${s.tag}">${s.label}</span>
+          ${bad ? `<span class="muted small">${h.sure ? 'หลักฐานชัด' : 'สงสัย ยังไม่ยืนยัน'}</span>` : ''}
+        </div>
+        <ul class="small dev-facts">${facts.map((f) => `<li>${f}</li>`).join('')}</ul>
+        ${s.fix ? `<span class="small" style="color:var(--amber)">${s.fix}</span>` : ''}
+        <div class="row">
+          <label class="small" for="dev-thr">threshold</label>
+          <input id="dev-thr" type="number" min="10" max="4095" value="${esc(this.devDraft ?? thr)}" style="width:7em">
+          <button class="btn small" type="button" data-dev="thr_save" ${wait}>บันทึก</button>
+        </div>
+        <div class="row">
+          <button class="btn small" type="button" data-dev="zone_toggle" ${wait}>${on ? 'ปิดโซนนี้' : 'เปิดโซนนี้'}</button>
+          <button class="btn small ghost" type="button" data-dev="calibrate:${pick.node}">Calibrate หุ่น ${pick.node}</button>
+        </div>
+        <span class="muted small">${wait ? 'ส่งค่าแล้ว รอ hub ยืนยัน…' : 'ย้อนค่าเดิมได้ที่ "คำสั่งล่าสุด" · ก่อน calibrate ต้องไม่มีใครแตะหุ่น'}</span>
+      </div>`;
+    },
+    drawDevShots() {
+      const box = $('#dev-shots');
+      if (!box) return;
+      const n = S.nodesDetail.find((x) => x.id === S.tuneNode);
+      const shots = cleanShots(this.devStatus?.shots).filter((x) => x.node === S.tuneNode).reverse();
+      const mode = n?.tuning ? '<span class="tag warn">โหมดจูนเปิดอยู่</span>' : '<span class="muted small">โหมดจูนปิดอยู่ เห็นเฉพาะนัดที่แรงถึง threshold</span>';
+      if (!shots.length) {
+        box.innerHTML = `${mode}<span class="muted small">ยังไม่มีสัญญาณจากหุ่น ${S.tuneNode}</span>`;
+        return;
+      }
+      const thr = five(n?.threshold);
+      const last = shots[0];
+      const scale = Math.max(600, ...last.peaks, ...thr.map((t) => t * 1.6));
+      const pct = (v) => clamp((v / scale) * 100, 0, 100);
+      const ago = Math.max(0, Math.round((Date.now() - (this.devStatus?.at ?? 0) + last.ago_ms) / 1000));
+      box.innerHTML = `${mode}
+        <span class="small">นัดล่าสุด: <b>${ZONES[last.zone] ?? '?'}</b> · ${fmtUptime(ago)} ที่แล้ว · เส้นประ = threshold</span>
+        <div class="bars">${ZONES.map(
+          (z, i) => `<div class="bar"><div class="col"><i class="${last.zone === i ? 'win' : ''}" style="height:${pct(last.peaks[i])}%"></i><span class="thr" style="bottom:${pct(thr[i])}%"></span></div><b class="num">${last.peaks[i]}</b><span class="muted">${z}</span></div>`,
+        ).join('')}</div>
+        <div class="table-wrap"><table class="matrix"><thead><tr><th>นัดก่อนหน้า</th>${ZONES.map((z) => `<th class="n">${z}</th>`).join('')}</tr></thead>
+          <tbody>${shots
+            .slice(0, 10)
+            .map((x) => `<tr><th>${ZONES[x.zone] ?? '?'}${x.tune ? ' (จูน)' : x.game ? ' (เกม)' : ''}</th>${x.peaks.map((v, i) => `<td class="${i === x.zone ? 'diag' : ''}">${v}</td>`).join('')}</tr>`)
+            .join('')}</tbody></table></div>`;
+    },
+    drawDevHw() {
+      const form = $('#dev-hw');
+      const hw = this.devStatus?.hardware;
+      if (!form || !hw) return;
+      $('button', form).disabled = Boolean(this.devLock);
+      if (this.devHwDirty || form.contains(document.activeElement)) return;
+      for (const k of ['lockout_ms', 'arbiter_ms', 'brightness', 'color_order', 'led_khz']) form.elements[k].value = hw[k];
+    },
+
+    incidentList() {
+      const node = Number($('#dev-inc-node')?.value ?? 0);
+      return Object.values(this.incidents ?? {})
+        .filter((e) => e?.kind && (!node || num(e.node) === node))
+        .sort((a, b) => (num(b.at) ?? 0) - (num(a.at) ?? 0));
+    },
+    // One incident as plain text; the page escapes it.
+    incidentText(e) {
+      const who = `หุ่น ${num(e.node)}`;
+      if (e.kind === 'sensor') {
+        const s = SENSOR_STATES[sensorState(e.state)];
+        const why = [
+          e.weak ? `เบาเกินไป ${e.weak} นัด` : '',
+          e.unfelt ? `ไม่รู้สึกถึงโซนอื่น ${e.unfelt} นัด` : '',
+          e.missed ? `พลาดติดกัน ${e.missed}` : '',
+          e.idle ? `นับเอง ${e.idle}` : '',
+          `noise ${e.noise} · baseline ${e.baseline} · threshold ${e.threshold}`,
+        ].filter(Boolean);
+        return { tag: s.tag, title: `${who} ${ZONES[num(e.zone)] ?? '?'}: ${e.state === 'ok' ? 'กลับมาปกติ' : s.label}`, detail: why.join(' · ') };
+      }
+      if (e.kind === 'node_drop') {
+        const c = Object.hasOwn(LINK_CAUSES, e.cause ?? '') ? LINK_CAUSES[e.cause] : null;
+        return { tag: c?.tag ?? 'warn', title: `${who} หลุด${e.down_s != null ? ` ${e.down_s} วิ` : ''}`, detail: [c?.label, e.rssi ? `สัญญาณ ${e.rssi} dBm` : ''].filter(Boolean).join(' · ') };
+      }
+      if (e.kind === 'tuning_stuck') return { tag: 'bad', title: `${who} ค้างโหมดจูน`, detail: 'ยิงแล้วไม่นับคะแนนระหว่างค้าง · hub สั่งปิดให้แล้ว' };
+      if (e.kind === 'hub_boot') return { tag: ['poweron', 'software'].includes(e.reset) ? '' : 'bad', title: 'hub เปิดเครื่อง', detail: `สาเหตุ ${e.reset}` };
+      return { tag: '', title: String(e.kind), detail: '' };
+    },
+    drawIncidents() {
+      const box = $('#dev-incidents');
+      if (!box) return;
+      const list = this.incidentList();
+      box.innerHTML = list.length
+        ? list
+            .slice(0, 50)
+            .map((e) => {
+              const x = this.incidentText(e);
+              return `<div class="dev-inc"><span class="tag ${x.tag}">${esc(x.title)}</span>
+                <span class="muted small num">${esc(fmtDate(num(e.at)))}${e.game ? ' · ระหว่างเกม' : ''}</span>
+                ${x.detail ? `<span class="small">${esc(x.detail)}</span>` : ''}</div>`;
+            })
+            .join('')
+        : '<span class="muted small">ยังไม่มีปัญหาที่บันทึกไว้</span>';
+    },
+    incidentReport() {
+      const lines = this.incidentList()
+        .slice(0, 50)
+        .map((e) => {
+          const x = this.incidentText(e);
+          return `${fmtDate(num(e.at))} ${x.title}${x.detail ? ` (${x.detail})` : ''}`;
+        });
+      return ['ประวัติปัญหา', ...(lines.length ? lines : ['ไม่มี'])].join('\n');
     },
     drawDevSys(st, pending) {
       const box = $('#dev-sys');
@@ -7339,6 +7679,8 @@
       const age = Math.max(0, Math.round((Date.now() - (st.at ?? 0)) / 1000));
       const kb = (n) => `${Math.round((n ?? 0) / 1024)} KB`;
       const tag = (ok, text) => `<span class="tag ${ok ? 'ok' : 'bad'}">${text}</span>`;
+      $('#dev-offline').innerHTML =
+        age < 90 ? '' : `<p class="dev-alert">hub ไม่ส่งสถานะมา ${fmtUptime(age)} แล้ว: อาจปิดเครื่องหรือเน็ตร้านหลุด ข้อมูลด้านล่างเป็นของเก่า คำสั่งที่ค้างเกิน 10 นาทีจะไม่ถูกทำ</p>`;
       box.innerHTML = `
         <div class="row">
           ${tag(age < 90, `สถานะเมื่อ ${age < 60 ? `${age} วิ` : fmtUptime(age)} ที่แล้ว`)}
@@ -7390,6 +7732,7 @@
             <div class="stack-sm">
               <span class="small">ส่ง ${esc(time(e.at) || '-')}${wait != null ? ` · hub รับและทำเสร็จใน ${wait} วิ` : ''}${e.by ? ` · โดย ${esc(e.by)}` : ''}</span>
               ${e.args ? `<span class="small">ค่าที่ส่ง <code>${esc(e.args)}</code></span>` : ''}
+              ${e.prev ? `<button class="btn small" type="button" data-dev="undo:${esc(id)}">ย้อนกลับไปค่าก่อนคำสั่งนี้</button>` : ''}
               ${errors.map((r) => `<span class="small" style="color:var(--blood)">error <code>${esc(r.code ?? '?')}</code> ${esc(r.msg ?? '')}</span>`).join('')}
               ${this.devCtx(e.ctx)}
               ${!e.ctx ? '<span class="muted small">(hub เฟิร์มแวร์เก่า ไม่ได้ส่งรายละเอียดตอนทำคำสั่ง)</span>' : ''}
