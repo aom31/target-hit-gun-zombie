@@ -16,6 +16,7 @@ void HitArbiter::startCalibration(uint16_t samples) {
   calTotal_ = calRemaining_;
   calSum_.fill(0);
   phase_ = Phase::Idle;
+  weakActive_ = false;
 }
 
 uint16_t HitArbiter::trigger(uint8_t ch) const {
@@ -52,9 +53,11 @@ bool HitArbiter::process(const std::array<uint16_t, kZoneCount>& raw, uint32_t n
         if (delta[ch] >= trigger(ch)) triggered = true;
       }
       if (!triggered) {
+        trackWeak(delta, nowUs);
         adapt(raw, delta);
         return false;
       }
+      weakActive_ = false;  // the start of a real hit, not a weak one
       peaks_ = delta;
       detectedAtUs_ = nowUs;
       captureEndsUs_ = nowUs + static_cast<uint32_t>(cfg_.windowMs) * 1000u;
@@ -103,11 +106,62 @@ bool HitArbiter::process(const std::array<uint16_t, kZoneCount>& raw, uint32_t n
       quietFrames_ = quiet ? static_cast<uint8_t>(quietFrames_ + 1) : 0;
       if (quietFrames_ >= kQuietFramesToRelease || reached(nowUs, lockoutEndsUs_ + kMaxSettleUs)) {
         phase_ = Phase::Idle;
+        holdWeak(nowUs + kWeakQuietUs);  // the tail of this hit is not a weak strike
       }
       return false;
     }
   }
   return false;
+}
+
+uint16_t HitArbiter::weakLevel(uint8_t ch) const {
+  const uint16_t fromNoise = static_cast<uint16_t>(noise_[ch] * kWeakNoiseFactor);
+  const uint16_t fromThreshold = static_cast<uint16_t>(cfg_.threshold[ch] / kWeakThresholdDiv);
+  return std::max<uint16_t>(std::max(fromNoise, fromThreshold), kWeakFloor);
+}
+
+void HitArbiter::holdWeak(uint32_t untilUs) {
+  weakHeld_ = true;
+  weakHoldUs_ = untilUs;
+}
+
+// Called for idle frames that did not trigger a hit.
+void HitArbiter::trackWeak(const std::array<uint16_t, kZoneCount>& delta, uint32_t nowUs) {
+  if (tuning_) {  // tuning reports these as strikes already
+    weakActive_ = false;
+    return;
+  }
+  if (weakActive_) {
+    for (uint8_t ch = 0; ch < kZoneCount; ++ch) weakPeaks_[ch] = std::max(weakPeaks_[ch], delta[ch]);
+    if (!reached(nowUs, weakEndsUs_)) return;
+    weakActive_ = false;
+    uint8_t winner = 0;
+    uint32_t best = 0;
+    for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
+      const uint32_t score = static_cast<uint32_t>(weakPeaks_[ch]) * 1024u / std::max<uint16_t>(cfg_.threshold[ch], 1);
+      if (score > best) {
+        best = score;
+        winner = ch;
+      }
+    }
+    ++weakCount_[winner];
+    weakPeak_[winner] = weakPeaks_[winner];
+    holdWeak(nowUs + static_cast<uint32_t>(cfg_.lockoutMs) * 1000u);
+    return;
+  }
+
+  bool above = false;
+  for (uint8_t ch = 0; ch < kZoneCount; ++ch) above = above || delta[ch] >= weakLevel(ch);
+  if (weakHeld_) {
+    // Still ringing (or a slow drift): start over, so one strike counts once.
+    if (above && reached(nowUs + kWeakQuietUs, weakHoldUs_)) weakHoldUs_ = nowUs + kWeakQuietUs;
+    if (!reached(nowUs, weakHoldUs_)) return;
+    weakHeld_ = false;
+  }
+  if (!above) return;
+  weakActive_ = true;
+  weakPeaks_ = delta;
+  weakEndsUs_ = nowUs + static_cast<uint32_t>(cfg_.windowMs) * 1000u;
 }
 
 void HitArbiter::adapt(const std::array<uint16_t, kZoneCount>& raw, const std::array<uint16_t, kZoneCount>& delta) {

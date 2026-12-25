@@ -19,6 +19,7 @@
 //   /admin/status    hub health for developers: fw, heap, nodes, OTA, storage (admins only)
 //   /admin/q/<id>    commands an admin sent from the public site; the hub runs and deletes them
 //   /admin/q/_now    server time of the hub's last upload (to drop stale commands)
+//   /admin/incidents/iNNN  the last 200 problems (incident_log.h; admins only)
 //   /admin/log/<id>  what each command did (the hub's replies)
 
 #include <Arduino.h>

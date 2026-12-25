@@ -34,6 +34,14 @@ bool SensorTask::begin(const std::array<uint8_t, kZoneCount>& pins, const sensin
   return esp_timer_start_periodic(timer_, kFramePeriodUs) == ESP_OK;
 }
 
+void SensorTask::pause() {
+  if (timer_ != nullptr) esp_timer_stop(timer_);
+}
+
+void SensorTask::resume() {
+  if (timer_ != nullptr) esp_timer_start_periodic(timer_, kFramePeriodUs);
+}
+
 void SensorTask::configure(const sensing::ArbiterConfig& cfg) {
   portENTER_CRITICAL(&mux_);
   pendingConfig_ = cfg;
@@ -95,6 +103,8 @@ void SensorTask::publishStats() {
     s.baseline[ch] = arbiter_.baseline(ch);
     s.noise[ch] = arbiter_.noise(ch);
     s.trigger[ch] = arbiter_.trigger(ch);
+    s.weakCount[ch] = arbiter_.weakCount(ch);
+    s.weakPeak[ch] = arbiter_.weakPeak(ch);
   }
   s.calibrated = arbiter_.calibrated();
   s.tuning = arbiter_.tuning();

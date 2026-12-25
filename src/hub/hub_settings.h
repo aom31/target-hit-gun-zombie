@@ -2,6 +2,7 @@
 
 // Everything the operator can change, persisted as /settings.json on the data partition.
 
+#include <sdkconfig.h>
 #include <ArduinoJson.h>
 
 #include <array>
@@ -12,6 +13,13 @@
 #include "system_config.h"
 
 namespace tr::hub {
+
+// Devices on the hub's own Wi-Fi at once: phones, plus a mannequin while it updates.
+#if CONFIG_IDF_TARGET_ESP32S3
+constexpr uint8_t kMaxApClients = 8;
+#else
+constexpr uint8_t kMaxApClients = 6;
+#endif
 
 struct NodeTuning {
   std::array<uint16_t, kZoneCount> threshold{{kDefaultThreshold, kDefaultThreshold, kDefaultThreshold,

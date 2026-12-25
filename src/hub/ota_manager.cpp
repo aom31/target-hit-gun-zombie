@@ -13,6 +13,8 @@
 #include <memory>
 
 #include "cloud_config.h"
+#include "hub_settings.h"
+#include "node_image.h"
 #include "storage.h"
 #include "web_activity.h"
 
@@ -27,11 +29,13 @@ constexpr uint32_t kFirstCheckMs = 90000;           // after joining the shop Wi
 constexpr uint32_t kCheckEveryMs = 6UL * 3600 * 1000;
 constexpr uint32_t kRetryCheckMs = 10UL * 60 * 1000;  // after a failed check
 constexpr uint32_t kHttpTimeoutMs = 15000;
-constexpr uint32_t kNodeTimeoutMs = 4UL * 60 * 1000;  // one mannequin: join, download, flash
+constexpr uint32_t kNodeTimeoutMs = 6UL * 60 * 1000;  // one try: join, download (with resumes), flash
 constexpr uint32_t kNodeSilentMs = 20000;            // no progress for this long = stuck
 constexpr uint32_t kNodeRejoinMs = 60000;            // back online with the new build
-constexpr uint8_t kNodeAttempts = 3;                 // a mannequin that drops mid-download gets the job again
+constexpr uint8_t kNodeAttempts = 5;                 // a mannequin that drops mid-download gets the job again
 constexpr uint32_t kNodeSettleMs = 3000;             // online this long before the retry is sent
+constexpr uint8_t kMaxRollbacks = 2;                 // a firmware that won't start won't start on try 5 either
+constexpr size_t kMaxIncidents = 24;
 constexpr uint32_t kHealthyAfterMs = 60000;
 constexpr size_t kChunk = 4096;
 constexpr const char* kWebLabel = "spiffs";
@@ -65,19 +69,6 @@ class Sha256 {
   mbedtls_sha256_context ctx_;
 };
 
-const char* nodeErrorText(proto::OtaError e) {
-  switch (e) {
-    case proto::OtaError::Busy: return "หุ่นกำลังอัปเดตอยู่แล้ว";
-    case proto::OtaError::NoSpace: return "หุ่นไม่มีที่ว่างสำหรับเฟิร์มแวร์ใหม่ (ต้องเสียบสายแฟลชตาราง partition ใหม่)";
-    case proto::OtaError::Join: return "หุ่นต่อ WiFi ของ hub ไม่ได้ (มือถือต่อเต็มหรือสัญญาณอ่อน?)";
-    case proto::OtaError::Http: return "หุ่นดาวน์โหลดจาก hub ไม่สำเร็จ";
-    case proto::OtaError::Write: return "หุ่นเขียนเฟิร์มแวร์ไม่สำเร็จ";
-    case proto::OtaError::Checksum: return "ไฟล์ที่หุ่นได้รับเสียหาย";
-    case proto::OtaError::None: break;
-  }
-  return "ไม่ทราบสาเหตุ";
-}
-
 }  // namespace
 
 void OtaManager::begin() {
@@ -86,6 +77,7 @@ void OtaManager::begin() {
   supported_ = next != nullptr && running != nullptr && next->address != running->address;
   webBuild_ = readWebBuild();
   detectRollback();
+  loadReport();
   Serial.printf("# OTA: hub build %lu, web build %lu, %s\n", static_cast<unsigned long>(kFirmwareBuild),
                 static_cast<unsigned long>(webBuild_), supported_ ? "ready" : "no spare app slot (USB updates only)");
   // A board that can't install (the old 4 MB hub) doesn't spend RAM on TLS checks either.
@@ -171,6 +163,8 @@ bool OtaManager::requestInstall(String& why) {
     phase_ = Phase::Installing;  // claimed now, so the app sees busy() straight away
     error_ = "";
     notice_ = "";
+    for (NodeView& n : nodes_) n.failed = diag::OtaCause::None;
+    reportDirty_ = true;
     clearRollback();
     bump();
     if (task_ != nullptr) xTaskNotifyGive(task_);
@@ -203,10 +197,16 @@ OtaManager::Status OtaManager::status() const {
   return s;
 }
 
-void OtaManager::setNode(uint8_t node, bool online, uint32_t build) {
+void OtaManager::setNode(uint8_t node, bool online, uint32_t build, int8_t rssi) {
   if (!isMannequinNodeId(node)) return;
   std::lock_guard<std::mutex> lock(mutex_);
   NodeView& n = nodes_[nodeIdToLane(node)];
+  n.rssi = rssi;
+  if (n.failed != diag::OtaCause::None && online && build >= n.wanted) {
+    n.failed = diag::OtaCause::None;  // it has it after all (late, or over USB)
+    reportDirty_ = true;
+    bump();
+  }
   if (n.online == online && n.build == build) return;
   n.online = online;
   n.build = build;
@@ -219,11 +219,126 @@ void OtaManager::onNodeStatus(uint8_t node, const proto::OtaStatusMsg& m) {
   std::lock_guard<std::mutex> lock(mutex_);
   nodeState_[i] = m.state;
   nodeError_[i] = m.error;
+  nodeDetail_[i] = m.detail;
   nodeReportMs_[i] = millis();
-  if (nodes_[i].percent != m.percent) {
+  // A failure report carries 0: keep how far it had got.
+  if (m.state != proto::OtaState::Failed && nodes_[i].percent != m.percent) {
     nodes_[i].percent = m.percent;
     bump();
   }
+}
+
+void OtaManager::onNodeHello(uint8_t node, uint32_t build, uint8_t resetReason) {
+  if (!isMannequinNodeId(node)) return;
+  const uint8_t i = nodeIdToLane(node);
+  std::lock_guard<std::mutex> lock(mutex_);
+  nodes_[i].online = true;
+  nodes_[i].build = build;  // together with the count, or a try could see one without the other
+  nodeReset_[i] = resetReason;
+  ++nodeHellos_[i];
+}
+
+bool OtaManager::takeIncident(String& json) {
+  if (busy()) return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (incidents_.empty()) return false;
+  json = incidents_.front();
+  incidents_.erase(incidents_.begin());
+  reportDirty_ = true;
+  return true;
+}
+
+void OtaManager::loadReport() {
+  File f = storage::data().open(kReportPath, "r");
+  if (!f) return;
+  JsonDocument doc;
+  const DeserializationError err = deserializeJson(doc, f);
+  f.close();
+  if (err) return;
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (JsonObjectConst o : doc["failed"].as<JsonArrayConst>()) {
+    const uint8_t node = o["node"] | 0;
+    const uint8_t cause = o["cause"] | 0;
+    if (!isMannequinNodeId(node) || cause > static_cast<uint8_t>(diag::OtaCause::TooSlow)) continue;
+    NodeView& n = nodes_[nodeIdToLane(node)];
+    n.failed = static_cast<diag::OtaCause>(cause);
+    n.failedPercent = o["percent"] | 0;
+    n.attempts = o["attempts"] | 0;
+    n.wanted = o["wanted"] | 0UL;
+  }
+  for (JsonVariantConst v : doc["incidents"].as<JsonArrayConst>()) {
+    if (incidents_.size() < kMaxIncidents) incidents_.push_back(v.as<String>());
+  }
+}
+
+void OtaManager::saveReport() {
+  reportDirty_ = false;
+  JsonDocument doc;
+  bool any = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (uint8_t i = 0; i < kLaneCount; ++i) {
+      const NodeView& n = nodes_[i];
+      if (n.failed == diag::OtaCause::None) continue;
+      JsonObject o = doc["failed"].add<JsonObject>();
+      o["node"] = laneToNodeId(i);
+      o["cause"] = static_cast<uint8_t>(n.failed);
+      o["percent"] = n.failedPercent;
+      o["attempts"] = n.attempts;
+      o["wanted"] = n.wanted;
+      any = true;
+    }
+    for (const String& s : incidents_) {
+      doc["incidents"].add(s);
+      any = true;
+    }
+  }
+  if (!any) {
+    if (storage::data().exists(kReportPath)) storage::data().remove(kReportPath);
+    return;
+  }
+  File f = storage::data().open(kReportPath, "w");
+  if (!f) return;
+  serializeJson(doc, f);
+  f.close();
+}
+
+void OtaManager::noteAttempt(uint8_t node, uint8_t attempt, diag::OtaCause cause, uint8_t apClients) {
+  const uint8_t i = nodeIdToLane(node);
+  JsonDocument e;
+  e["kind"] = "ota_node";
+  e["node"] = node;
+  e["attempt"] = attempt;
+  e["cause"] = diag::toString(cause);
+  e["clients"] = apClients;
+  std::lock_guard<std::mutex> lock(mutex_);
+  e["percent"] = nodes_[i].percent;
+  e["node_build"] = nodes_[i].build;
+  e["rssi"] = nodes_[i].rssi;
+  e["target"] = manifest_.build;
+  if (nodeDetail_[i] != 0) e["detail"] = nodeDetail_[i];
+  String json;
+  serializeJson(e, json);
+  Serial.printf("# OTA: %s\n", json.c_str());
+  if (incidents_.size() >= kMaxIncidents) incidents_.erase(incidents_.begin());
+  incidents_.push_back(json);
+  reportDirty_ = true;
+}
+
+void OtaManager::noteInstall(const char* result, uint32_t build, uint8_t left) {
+  JsonDocument e;
+  e["kind"] = "ota";
+  e["result"] = result;
+  e["target"] = build;
+  e["from"] = kFirmwareBuild;  // `build` is the one that uploads this, perhaps the new one
+  e["left"] = left;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (error_.length()) e["error"] = error_;
+  String json;
+  serializeJson(e, json);
+  if (incidents_.size() >= kMaxIncidents) incidents_.erase(incidents_.begin());
+  incidents_.push_back(json);
+  reportDirty_ = true;
 }
 
 uint8_t OtaManager::takeNodeRequest() { return nodeRequest_.exchange(0); }
@@ -302,6 +417,7 @@ void OtaManager::run() {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     const uint32_t nowMs = millis();
     const bool wifi = WiFi.status() == WL_CONNECTED;
+    if (reportDirty_.load()) saveReport();
 
     if (installRequested_.exchange(false)) {
       install();
@@ -411,7 +527,11 @@ void OtaManager::install() {
 
   const bool hubNeeds = kFirmwareBuild < m.build;
   const bool webNeeds = webBuild_ < m.build || !storage::webReady();
-  bool ok = updateNodes(m);
+  uint8_t left = 0;
+  // Mannequins that could not be updated don't stop the rest: the new hub build is often
+  // the very thing that gets them through next time.
+  bool ok = updateNodes(m, left);
+  saveReport();  // the steps below can restart the hub
 
   // The hub last: it serves the mannequins their file, and restarts at the end.
   if (ok && hubNeeds) ok = installHub(m.hub);
@@ -428,18 +548,21 @@ void OtaManager::install() {
       f.close();
     }
   }
+  noteInstall(!ok ? "failed" : left != 0 ? "partial" : "ok", m.build, left);
+  saveReport();
   if (ok && (hubNeeds || webNeeds)) {
     phase_ = Phase::Restarting;
     setStep("ติดตั้งเสร็จ กำลังรีสตาร์ท hub", 100);
     delay(3000);  // let the admin page hear it
     ESP.restart();
   }
-  if (ok) setStep("อัปเดตครบแล้ว", 100);
+  if (ok && left == 0) setStep("อัปเดตครบแล้ว", 100);
+  else if (ok) setStep("");  // the page lists the mannequins left behind
   phase_ = Phase::Idle;
   bump();
 }
 
-bool OtaManager::updateNodes(const Manifest& m) {
+bool OtaManager::updateNodes(const Manifest& m, uint8_t& left) {
   uint8_t todo[kLaneCount];
   uint8_t count = 0;
   String preOta, offline;
@@ -465,112 +588,147 @@ bool OtaManager::updateNodes(const Manifest& m) {
   if (count == 0) return true;
 
   if (!downloadToFile(m.node, kNodePath, "ดาวน์โหลดเฟิร์มแวร์หุ่น")) return false;
-  bool ok = true;
-  for (uint8_t k = 0; k < count && ok; ++k) ok = updateNode(todo[k], m.build);
+  if (!node_image::stage(kNodePath)) {
+    storage::data().remove(kNodePath);
+    fail("เปิดไฟล์เฟิร์มแวร์หุ่นที่ดาวน์โหลดไว้ไม่ได้");
+    return false;
+  }
+  for (uint8_t k = 0; k < count; ++k) {
+    updatingNode_ = todo[k];
+    if (!updateNode(todo[k], m.build)) ++left;
+    updatingNode_ = 0;
+  }
+  node_image::drop();
   storage::data().remove(kNodePath);
-  return ok;
+  return true;
 }
 
 bool OtaManager::updateNode(uint8_t node, uint32_t build) {
   // A mannequin that drops off mid-download (Wi-Fi blip, power dip) still runs its old
-  // firmware: wait for it to come back and send it the job again, rather than ending the
-  // whole install (which also left the hub and the remaining mannequins un-updated).
+  // firmware: wait for it to come back and send it the job again.
   const uint8_t i = nodeIdToLane(node);
+  const String who = String("หุ่น ") + node;
+  uint8_t rollbacks = 0;
   for (uint8_t attempt = 1;; ++attempt) {
-    bool retry = false;
-    const String error = updateNodeOnce(node, build, attempt, retry);
-    if (error.length() == 0) return true;
-    Serial.printf("# OTA: node %u attempt %u failed: %s\n", node, attempt, error.c_str());
-    if (!retry || attempt >= kNodeAttempts) {
-      fail(attempt > 1 ? error + " (ลองแล้ว " + attempt + " ครั้ง)" : error);
-      return false;
+    uint16_t hellosBefore;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      hellosBefore = nodeHellos_[i];
     }
-    setStep(String("หุ่น ") + node + " หลุดระหว่างอัปเดต รอหุ่นกลับมาแล้วลองใหม่ (" + (attempt + 1) + "/" +
-            kNodeAttempts + ")");
-    // Back online, and settled: right after a restart it is still saying Hello.
-    const uint32_t waitStart = millis();
-    uint32_t onlineSince = 0;
-    for (;;) {
-      delay(250);
-      bool online;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        online = nodes_[i].online;
+    diag::OtaEvidence e = tryNode(node, build, attempt);
+    e.apMax = kMaxApClients;
+    e.apClients = static_cast<uint8_t>(WiFi.softAPgetStationNum());
+    bool back = true;
+    if (!e.newBuild) {
+      const diag::OtaCause soFar = diag::otaCause(e);
+      if (attempt < kNodeAttempts && soFar != diag::OtaCause::NoSpace) {
+        setStep(who + ": " + diag::describe(soFar) + " รอหุ่นกลับมาแล้วลองใหม่ (" + (attempt + 1) + "/" + kNodeAttempts +
+                ")");
       }
-      const uint32_t now = millis();
-      if (!online) onlineSince = 0;
-      else if (onlineSince == 0) onlineSince = now;
-      if (onlineSince != 0 && now - onlineSince >= kNodeSettleMs) break;
-      if (now - waitStart > kNodeRejoinMs) {
-        fail(error + " และหุ่นไม่กลับมาออนไลน์ให้ลองใหม่");
-        return false;
-      }
+      // Wait even after the last try: only its Hello tells why it went away.
+      if (soFar != diag::OtaCause::NoSpace) back = waitForNode(node, build);
+      std::lock_guard<std::mutex> lock(mutex_);
+      e.newBuild = nodes_[i].build >= build;
+      e.restarted = nodeHellos_[i] != hellosBefore;
+      e.resetReason = nodeReset_[i];
+      e.online = nodes_[i].online;
     }
+    const diag::OtaCause cause = diag::otaCause(e);
+    noteAttempt(node, attempt, cause, e.apClients);
+    if (cause == diag::OtaCause::RolledBack) ++rollbacks;
+    const bool again = back && attempt < kNodeAttempts && rollbacks < kMaxRollbacks && diag::canRetry(cause);
+    if (again) continue;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    NodeView& n = nodes_[i];
+    n.updating = false;
+    n.failed = cause;
+    n.failedPercent = n.percent;
+    n.attempts = attempt;
+    n.wanted = build;
+    reportDirty_ = true;
+    bump();
+    return cause == diag::OtaCause::None;
   }
 }
 
-String OtaManager::updateNodeOnce(uint8_t node, uint32_t build, uint8_t attempt, bool& retry) {
+bool OtaManager::waitForNode(uint8_t node, uint32_t build) {
   const uint8_t i = nodeIdToLane(node);
+  const uint32_t start = millis();
+  uint32_t onlineSince = 0;
+  for (;;) {
+    delay(250);
+    bool online;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      online = nodes_[i].online;
+      if (online && nodes_[i].build >= build) return true;
+    }
+    const uint32_t now = millis();
+    // Settled: right after a restart it is still saying Hello.
+    if (!online) onlineSince = 0;
+    else if (onlineSince == 0) onlineSince = now | 1u;
+    if (onlineSince != 0 && static_cast<int32_t>(now - onlineSince) >= static_cast<int32_t>(kNodeSettleMs)) return true;
+    if (now - start > kNodeRejoinMs) return false;
+  }
+}
+
+diag::OtaEvidence OtaManager::tryNode(uint8_t node, uint32_t build, uint8_t attempt) {
+  const uint8_t i = nodeIdToLane(node);
+  const String who = String("หุ่น ") + node;
+  uint16_t hellos;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     nodeState_[i] = proto::OtaState::Joining;
     nodeError_[i] = proto::OtaError::None;
+    nodeDetail_[i] = 0;
     nodeReportMs_[i] = millis();
+    hellos = nodeHellos_[i];
     nodes_[i].updating = true;
     nodes_[i].percent = 0;
   }
-  setStep(attempt == 1 ? String("อัปเดตหุ่น ") + node
-                       : String("อัปเดตหุ่น ") + node + " (ครั้งที่ " + attempt + "/" + kNodeAttempts + ")");
+  setStep("อัปเดต" + who + (attempt == 1 ? String() : String(" (ครั้งที่ ") + attempt + "/" + kNodeAttempts + ")"));
   nodeRequest_ = node;  // the app task sends the OtaMsg
 
   const uint32_t start = millis();
-  String error;
-  bool done = false;
-  retry = true;
-  while (error.length() == 0) {
+  diag::OtaEvidence e;
+  for (;;) {
     delay(250);
     proto::OtaState state;
-    proto::OtaError err;
-    uint32_t lastReport, nodeBuild;
-    bool online;
+    uint32_t lastReport;
     uint8_t pct;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       state = nodeState_[i];
-      err = nodeError_[i];
+      e.error = nodeError_[i];
       lastReport = nodeReportMs_[i];
-      nodeBuild = nodes_[i].build;
-      online = nodes_[i].online;
       pct = nodes_[i].percent;
+      e.online = nodes_[i].online;
+      e.newBuild = e.online && nodes_[i].build >= build;
+      e.restarted = nodeHellos_[i] != hellos;
+      e.resetReason = nodeReset_[i];
     }
     const uint32_t now = millis();
     setPercent(pct);
-    if (state == proto::OtaState::Failed) {
-      error = String("หุ่น ") + node + ": " + nodeErrorText(err);
-      // No room for the image will not change on a second try.
-      retry = err != proto::OtaError::NoSpace;
-    } else if (state == proto::OtaState::Done) {
-      if (!done) {
-        done = true;
-        setStep(String("หุ่น ") + node + " ติดตั้งแล้ว รอเปิดเครื่องใหม่", 100);
+    // What it runs now decides, not what it said: its "done" report can get lost.
+    if (e.newBuild || e.restarted) {
+      if (!e.newBuild && state == proto::OtaState::Done) e.installed = true;
+      return e;
+    }
+    if (state == proto::OtaState::Failed) return e;
+    if (state == proto::OtaState::Done) {
+      if (!e.installed) {
+        e.installed = true;
+        setStep(who + " ติดตั้งแล้ว รอเปิดเครื่องใหม่", 100);
       }
-      if (online && nodeBuild >= build) break;  // back with the new firmware
-      if (now - lastReport > kNodeRejoinMs) {
-        // Flashed but not back: sending the job again cannot help.
-        error = String("หุ่น ") + node + " ไม่กลับมาออนไลน์หลังอัปเดต";
-        retry = false;
-      }
+      if (now - lastReport > kNodeRejoinMs) return e;
     } else if (now - lastReport > kNodeSilentMs) {
-      error = String("หุ่น ") + node + " ไม่ตอบระหว่างอัปเดต (หุ่นยังเป็นเฟิร์มแวร์เดิม)";
+      return e;
     } else if (now - start > kNodeTimeoutMs) {
-      error = String("หุ่น ") + node + " อัปเดตนานเกินไป";
+      e.timedOut = true;
+      return e;
     }
   }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    nodes_[i].updating = false;
-  }
-  return error;
 }
 
 bool OtaManager::download(const Part& p, const char* step,
@@ -721,6 +879,10 @@ bool OtaManager::writeWebPartition(const char* path, const Part& p) {
   if (!ok) {
     // The restart that follows retries it (see run(): a missing web UI repairs itself).
     fail("เขียนหน้าเว็บไม่สำเร็จ hub จะลองใหม่เองหลังรีสตาร์ท");
+    uint8_t left = 0;
+    for (const NodeView& n : status().nodes) left += n.failed != diag::OtaCause::None;
+    noteInstall("failed", status().latestBuild, left);
+    saveReport();
     phase_ = Phase::Restarting;
     delay(2000);
     ESP.restart();

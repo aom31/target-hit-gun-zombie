@@ -18,6 +18,7 @@ using namespace tr::game;
 
 namespace {
 
+constexpr uint8_t kOtaBrightness = 10;  // while a mannequin updates
 constexpr uint8_t kRadioQueueDepth = 32;
 constexpr uint8_t kWebQueueDepth = 12;
 constexpr uint32_t kTaskStack = 12288;
@@ -31,6 +32,11 @@ constexpr const char* kBackupMagic = "target-range-backup";
 constexpr size_t kMaxNameChars = 16;
 constexpr uint16_t kLedTestMs = 2000;
 constexpr size_t kMaxDeleteGames = 20;  // per delete_games: keeps the cloud upload queue in bounds
+
+constexpr uint32_t kRemoteTuneMs = 10UL * 60000;    // tuning from the public site, at most
+constexpr uint32_t kTuneRetryMs = 2000;
+constexpr uint32_t kAfterGameMs = 15000;  // stray shots right after a game are not sensor noise
+constexpr uint32_t kBackSettleMs = 5000;  // let a returning node's Hello tell why it was gone
 
 constexpr LedSteady kOff{};
 constexpr LedSteady kCrosstalkTarget{LedColor::Cyan, LedFx::Solid, 0};
@@ -107,6 +113,8 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   }
   members_.setSecret(settings_.memberSecret);
   members_.load();
+
+  if (storageOk_) incidents_.load();
 
   radioQueue_ = xQueueCreate(kRadioQueueDepth, sizeof(HubLink::RawFrame));
   webQueue_ = xQueueCreate(kWebQueueDepth, sizeof(WebEvent));
@@ -220,6 +228,11 @@ void App::tick(uint32_t nowMs) {
 
   engine_.tick(nowMs);
   cloud_.setGameActive(engine_.isActive());
+  if (engine_.isActive()) {
+    lastActiveMs_ = nowMs;
+    everActive_ = true;
+  }
+  watchHealth(nowMs);
   web_.loop(nowMs);
 
   if (!storageOk_ || !radioOk_) {
@@ -263,6 +276,7 @@ void App::onNodesDropped(uint8_t dropped, uint32_t nowMs, bool real) {
     if ((dropped & (1u << node)) == 0) continue;
     if (real) {
       const bool inGame = engine_.isActive() && engine_.laneInUse(nodeIdToLane(node));
+      down_[nodeIdToLane(node)] = Down{true, nowMs, 0};
       linkLog_.onDrop(node, registry_.node(node), nowMs, inGame, radioChannel_, channelSurvey().near(radioChannel_));
       Serial.printf("# node %u offline (rssi %d, min %d)\n", node, registry_.node(node).rssi,
                     NodeRegistry::recentRssiMin(registry_.node(node)));
@@ -341,7 +355,21 @@ void App::tickOta(uint32_t nowMs) {
   ota_.confirmBoot(storageOk_, radioOk_, nowMs);
   for (uint8_t node = 1; node <= kLaneCount; ++node) {
     const NodeStatus& n = registry_.node(node);
-    ota_.setNode(node, n.online && !n.simulated, n.build);
+    ota_.setNode(node, n.online && !n.simulated, n.build, n.rssi);
+  }
+  // Dim the lights of the mannequin that is updating (its supply also feeds Wi-Fi and
+  // flash writes), and give the last one its brightness back. Before the job itself.
+  if (const uint8_t node = ota_.updatingNode(); node != otaNode_) {
+    const uint8_t before = otaNode_;
+    otaNode_ = node;
+    link_.setBusyBeacons(node != 0);
+    if (before != 0) pushConfig(before);
+    if (node != 0) pushConfig(node);
+  }
+  String incident;
+  while (ota_.takeIncident(incident)) {
+    JsonDocument e;
+    if (deserializeJson(e, incident) == DeserializationError::Ok) incidents_.add(cloud_, e, epochNow(nowMs));
   }
   // The install wants a mannequin updated: hand it the file details and our Wi-Fi.
   if (const uint8_t node = ota_.takeNodeRequest()) {
@@ -415,12 +443,15 @@ void App::reply(uint32_t client, const String& m) {
 
 namespace {
 
-// What an admin may do from the public site: look, update, restart and test. Settings,
-// prices, PIN, Wi-Fi, members and payments stay on the range's own Wi-Fi.
+// What an admin may do from the public site: look, update, restart, test, and set up the
+// sensors and lights. Prices, game rules, PIN, members and payments stay on the range's
+// own Wi-Fi; so do the Wi-Fi and internet settings, since a mistake there would cut the
+// hub off with no way to undo it from outside.
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
-      "sim_nodes", "start", "ready_go", "stop", "pause", "pause_reason", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
+      "sim_nodes", "save_node", "save_zones", "save_hardware", "tune", "crosstalk_start", "crosstalk_cancel",
+      "apply_suggested", "start", "ready_go", "stop", "pause", "pause_reason", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -485,6 +516,7 @@ void App::runCloudCommands(uint32_t nowMs) {
     const bool parsed = deserializeJson(doc, c.json) == DeserializationError::Ok && doc["t"].is<const char*>();
     const char* type = parsed ? doc["t"].as<const char*>() : "?";
     cloudReplies_.clear();
+    cloudPrev_ = "";
     bool ok = true;
     if (!parsed || !cloudAllowed(type)) {
       ok = false;
@@ -513,6 +545,7 @@ void App::runCloudCommands(uint32_t nowMs) {
       if (r.startsWith("{\"t\":\"error\"")) ok = false;
     }
     entry["ok"] = ok;
+    if (ok && cloudPrev_.length()) entry["prev"] = serialized(cloudPrev_);
     String log;
     serializeJson(entry, log);
     cloud_.publishLog(c.id, log);
@@ -579,6 +612,12 @@ void App::publishAdminStatus(uint32_t nowMs) {
 
   String s = "{\"at\":{\".sv\":\"timestamp\"},\"sys\":" + sysJson;
   s += ",\"nodes\":" + msg::nodesDetail(registry_, settings_);
+  s += ",\"health\":" + msg::sensorHealth(health_, registry_);
+  s += ",\"shots\":" + shotsJson(nowMs);
+  s += ",\"hardware\":" + msg::hardware(settings_);
+  if (crosstalk_.active() || crosstalk_.done()) {
+    s += ",\"crosstalk\":" + msg::crosstalk(crosstalk_, hasReport_ ? &lastReport_ : nullptr);
+  }
   s += ",\"ota\":" + msg::ota(ota_.status());
   s += ",\"cloud\":" + msg::cloudStatus(cloud_.status());
   s += ",\"link_log\":" + msg::linkLog(linkLog_, nowMs, hasClock_ ? epochOffsetMs_ : 0);
@@ -1206,24 +1245,39 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
                                 : strcmp(type, "calibrate") == 0 ? proto::CommandOp::Calibrate
                                                                  : proto::CommandOp::Reboot;
     link_.sendCommand(node, op);
+    if (op == proto::CommandOp::Calibrate) forgetHealth(node);
     reply(client, msg::ok(type));
   } else if (strcmp(type, "tune") == 0) {
     if (!validNode(cmd, node) || !idle) return reply(client, msg::error("bad_request", "จูนได้เฉพาะตอนไม่มีเกม"));
+    if (client == kCloudClient && !registry_.node(node).online) {
+      return reply(client, msg::error("node_offline", String("หุ่น ") + node + " ยังไม่ออนไลน์"));
+    }
     setTuning(node, cmd["on"] | false);
+    remoteTuneOffAtMs_ = client == kCloudClient && tuningMask_ != 0 ? (nowMs + kRemoteTuneMs) | 1u : 0;
+    if (client == kCloudClient) reply(client, msg::ok(type, cmd["on"] | false ? "เปิดโหมดจูนแล้ว ปิดเองใน 10 นาที" : "ปิดโหมดจูนแล้ว"));
   } else if (strcmp(type, "crosstalk_start") == 0) {
     if (!validNode(cmd, node) || !idle) return reply(client, msg::error("bad_request", "ทดสอบได้เฉพาะตอนไม่มีเกม"));
     startCrosstalk(client, node, static_cast<uint8_t>(constrain(cmd["shots"] | 5, 1, 20)));
+    remoteTuneOffAtMs_ = 0;
+    if (client == kCloudClient && crosstalk_.active()) {
+      remoteTuneOffAtMs_ = (nowMs + kRemoteTuneMs) | 1u;
+      reply(client, msg::ok(type, "เริ่มทดสอบแล้ว ให้คนที่สนามยิงโซนที่ไฟติด"));
+    }
   } else if (strcmp(type, "crosstalk_cancel") == 0) {
     stopCrosstalk();
+    remoteTuneOffAtMs_ = 0;
   } else if (strcmp(type, "apply_suggested") == 0) {
     if (!validNode(cmd, node) || !hasReport_ || crosstalk_.nodeId() != node) {
       return reply(client, msg::error("bad_request", "ยังไม่มีผลทดสอบของหุ่นนี้"));
     }
+    keepPrevious(client, node);
     settings_.nodes[nodeIdToLane(node)].threshold = lastReport_.suggested;
     if (persist(client)) {
       pushConfig(node);
+      forgetHealth(node);
       reply(client, msg::ok(type, "ใช้ค่า threshold ที่แนะนำแล้ว"));
-      reply(client, msg::settings(settings_));
+      // settings() holds the range's Wi-Fi password: never into the cloud's command log.
+      if (client != kCloudClient) reply(client, msg::settings(settings_));
     }
   } else if (strcmp(type, "sim_nodes") == 0) {
     if (cmd["on"] | false) {
@@ -1258,6 +1312,8 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       cloud_.publishHello(msg::hello(settings_, false));
     }
   } else if (strcmp(type, "save_hardware") == 0) {
+    if (client == kCloudClient && !idle) return reply(client, msg::error("busy", "แก้ค่าจากเว็บได้เฉพาะตอนไม่มีเกม"));
+    keepPrevious(client, 0);
     if (!settings_.applyHardware(cmd["hardware"], error)) return reply(client, msg::error("invalid", error));
     if (persist(client)) {
       for (uint8_t n = 1; n <= kLaneCount; ++n) pushConfig(n);
@@ -1265,19 +1321,26 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     }
   } else if (strcmp(type, "save_node") == 0) {
     if (!validNode(cmd, node)) return reply(client, msg::error("bad_request", "ไม่มีหุ่นหมายเลขนี้"));
+    if (client == kCloudClient && !idle) return reply(client, msg::error("busy", "แก้ค่าจากเว็บได้เฉพาะตอนไม่มีเกม"));
+    keepPrevious(client, node);
+    const uint8_t zonesBefore = settings_.nodes[nodeIdToLane(node)].zonesEnabled;
     if (!settings_.applyNodeTuning(nodeIdToLane(node), cmd, error)) return reply(client, msg::error("invalid", error));
     if (persist(client)) {
       pushConfig(node);
+      forgetHealth(node);
+      if (settings_.nodes[nodeIdToLane(node)].zonesEnabled != zonesBefore) web_.broadcast(msg::publicConfig(settings_));
       reply(client, msg::ok(type, String("บันทึก threshold หุ่น ") + node + " แล้ว"));
     }
   } else if (strcmp(type, "save_zones") == 0) {
     if (!validNode(cmd, node)) return reply(client, msg::error("bad_request", "ไม่มีหุ่นหมายเลขนี้"));
     if (!idle) return reply(client, msg::error("busy", "เปลี่ยนจุดที่ให้ยิงได้เฉพาะตอนไม่มีเกม"));
+    keepPrevious(client, node);
     if (!settings_.applyNodeZones(nodeIdToLane(node), cmd, error)) return reply(client, msg::error("invalid", error));
     if (persist(client)) {
       pushConfig(node);
       reply(client, msg::ok(type, String("บันทึกจุดที่ให้ยิงของหุ่น ") + node + " แล้ว"));
-      reply(client, msg::settings(settings_));
+      forgetHealth(node);
+      if (client != kCloudClient) reply(client, msg::settings(settings_));  // has the Wi-Fi password
       web_.broadcast(msg::publicConfig(settings_));
     }
   } else if (strcmp(type, "save_wifi") == 0) {
@@ -1407,6 +1470,7 @@ void App::onHello(uint8_t node, const proto::HelloMsg& m) {
   const bool known = before.everSeen && !before.simulated && before.helloSeen;
   linkLog_.onHello(node, m.resetReason, nowMs, before.online, known);
   registry_.onHello(node, m, nowMs);
+  ota_.onNodeHello(node, m.build, m.resetReason);
   welcome(node);
 }
 
@@ -1423,6 +1487,7 @@ void App::onHit(uint8_t node, const proto::HitMsg& m, uint32_t nowMs) {
   registry_.touch(node, nowMs);
   if (m.zone >= kZoneCount) return;
   if (!admins_.empty()) toAdmins(msg::peaks(node, m.zone, m.peaks, true));
+  noteShot(node, m.zone, m.peaks, false, nowMs);
   if (crosstalk_.active()) return;  // tuning works on Peaks frames
   engine_.onHit(nodeIdToLane(node), m.zone, nowMs - m.ageMs, nowMs);
 }
@@ -1433,11 +1498,187 @@ void App::onHeartbeat(uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi) {
   linkLog_.onBeat(node, millis(), m.uptimeS, m.rssi);
   if (!wasOnline) ++nodesRev_;
   if (repair != 0) pushDesiredLeds(node, repair);
+  reconcileTuning(node, (m.flags & proto::kFlagTuning) != 0, millis());
+  feedHealth(node, millis());
+}
+
+void App::reconcileTuning(uint8_t node, bool nodeTuning, uint32_t nowMs) {
+  const uint8_t lane = nodeIdToLane(node);
+  const uint8_t bit = static_cast<uint8_t>(1u << node);
+  const bool wanted = (tuningMask_ & bit) != 0;
+  if (nodeTuning == wanted) {
+    tuneWrongSinceMs_[lane] = 0;
+    tuneReported_ &= static_cast<uint8_t>(~bit);
+    return;
+  }
+  // A command just sent takes a moment to show in the heartbeats.
+  if (tuneWrongSinceMs_[lane] == 0) tuneWrongSinceMs_[lane] = nowMs | 1u;
+  if (static_cast<int32_t>(nowMs - tuneWrongSinceMs_[lane]) < static_cast<int32_t>(kTuneRetryMs)) return;
+  tuneWrongSinceMs_[lane] = nowMs | 1u;
+  link_.sendCommand(node, wanted ? proto::CommandOp::TuneOn : proto::CommandOp::TuneOff);
+  if (wanted || (tuneReported_ & bit)) return;
+  tuneReported_ |= bit;
+  JsonDocument e;
+  e["kind"] = "tuning_stuck";
+  e["node"] = node;
+  e["game"] = engine_.isActive();
+  incidents_.add(cloud_, e, epochNow(nowMs));
+}
+
+// ---------------------------------------------------------------- remote diagnosis
+
+void App::noteShot(uint8_t node, uint8_t zone, const uint16_t* peaks, bool tuning, uint32_t nowMs) {
+  Shot s;
+  s.atMs = nowMs;
+  s.node = node;
+  s.zone = zone;
+  s.tuning = tuning;
+  s.game = engine_.isActive();
+  for (uint8_t z = 0; z < kZoneCount; ++z) s.peaks[z] = peaks[z];
+  shots_.push_back(s);
+  if (shots_.size() > kMaxShots) shots_.pop_front();
+  ++shotSeq_;
+  const bool stray = !s.game && everActive_ && nowMs - lastActiveMs_ < kAfterGameMs;
+  if (stray && !tuning) return;  // still shooting as the game ends
+  health_.onShot(node, zone, s.peaks,
+                 tuning ? diag::ShotSource::Tuning : s.game ? diag::ShotSource::Game : diag::ShotSource::Idle, nowMs);
+}
+
+void App::feedHealth(uint8_t node, uint32_t nowMs) {
+  const NodeStatus& n = registry_.node(node);
+  const NodeTuning& t = settings_.nodes[nodeIdToLane(node)];
+  diag::Beat b;
+  b.baseline = n.baseline;
+  b.noise = n.noise;
+  b.threshold = t.threshold;
+  b.weakCount = n.weakCount;
+  b.enabled = t.zonesEnabled;
+  b.hasWeak = (n.flags & proto::kFlagWeakStats) != 0;
+  health_.onBeat(node, b, nowMs);
+}
+
+void App::forgetHealth(uint8_t node) {
+  health_.reset(node);
+  // If the same fault comes back after this fix, it is reported again.
+  for (uint8_t z = 0; z < kZoneCount; ++z) incidents_.setReported(node, z, diag::ZoneState::Unknown);
+}
+
+void App::watchHealth(uint32_t nowMs) {
+  if (remoteTuneOffAtMs_ != 0 && static_cast<int32_t>(nowMs - remoteTuneOffAtMs_) >= 0) {
+    remoteTuneOffAtMs_ = 0;
+    if (crosstalk_.active()) stopCrosstalk();
+    for (uint8_t node = 1; node <= kLaneCount; ++node) {
+      if (tuningMask_ & (1u << node)) setTuning(node, false);
+    }
+  }
+  if (nowMs - lastHealthMs_ < 1000) return;
+  lastHealthMs_ = nowMs;
+
+  if (!bootReported_) {
+    bootReported_ = true;
+    JsonDocument e;
+    e["kind"] = "hub_boot";
+    e["reset"] = resetReason();
+    incidents_.add(cloud_, e, epochNow(nowMs));
+  }
+
+  for (uint8_t node = 1; node <= kLaneCount; ++node) {
+    const NodeStatus& n = registry_.node(node);
+    Down& d = down_[nodeIdToLane(node)];
+    if (d.down && !n.online) d.backMs = 0;
+    if (d.down && n.online && !n.simulated) {
+      if (d.backMs == 0) d.backMs = nowMs | 1u;
+      if (nowMs - d.backMs >= kBackSettleMs) {
+        // One entry per drop, written once it is back and the cause is known.
+        d.down = false;
+        JsonDocument e;
+        e["kind"] = "node_drop";
+        e["node"] = node;
+        for (size_t i = linkLog_.size(); i-- > 0;) {
+          const LinkEntry& l = linkLog_.at(i);
+          if (l.hubEvent || l.node != node) continue;
+          e["cause"] = toString(LinkLog::cause(l));
+          e["rssi"] = l.rssi;
+          e["game"] = l.game;
+          if (l.backMs != 0) e["down_s"] = (l.backMs - l.atMs) / 1000;
+          break;
+        }
+        incidents_.add(cloud_, e, epochNow(nowMs));
+      }
+    }
+
+    if (!n.online || n.simulated) continue;
+    for (uint8_t z = 0; z < kZoneCount; ++z) {
+      const diag::ZoneHealth& h = health_.zone(node, z);
+      const diag::ZoneState was = incidents_.reported(node, z);
+      if (h.state == was || h.state == diag::ZoneState::Unknown) continue;
+      incidents_.setReported(node, z, h.state);
+      // Worth an entry: a fault, or a zone known to be bad working again.
+      if (!diag::isBad(h.state) && !(diag::isBad(was) && h.state == diag::ZoneState::Ok)) continue;
+      JsonDocument e;
+      e["kind"] = "sensor";
+      e["node"] = node;
+      e["zone"] = z;
+      e["state"] = diag::toString(h.state);
+      e["was"] = diag::toString(was);
+      e["sure"] = h.sure;
+      e["game"] = engine_.isActive();
+      e["hits"] = h.hits;
+      e["weak"] = h.weak;
+      e["unfelt"] = h.unfelt;
+      e["missed"] = h.missStreak;
+      e["idle"] = h.idleHits;
+      e["noise"] = n.noise[z];
+      e["baseline"] = n.baseline[z];
+      e["weak_peak"] = n.weakPeak[z];
+      e["threshold"] = settings_.nodes[nodeIdToLane(node)].threshold[z];
+      e["node_build"] = n.build;
+      incidents_.add(cloud_, e, epochNow(nowMs));
+      if (cloud_.devSession()) adminStatusDue_ = true;
+    }
+  }
+  if (storageOk_) incidents_.tick(nowMs);
+}
+
+String App::shotsJson(uint32_t nowMs) const {
+  JsonDocument doc;
+  doc["seq"] = shotSeq_;
+  JsonArray items = doc["items"].to<JsonArray>();
+  for (const Shot& s : shots_) {
+    JsonObject o = items.add<JsonObject>();
+    o["ago_ms"] = nowMs - s.atMs;
+    o["node"] = s.node;
+    o["zone"] = s.zone;
+    o["tune"] = s.tuning;
+    o["game"] = s.game;
+    JsonArray p = o["peaks"].to<JsonArray>();
+    for (uint16_t v : s.peaks) p.add(v);
+  }
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+void App::keepPrevious(uint32_t client, uint8_t node) {
+  if (client != kCloudClient) return;
+  JsonDocument doc;
+  if (node == 0) {
+    doc["hardware"] = serialized(msg::hardware(settings_));
+  } else {
+    const NodeTuning& t = settings_.nodes[nodeIdToLane(node)];
+    doc["node"] = node;
+    JsonArray thr = doc["threshold"].to<JsonArray>();
+    for (uint16_t v : t.threshold) thr.add(v);
+    doc["zones_enabled"] = t.zonesEnabled;
+  }
+  cloudPrev_ = "";
+  serializeJson(doc, cloudPrev_);
 }
 
 void App::onPeaks(uint8_t node, const proto::PeaksMsg& m) {
   if (m.zone >= kZoneCount) return;
   toAdmins(msg::peaks(node, m.zone, m.peaks, false));
+  noteShot(node, m.zone, m.peaks, true, millis());
   if (!crosstalk_.active() || crosstalk_.nodeId() != node) return;
 
   std::array<uint16_t, kZoneCount> peaks{};
@@ -1470,7 +1711,8 @@ void App::pushConfig(uint8_t node) {
   }
   c.lockoutMs = settings_.hardware.lockoutMs;
   c.arbiterWindowMs = settings_.hardware.arbiterWindowMs;
-  c.brightness = settings_.hardware.brightness;
+  c.brightness = node == otaNode_ ? std::min(settings_.hardware.brightness, kOtaBrightness)
+                                  : settings_.hardware.brightness;
   c.colorOrder = settings_.hardware.colorOrder;
   c.ledProtocol = settings_.hardware.ledProtocol;
   c.volume = settings_.hardware.volume;
@@ -1505,6 +1747,7 @@ void App::setTuning(uint8_t node, bool on) {
   } else {
     tuningMask_ &= static_cast<uint8_t>(~(1u << node));
   }
+  tuneWrongSinceMs_[nodeIdToLane(node)] = 0;
   link_.sendCommand(node, on ? proto::CommandOp::TuneOn : proto::CommandOp::TuneOff);
 }
 
@@ -1546,6 +1789,9 @@ void App::setLaneLeds(uint8_t lane, uint8_t zoneMask, const LedSteady& steady, L
 
 void App::onGameEvent(const GameEvent& event) {
   // Hit sounds play on the big screen (web/sounds/hits/); the mannequins have no speaker.
+  if (event.kind == EventKind::Miss && !registry_.node(laneToNodeId(event.lane)).simulated) {
+    health_.onMiss(laneToNodeId(event.lane), event.zone);
+  }
   const String json = msg::event(event);
   web_.broadcast(json);
   cloud_.publishEvent(json);

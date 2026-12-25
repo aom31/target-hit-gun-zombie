@@ -35,7 +35,9 @@ class NodeLink {
   // detectedAgoMs: how long ago the arbiter decided the hit.
   void sendHit(const sensing::Detection& d, uint32_t detectedAgoMs, uint32_t nowMs);
   void sendPeaks(const sensing::Detection& d);
-  void sendOtaStatus(proto::OtaState state, uint8_t percent, proto::OtaError error);
+  void sendOtaStatus(proto::OtaState state, uint8_t percent, proto::OtaError error, int16_t detail = 0);
+  // While an update runs the radio belongs to the Wi-Fi download: stay on this channel.
+  void holdChannel(bool hold) { holdChannel_ = hold; }
 
   bool everPaired() const { return paired_; }
   bool registered() const { return paired_ && helloAcked_; }  // the hub accepted our Hello
@@ -94,6 +96,7 @@ class NodeLink {
   bool paired_ = false;
   bool helloAcked_ = false;
   uint8_t channel_ = kDefaultWifiChannel;
+  bool holdChannel_ = false;
   std::atomic<uint32_t> lastHeardMs_{0};  // written by the Wi-Fi task too (onSent)
   uint32_t lastHopMs_ = 0;
   uint32_t lastHeartbeatMs_ = 0;

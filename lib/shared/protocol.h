@@ -55,6 +55,7 @@ enum class CommandOp : uint8_t {
 constexpr uint8_t kFlagTuning = 0x01;
 constexpr uint8_t kFlagCalibrated = 0x02;
 constexpr uint8_t kFlagConfigured = 0x04;
+constexpr uint8_t kFlagWeakStats = 0x08;  // weakCount / weakPeak below are filled in
 
 #pragma pack(push, 1)
 
@@ -104,6 +105,10 @@ struct HeartbeatMsg {
   uint16_t threshold[kZoneCount];
   uint8_t ledState[kZoneCount];  // LedSteady::packed()
   uint32_t hitCount;
+  // Added for remote diagnosis: strikes felt but below the threshold, so never sent as
+  // hits. Firmware from before it sends a shorter heartbeat (see decodeHeartbeat).
+  uint16_t weakCount[kZoneCount];  // since the node started
+  uint16_t weakPeak[kZoneCount];   // the latest one's peak
 };
 
 struct PeaksMsg {
@@ -168,7 +173,11 @@ struct OtaStatusMsg {
   OtaState state;
   uint8_t percent;
   OtaError error;
+  // Added later, only for finding out what went wrong (see decodeOtaStatus): an HTTP
+  // status or negative HTTPClient error, or kOtaDetailWifi + the Wi-Fi disconnect reason.
+  int16_t detail;
 };
+constexpr int16_t kOtaDetailWifi = 1000;
 
 struct CommandMsg {
   Header h;
@@ -231,6 +240,24 @@ inline bool decodeHello(const uint8_t* data, size_t len, HelloMsg& out) {
   if (len < kOldSize) return false;
   out = HelloMsg{};
   std::memcpy(&out, data, len < sizeof(HelloMsg) ? len : sizeof(HelloMsg));
+  return true;
+}
+
+// A heartbeat from firmware without the weak-strike fields: they read as 0.
+inline bool decodeHeartbeat(const uint8_t* data, size_t len, HeartbeatMsg& out) {
+  constexpr size_t kOldSize = sizeof(HeartbeatMsg) - 2 * kZoneCount * sizeof(uint16_t);
+  if (data == nullptr || len < kOldSize) return false;
+  out = HeartbeatMsg{};
+  std::memcpy(&out, data, len < sizeof(HeartbeatMsg) ? kOldSize : sizeof(HeartbeatMsg));
+  return true;
+}
+
+// An update report from firmware without `detail`: it reads as 0.
+inline bool decodeOtaStatus(const uint8_t* data, size_t len, OtaStatusMsg& out) {
+  constexpr size_t kOldSize = sizeof(OtaStatusMsg) - sizeof(int16_t);
+  if (data == nullptr || len < kOldSize) return false;
+  out = OtaStatusMsg{};
+  std::memcpy(&out, data, len < sizeof(OtaStatusMsg) ? kOldSize : sizeof(OtaStatusMsg));
   return true;
 }
 
