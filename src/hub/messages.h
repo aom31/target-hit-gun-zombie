@@ -46,6 +46,8 @@ String member(const game::Member& m, const String& token);
 String memberInvalid(uint32_t id);
 // Admin search results.
 String memberList(const std::vector<const game::Member*>& list);
+// To any phone typing a player name: ids and names only (both already on the boards).
+String memberSuggest(const char* typed, const std::vector<const game::Member*>& list);
 String nodesDetail(const NodeRegistry& nodes, const HubSettings& s);
 // Why mannequins lost the hub, newest last (link_log.h). epochOffsetMs: hub time to
 // wall clock, 0 = the hub has no clock yet (entries then carry only ago_s).

@@ -1168,6 +1168,9 @@ void App::onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd
     }
     members_.limiter().succeed(key);
     reply(client, msg::member(*m, members_.tokenFor(*m)));
+  } else if (strcmp(type, "member_suggest") == 0) {
+    const char* typed = cmd["q"] | "";
+    reply(client, msg::memberSuggest(typed, book.suggest(typed, 6)));
   } else if (strcmp(type, "member_check") == 0) {
     // A phone checks the members it remembers; stale ones are dropped there.
     const uint32_t id = cmd["id"] | 0UL;

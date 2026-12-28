@@ -1118,6 +1118,7 @@
     members: saved.get('members', []), // members signed in on this phone: [{ id, name, token, key }]
     kiosk: saved.get('kiosk', false), // big screen at the range (#screen)
     soundOn: saved.get('sound', true), // game sounds on this device (button on the play screen)
+    lastNames: saved.get('names', ['', '']), // names of the last game started here ("you" on the boards)
     memberSlot: null,   // player slot waiting for a sign-in/sign-up answer
     orders: [],         // open paid-game orders from the hub
     ordersSeen: false,  // the first orders list has arrived (don't announce what was already there)
@@ -1127,7 +1128,7 @@
       trial: false,
       who: [null, null], // member id per player slot, null = guest
       guns: saved.get('guns', [-1, -1]),
-      names: saved.get('names', ['', '']),
+      names: ['', ''], // typed anew for every game (see clearPlayers)
       duration: saved.get('duration', 60),
       difficulty: saved.get('difficulty', 1),
     },
@@ -1276,6 +1277,13 @@
       toast(t('สวัสดี {name} · เกมนี้จะบันทึกในประวัติของคุณ', { name: m.name }), 'ok');
       if (route() === 'setup') render();
     }
+  }
+  // Opening the setup page starts with nobody filled in: phones are shared, and the last
+  // player's name must not end up on the next one's game.
+  function clearPlayers() {
+    S.setup.names = ['', ''];
+    S.setup.who = [null, null];
+    S.memberSlot = null;
   }
   function onMemberInvalid(id) {
     S.members = S.members.filter((m) => m.id !== id);
@@ -1612,6 +1620,9 @@
       case 'member_invalid':
         onMemberInvalid(m.id);
         break;
+      case 'member_suggest':
+        if (route() === 'setup') Views.setup.onSuggest(m);
+        break;
       case 'members':
         if (route() === 'admin') Admin.renderMembers(m.members ?? []);
         break;
@@ -1839,6 +1850,7 @@
     document.body.classList.toggle('kiosk', S.kiosk);
     const view = Views[name] ?? Views.home;
     const main = $('#view');
+    if (name === 'setup' && document.body.dataset.route !== 'setup') clearPlayers();
     main.innerHTML = view.html();
     view.mount?.(main);
     window.scrollTo(0, 0);
@@ -2847,8 +2859,12 @@
         const body = m
           ? `<div class="member-on"><span>⭐ <b>${esc(m.name)}</b> <small class="muted num">${esc(memberNo(m))}</small> <small class="muted">${t('สมาชิก · บันทึกประวัติให้')}</small></span>
                <button class="btn ghost small" type="button" data-act="guest" data-slot="${i}">${t('เปลี่ยน')}</button></div>`
-          : `<input type="text" id="name-${i}" class="name-input" data-slot="${i}" maxlength="16" autocomplete="off"
-               value="${esc(st.names[i] ?? '')}" placeholder="${t('ชื่อผู้เล่น (บังคับ ขึ้นในตารางอันดับ)')}">
+          : `<div class="name-box">
+               <input type="text" id="name-${i}" class="name-input" data-slot="${i}" maxlength="16" autocomplete="off"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="name-suggest-${i}"
+                 value="${esc(st.names[i] ?? '')}" placeholder="${t('ชื่อผู้เล่น (บังคับ ขึ้นในตารางอันดับ)')}">
+               <div class="name-suggest" id="name-suggest-${i}" role="listbox" aria-label="${t('สมาชิกที่ชื่อตรงกับที่พิมพ์')}" hidden></div>
+             </div>
              <p class="small name-taken" id="name-taken-${i}" hidden></p>
              ${
                others.length
@@ -3024,7 +3040,12 @@
         if (!ev.target.classList.contains('name-input')) return;
         S.setup.names[Number(ev.target.dataset.slot)] = ev.target.value;
         this.checkName(ev.target);
+        this.askSuggest(ev.target);
       });
+      panel.addEventListener('keydown', (ev) => ev.target.classList.contains('name-input') && this.onSuggestKey(ev));
+      // Pressing a suggestion must not blur the box first: that would close the list.
+      panel.addEventListener('mousedown', (ev) => ev.target.closest('.name-suggest') && ev.preventDefault());
+      panel.addEventListener('focusout', (ev) => ev.target.classList.contains('name-input') && this.closeSuggest(ev.target));
       $$('.name-input', root).forEach((el) => this.checkName(el));
       panel.addEventListener('click', (ev) => this.onMemberClick(ev, root));
       $('#challenge-box', root).addEventListener('click', (ev) => {
@@ -3051,6 +3072,20 @@
       if (act === 'use') {
         st.who[slot] = Number(btn.dataset.member);
         render();
+      } else if (act === 'pick') {
+        // A suggested member: signed in on this phone plays right away, else their PIN first.
+        const id = Number(btn.dataset.member);
+        if (memberById(id)) {
+          st.who[slot] = id;
+          return render();
+        }
+        const input = $(`#name-${slot}`, root);
+        input.value = btn.dataset.name;
+        st.names[slot] = btn.dataset.name;
+        this.closeSuggest(input);
+        this.checkName(input);
+        $(`[data-act="login"][data-slot="${slot}"]`, root).click();
+        $('.m-pin', form).focus();
       } else if (act === 'guest') {
         st.who[slot] = null;
         render();
@@ -3121,6 +3156,66 @@
     out.textContent = taken
       ? t('ชื่อนี้เป็นของสมาชิก ⭐ ถ้าเป็นคุณ กด "เข้าสู่ระบบสมาชิก" เกมนี้จะได้นับในอันดับและประวัติของคุณ ถ้าเล่นแบบแขก จะขึ้นเป็นคนละคน')
       : '';
+  };
+
+  // Member names under the box while typing. The hub looks them up (it has everyone, also
+  // members who never played); an answer to older text is dropped.
+  Views.setup.askSuggest = function (input) {
+    clearTimeout(this.suggestTimer);
+    const q = input.value.trim();
+    if (!q || CLOUD || !S.connected || VersionLock.active()) return this.closeSuggest(input);
+    this.suggestTimer = setTimeout(() => {
+      this.suggestSlot = Number(input.dataset.slot);
+      send({ t: 'member_suggest', q });
+    }, 200);
+  };
+  Views.setup.onSuggest = function (m) {
+    const slot = this.suggestSlot;
+    const input = $(`#name-${slot}`);
+    if (!input || document.activeElement !== input || input.value.trim() !== m.q) return;
+    // Not the member already playing in the other slot.
+    const list = (m.members ?? []).filter((k) => !S.setup.who.includes(k.id));
+    if (!list.length) return this.closeSuggest(input);
+    const box = $(`#name-suggest-${slot}`);
+    box.innerHTML = list
+      .map(
+        (k, i) => `<button type="button" role="option" id="name-opt-${slot}-${i}" tabindex="-1" aria-selected="false" data-act="pick" data-slot="${slot}"
+          data-member="${k.id}" data-name="${esc(k.name)}"><b>⭐ ${esc(k.name)}</b><small>${memberById(k.id) ? t('แตะเพื่อเลือก') : t('แตะแล้วใส่ PIN')}</small></button>`,
+      )
+      .join('');
+    box.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    input.removeAttribute('aria-activedescendant');
+  };
+  Views.setup.closeSuggest = function (input) {
+    clearTimeout(this.suggestTimer);
+    const box = $(`#name-suggest-${input.dataset.slot}`);
+    if (box) box.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  };
+  Views.setup.onSuggestKey = function (ev) {
+    const input = ev.target;
+    const box = $(`#name-suggest-${input.dataset.slot}`);
+    if (!box || box.hidden || ev.isComposing) return;
+    const options = $$('button', box);
+    const at = options.findIndex((o) => o.classList.contains('on'));
+    if (ev.key === 'Escape') {
+      this.closeSuggest(input);
+    } else if (ev.key === 'Enter' && at >= 0) {
+      ev.preventDefault();
+      options[at].click();
+    } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      const down = ev.key === 'ArrowDown';
+      const next = at < 0 ? (down ? 0 : options.length - 1) : (at + (down ? 1 : -1) + options.length) % options.length;
+      options.forEach((o, i) => {
+        o.classList.toggle('on', i === next);
+        o.setAttribute('aria-selected', String(i === next));
+      });
+      input.setAttribute('aria-activedescendant', options[next].id);
+      options[next].scrollIntoView({ block: 'nearest' });
+    }
   };
 
   // What the setup screen would cost, per player and in total (the hub prices it again).
@@ -3238,7 +3333,8 @@
       return;
     }
     saved.set('guns', st.guns);
-    saved.set('names', st.names);
+    S.lastNames = [...st.names];
+    saved.set('names', S.lastNames);
     const free = pricingOn() && can(ROLE.director) && Boolean(st.free);
     const trial = pricingOn() && st.trial && !free && st.mode !== IPSC;
     const request = {
@@ -4638,7 +4734,7 @@
     // Who "you" are on this phone: members signed in here, else the last name typed.
     mine() {
       const keys = new Set(S.members.map((m) => `m:${m.id}`));
-      const name = (S.setup.names?.[0] ?? '').trim();
+      const name = (S.lastNames?.[0] ?? '').trim();
       if (name) keys.add(Stats.nameKey({ name }));
       return keys;
     },

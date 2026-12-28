@@ -281,6 +281,19 @@ String memberList(const std::vector<const game::Member*>& list) {
   return serialize(doc);
 }
 
+String memberSuggest(const char* typed, const std::vector<const game::Member*>& list) {
+  JsonDocument doc;
+  doc["t"] = "member_suggest";
+  doc["q"] = typed;
+  JsonArray arr = doc["members"].to<JsonArray>();
+  for (const game::Member* m : list) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = m->id;
+    o["name"] = m->name.c_str();
+  }
+  return serialize(doc);
+}
+
 String orderCreated(const Order& o) {
   JsonDocument doc;
   doc["t"] = "order_created";

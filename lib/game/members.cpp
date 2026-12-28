@@ -145,6 +145,24 @@ std::vector<const Member*> MemberBook::search(const std::string& query, size_t l
   return out;
 }
 
+std::vector<const Member*> MemberBook::suggest(const std::string& typed, size_t limit) const {
+  std::vector<const Member*> starts;
+  std::vector<const Member*> contains;
+  const std::string q = nameKey(typed);
+  if (q.empty()) return starts;
+  for (const Member& m : members_) {
+    if (starts.size() >= limit) break;
+    const size_t at = nameKey(m.name).find(q);
+    if (at == 0) starts.push_back(&m);
+    else if (at != std::string::npos && contains.size() < limit) contains.push_back(&m);
+  }
+  for (const Member* m : contains) {
+    if (starts.size() >= limit) break;
+    starts.push_back(m);
+  }
+  return starts;
+}
+
 void MemberBook::load(std::vector<Member> members, uint32_t nextId) {
   members_ = std::move(members);
   nextId_ = std::max<uint32_t>(nextId, 1);

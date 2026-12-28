@@ -66,6 +66,9 @@ class MemberBook {
   const Member* findByName(const std::string& name) const;
   // Name contains query; a member number ("M00012", "12") also finds that member, first.
   std::vector<const Member*> search(const std::string& query, size_t limit) const;
+  // For the name box while a player types: names starting with the text first, then names
+  // containing it. Nothing for empty text, so nobody gets the whole list.
+  std::vector<const Member*> suggest(const std::string& typed, size_t limit) const;
 
   const std::vector<Member>& all() const { return members_; }
   // Loading from storage: takes members as saved (no validation of the hash). nextId is

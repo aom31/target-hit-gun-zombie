@@ -343,6 +343,13 @@
           fails.delete(k);
           return emit(memberMsg(m));
         }
+        case 'member_suggest': {
+          // As MemberBook::suggest: names starting with the text first, never the whole list.
+          const q = nameKey(cmd.q ?? '');
+          const at = (m) => nameKey(m.name).indexOf(q);
+          const list = q ? [...members.filter((m) => at(m) === 0), ...members.filter((m) => at(m) > 0)].slice(0, 6) : [];
+          return emit({ t: 'member_suggest', q: cmd.q ?? '', members: list.map(({ id, name }) => ({ id, name })) });
+        }
         case 'member_check': {
           const m = find();
           return emit(m ? memberMsg(m) : { t: 'member_invalid', id: cmd.id });
@@ -1018,6 +1025,7 @@
           return orderCommand(cmd);
         case 'member_register':
         case 'member_login':
+        case 'member_suggest':
         case 'member_check':
         case 'member_delete':
         case 'member_search':
