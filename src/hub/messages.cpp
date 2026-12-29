@@ -281,6 +281,35 @@ String memberList(const std::vector<const game::Member*>& list) {
   return serialize(doc);
 }
 
+String cloudMembers(const std::vector<const game::Member*>& list, size_t total, const String& query) {
+  JsonDocument doc;
+  doc["total"] = total;
+  doc["q"] = query;
+  JsonArray arr = doc["list"].to<JsonArray>();
+  for (const game::Member* m : list) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = m->id;
+    o["no"] = game::memberNo(m->id).c_str();
+    o["name"] = m->name.c_str();
+    o["phone"] = !m->last4.empty();
+    o["ts"] = m->createdTs;
+  }
+  return serialize(doc);
+}
+
+String memberSuggest(const char* typed, const std::vector<const game::Member*>& list) {
+  JsonDocument doc;
+  doc["t"] = "member_suggest";
+  doc["q"] = typed;
+  JsonArray arr = doc["members"].to<JsonArray>();
+  for (const game::Member* m : list) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = m->id;
+    o["name"] = m->name.c_str();
+  }
+  return serialize(doc);
+}
+
 String orderCreated(const Order& o) {
   JsonDocument doc;
   doc["t"] = "order_created";
@@ -486,6 +515,12 @@ String settings(const HubSettings& s) {
   s.toJson(out, false);
   // Only sent to authenticated admins: the join-game poster prints this as a Wi-Fi QR.
   out["wifi"]["password"] = s.wifi.password;
+  return serialize(doc);
+}
+
+String cloudSettings(const HubSettings& s) {
+  JsonDocument doc;
+  s.toJson(doc.to<JsonObject>(), false);
   return serialize(doc);
 }
 

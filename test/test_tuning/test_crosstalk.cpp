@@ -62,11 +62,36 @@ void test_poor_isolation_shows_low_ratio() {
   TEST_ASSERT_TRUE(r.ratioX10[0] < CrosstalkTest::kMinRatioX10);
 }
 
+void test_a_stray_touch_does_not_lower_the_suggestion() {
+  CrosstalkTest t;
+  t.start(1, 5);
+  for (uint8_t z = 0; z < kZoneCount; ++z) {
+    for (uint8_t s = 0; s < 5; ++s) t.record(z == 1 && s == 3 ? strike(z, 28, 5) : strike(z, 1000 + s, 100));
+  }
+  const CrosstalkReport r = t.report({{2, 2, 2, 2, 2}});
+  TEST_ASSERT_EQUAL_UINT16(1000, r.minHit[1]);
+  TEST_ASSERT_EQUAL_UINT16(400, r.suggested[1]);
+  TEST_ASSERT_EQUAL_UINT16(100, r.avg[1][0]);  // left out of the averages too
+}
+
+void test_a_light_but_real_shot_still_counts() {
+  CrosstalkTest t;
+  t.start(1, 3);
+  for (uint8_t z = 0; z < kZoneCount; ++z) {
+    t.record(strike(z, 1000, 100));
+    t.record(strike(z, 300, 50));
+    t.record(strike(z, 900, 100));
+  }
+  TEST_ASSERT_EQUAL_UINT16(120, t.report({{2, 2, 2, 2, 2}}).suggested[0]);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_walks_all_zones_then_finishes);
   RUN_TEST(test_report_averages_ratios_and_suggestions);
   RUN_TEST(test_noise_floor_raises_suggestion);
   RUN_TEST(test_poor_isolation_shows_low_ratio);
+  RUN_TEST(test_a_stray_touch_does_not_lower_the_suggestion);
+  RUN_TEST(test_a_light_but_real_shot_still_counts);
   return UNITY_END();
 }

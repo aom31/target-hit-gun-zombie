@@ -677,6 +677,17 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 /* ---------------------------------------------------------------- members */
 .field-title { font-weight: 700; }
 .player-slot { gap: 8px; }
+/* Member names under the name box while typing. The panel sits above the ones after it. */
+#players-panel { position: relative; z-index: 5; }
+.name-box { position: relative; }
+.name-suggest { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 20; max-height: 264px; overflow-y: auto;
+  border: 1px solid var(--gold); border-radius: 12px; background: #111815; box-shadow: 0 12px 30px rgb(0 0 0 / 60%); }
+.name-suggest button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px;
+  padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.name-suggest button:last-child { border-bottom: 0; }
+.name-suggest button:hover, .name-suggest button.on { background: rgb(255 211 79 / 14%); }
+.name-suggest b { min-width: 0; overflow-wrap: anywhere; }
+.name-suggest small { flex: none; color: var(--muted); }
 .member-on { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px;
   border: 1px solid var(--gold); border-radius: 12px; background: rgb(255 211 79 / 10%); }
 .chip.member { border-color: rgb(255 211 79 / 55%); }
@@ -1592,3 +1603,10 @@ body { text-wrap: pretty; }
 .dev-facts { margin: 0; padding-left: 18px; }
 .dev-inc { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid rgb(255 255 255 / 8%); }
 .dev-alert { margin: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--blood); color: var(--blood); font-weight: 600; }
+
+/* Developer page: the owner's shop settings, read only but easy to read. */
+.dev-ro { border: 0; margin: 0; padding: 0; min-width: 0; }
+.dev-ro button, .dev-ro .file-offscreen { display: none; }
+.dev-ro :is(input, select):disabled { opacity: 1; color: var(--ink); -webkit-text-fill-color: var(--ink); cursor: default; }
+.dev-lock { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--amber); }
+.dev-sync { margin: 0; }

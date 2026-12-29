@@ -554,6 +554,27 @@ void test_ready_check_lights_the_ready_zone() {
   TEST_ASSERT_EQUAL(static_cast<int>(LedColor::Yellow), static_cast<int>(led.steady.color));
 }
 
+// The zone was struck while dark; the report reached the hub after it lit.
+void test_strike_before_the_light_does_not_score() {
+  const uint32_t t = startAndLight(soloRequest());
+  const uint8_t zone = static_cast<uint8_t>(engine->snapshot(t).lanes[0].target);
+  engine->onHit(0, zone, t - 20, t);
+  auto s = engine->snapshot(t);
+  TEST_ASSERT_EQUAL(0, s.players[0].hits);
+  TEST_ASSERT_EQUAL(1, s.players[0].wrong);
+  TEST_ASSERT_EQUAL(static_cast<int>(LanePhase::Active), static_cast<int>(s.lanes[0].phase));
+  engine->onHit(0, zone, t + 400, t + 410);  // the target can still be shot
+  s = engine->snapshot(t + 410);
+  TEST_ASSERT_EQUAL(1, s.players[0].hits);
+}
+
+void test_ipsc_strike_before_the_signal_is_ignored() {
+  const uint32_t t = startIpsc(ipscRequest());
+  engine->onHit(0, 0, t - 100, t);
+  engine->onHit(0, 0, t - 90, t);
+  TEST_ASSERT_EQUAL(0, engine->snapshot(t).players[0].hits);
+}
+
 // ---------------------------------------------------------------- reload breaks
 
 struct ReloadRun {
@@ -1414,6 +1435,8 @@ int main(int, char**) {
   RUN_TEST(test_ready_check_staff_start_and_pause);
   RUN_TEST(test_ready_check_skips_ipsc);
   RUN_TEST(test_ready_check_lights_the_ready_zone);
+  RUN_TEST(test_strike_before_the_light_does_not_score);
+  RUN_TEST(test_ipsc_strike_before_the_signal_is_ignored);
   RUN_TEST(test_reload_breaks_follow_the_magazine);
   RUN_TEST(test_reload_break_stops_targets_and_clock);
   RUN_TEST(test_reload_breaks_duel_and_hard);

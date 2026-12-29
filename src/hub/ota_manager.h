@@ -91,6 +91,8 @@ class OtaManager {
   // App task, game idle. False + reason (Thai) when it can't start.
   bool requestInstall(String& why);
   bool busy() const { return phase_.load() == Phase::Installing || phase_.load() == Phase::Restarting; }
+  // App task, every tick: the web UI never repairs itself (which restarts the hub) mid-game.
+  void setGameActive(bool on) { gameActive_ = on; }
   Status status() const;
   uint32_t revision() const { return revision_.load(); }
 
@@ -127,6 +129,9 @@ class OtaManager {
     Part hub, web, node;
   };
 
+  // Power cut mid-install: frees what the download left behind and notes a web UI that
+  // may be half written.
+  void clearLeftovers();
   static void taskEntry(void* arg);
   void run();
   bool check();
@@ -135,7 +140,7 @@ class OtaManager {
   bool updateNodes(const Manifest& m, uint8_t& left);
   bool updateNode(uint8_t node, uint32_t build);
   // One try, up to the moment it works or stops working.
-  diag::OtaEvidence tryNode(uint8_t node, uint32_t build, uint8_t attempt);
+  diag::OtaEvidence tryNode(uint8_t node, uint32_t build, uint8_t attempt, uint8_t attempts);
   // Waits for a mannequin that failed to be back and settled. True = it can be tried again.
   bool waitForNode(uint8_t node, uint32_t build);
   void noteAttempt(uint8_t node, uint8_t attempt, diag::OtaCause cause, uint8_t apClients);
@@ -160,12 +165,14 @@ class OtaManager {
   std::atomic<Phase> phase_{Phase::Idle};
   std::atomic<bool> checkRequested_{false};
   std::atomic<bool> installRequested_{false};
+  std::atomic<bool> gameActive_{false};
   std::atomic<uint32_t> revision_{0};
   std::atomic<uint8_t> nodeRequest_{0};
   std::atomic<uint8_t> updatingNode_{0};
   std::atomic<bool> reportDirty_{false};
   bool supported_ = false;
   uint32_t webBuild_ = 0;
+  bool webSuspect_ = false;  // its install was cut short (kWebPath was still there at boot)
 
   mutable std::mutex mutex_;  // guards everything below
   Manifest manifest_;

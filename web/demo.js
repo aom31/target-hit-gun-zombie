@@ -343,6 +343,13 @@
           fails.delete(k);
           return emit(memberMsg(m));
         }
+        case 'member_suggest': {
+          // As MemberBook::suggest: names starting with the text first, never the whole list.
+          const q = nameKey(cmd.q ?? '');
+          const at = (m) => nameKey(m.name).indexOf(q);
+          const list = q ? [...members.filter((m) => at(m) === 0), ...members.filter((m) => at(m) > 0)].slice(0, 6) : [];
+          return emit({ t: 'member_suggest', q: cmd.q ?? '', members: list.map(({ id, name }) => ({ id, name })) });
+        }
         case 'member_check': {
           const m = find();
           return emit(m ? memberMsg(m) : { t: 'member_invalid', id: cmd.id });
@@ -1018,6 +1025,7 @@
           return orderCommand(cmd);
         case 'member_register':
         case 'member_login':
+        case 'member_suggest':
         case 'member_check':
         case 'member_delete':
         case 'member_search':
@@ -1060,9 +1068,13 @@
             nodes: [1, 2].map((id) => ({ id, online: online[id - 1], build: 105, updating: false, percent: 0 })) });
         case 'ota_install': return toast('(จำลอง) ไม่มีอะไรต้องติดตั้ง');
         case 'led_test': return toast(`(จำลอง) ไฟโซน ${cmd.zone + 1} ของหุ่น ${cmd.node} ติดสีเขียว 2 วินาที`);
-        case 'identify': return ok('identify', `(จำลอง) หุ่น ${cmd.node} กระพริบไฟ`);
-        case 'calibrate': return ok('calibrate', `(จำลอง) หุ่น ${cmd.node} calibrate แล้ว`);
-        case 'reboot_node': return ok('reboot_node', `(จำลอง) รีสตาร์ทหุ่น ${cmd.node}`);
+        case 'identify':
+        case 'calibrate':
+        case 'reboot_node':
+          if (['countdown', 'running'].includes(g.state)) return error('busy', 'กำลังเล่นอยู่ กดพักเกมก่อน');
+          if (cmd.t === 'calibrate') return ok('calibrate', `(จำลอง) หุ่น ${cmd.node} calibrate แล้ว`);
+          if (cmd.t === 'reboot_node') return ok('reboot_node', `(จำลอง) รีสตาร์ทหุ่น ${cmd.node}`);
+          return ok('identify', `(จำลอง) หุ่น ${cmd.node} กระพริบไฟ`);
         case 'tune':
           tuning[cmd.node - 1] = Boolean(cmd.on);
           emit(nodesDetail());
@@ -1153,7 +1165,7 @@
           emit({ t: 'settings', settings });
           return ok('save_node', `บันทึก threshold หุ่น ${cmd.node} แล้ว`);
         case 'save_wifi':
-          settings.wifi = { ...cmd.wifi };
+          settings.wifi = { ...cmd.wifi, password: cmd.wifi.password || settings.wifi.password }; // blank: keep it
           emit({ t: 'settings', settings });
           return ok('save_wifi', 'บันทึกแล้ว รีสตาร์ท hub เพื่อใช้ค่า WiFi ใหม่');
         case 'set_pins': {

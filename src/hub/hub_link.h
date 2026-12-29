@@ -54,6 +54,8 @@ class HubLink {
 
   bool sendLed(uint8_t node, uint8_t zoneMask, const LedSteady& steady, LedColor flash, uint16_t flashMs);
   bool sendConfig(uint8_t node, const proto::ConfigMsg& body);
+  // The latest config sent to this node was never acknowledged (lost, or the node was away).
+  bool configUnconfirmed(uint8_t node) const { return isMannequinNodeId(node) && peers_[node].configDue; }
   bool sendCommand(uint8_t node, proto::CommandOp op);
   bool sendSound(uint8_t node, uint8_t folder, uint8_t track);
   bool sendOta(uint8_t node, const proto::OtaMsg& body);
@@ -64,6 +66,8 @@ class HubLink {
     bool known = false;
     uint8_t mac[6] = {};
     proto::SeqWindow inbound;
+    uint16_t configSeq = 0;
+    bool configDue = false;
   };
   struct Pending {
     bool active = false;

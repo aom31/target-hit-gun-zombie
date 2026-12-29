@@ -21,6 +21,10 @@ struct CrosstalkReport {
 class CrosstalkTest {
  public:
   static constexpr uint8_t kMinRatioX10 = 30;
+  static constexpr uint8_t kMaxShots = 20;
+  // Below 1/4 of the zone's median strike it was a touch or a stray, not a shot at the
+  // zone. One of those used to drag the suggested threshold down to almost nothing.
+  static constexpr uint8_t kStrayDiv = 4;
 
   void start(uint8_t nodeId, uint8_t shotsPerZone);
   void cancel() { active_ = false; }
@@ -42,9 +46,9 @@ class CrosstalkTest {
   uint8_t zone_ = 0;
   uint8_t shot_ = 0;
   uint8_t shotsPerZone_ = 5;
-  std::array<std::array<uint32_t, kZoneCount>, kZoneCount> sum_{};
   std::array<uint8_t, kZoneCount> count_{};
-  std::array<uint16_t, kZoneCount> minHit_{};
+  // [struck zone][shot][channel]
+  std::array<std::array<std::array<uint16_t, kZoneCount>, kMaxShots>, kZoneCount> peaks_{};
 };
 
 }  // namespace tr::hub

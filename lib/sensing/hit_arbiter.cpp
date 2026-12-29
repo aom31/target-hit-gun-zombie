@@ -17,6 +17,9 @@ void HitArbiter::startCalibration(uint16_t samples) {
   calSum_.fill(0);
   phase_ = Phase::Idle;
   weakActive_ = false;
+  loudFrames_.fill(0);
+  windowFrames_ = 0;
+  muted_.fill(false);
 }
 
 uint16_t HitArbiter::trigger(uint8_t ch) const {
@@ -44,6 +47,11 @@ bool HitArbiter::process(const std::array<uint16_t, kZoneCount>& raw, uint32_t n
     const float d = static_cast<float>(raw[ch]) - baseline_[ch];
     delta[ch] = static_cast<uint16_t>(d < 0 ? -d : d);
   }
+  trackLoud(delta);
+  const std::array<uint16_t, kZoneCount> felt = delta;  // with muted channels, for adapt()
+  for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
+    if (muted_[ch] && !tuning_) delta[ch] = 0;
+  }
 
   switch (phase_) {
     case Phase::Idle: {
@@ -54,7 +62,7 @@ bool HitArbiter::process(const std::array<uint16_t, kZoneCount>& raw, uint32_t n
       }
       if (!triggered) {
         trackWeak(delta, nowUs);
-        adapt(raw, delta);
+        adapt(raw, felt);
         return false;
       }
       weakActive_ = false;  // the start of a real hit, not a weak one
@@ -85,6 +93,8 @@ bool HitArbiter::process(const std::array<uint16_t, kZoneCount>& raw, uint32_t n
       phase_ = Phase::Settle;
       lockoutEndsUs_ = detectedAtUs_ + static_cast<uint32_t>(cfg_.lockoutMs) * 1000u;
       quietFrames_ = 0;
+      rebaseSum_.fill(0);
+      rebaseFrames_ = 0;
       if (winner < 0) return false;  // trigger was a spike that vanished before the window closed
 
       out.zone = static_cast<uint8_t>(winner);
@@ -104,7 +114,22 @@ bool HitArbiter::process(const std::array<uint16_t, kZoneCount>& raw, uint32_t n
         if (delta[ch] >= static_cast<uint16_t>(trigger(ch) * kReleaseRatio)) quiet = false;
       }
       quietFrames_ = quiet ? static_cast<uint8_t>(quietFrames_ + 1) : 0;
-      if (quietFrames_ >= kQuietFramesToRelease || reached(nowUs, lockoutEndsUs_ + kMaxSettleUs)) {
+      if (reached(nowUs, lockoutEndsUs_ + kMaxSettleUs - kRebaseUs)) {
+        for (uint8_t ch = 0; ch < kZoneCount; ++ch) rebaseSum_[ch] += raw[ch];
+        ++rebaseFrames_;
+      }
+      const bool released = quietFrames_ >= kQuietFramesToRelease;
+      if (released || reached(nowUs, lockoutEndsUs_ + kMaxSettleUs)) {
+        // No strike rings this long: the channel rests somewhere else now (a connector
+        // moved). Take that as its new rest level, or it would trigger again for ever:
+        // adapt() only runs while nothing triggers.
+        if (!released) {
+          for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
+            if (delta[ch] >= static_cast<uint16_t>(trigger(ch) * kReleaseRatio)) {
+              baseline_[ch] = static_cast<float>(rebaseSum_[ch]) / static_cast<float>(rebaseFrames_);
+            }
+          }
+        }
         phase_ = Phase::Idle;
         holdWeak(nowUs + kWeakQuietUs);  // the tail of this hit is not a weak strike
       }
@@ -112,6 +137,20 @@ bool HitArbiter::process(const std::array<uint16_t, kZoneCount>& raw, uint32_t n
     }
   }
   return false;
+}
+
+// Judged against the real threshold also in tuning mode, whose own trigger is near the noise.
+void HitArbiter::trackLoud(const std::array<uint16_t, kZoneCount>& delta) {
+  for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
+    if (delta[ch] >= static_cast<uint16_t>(cfg_.threshold[ch] * kReleaseRatio)) ++loudFrames_[ch];
+  }
+  if (++windowFrames_ < kLoudWindow) return;
+  for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
+    if (loudFrames_[ch] >= kLoudMuteFrames) muted_[ch] = true;
+    else if (loudFrames_[ch] <= kLoudClearFrames) muted_[ch] = false;
+  }
+  loudFrames_.fill(0);
+  windowFrames_ = 0;
 }
 
 uint16_t HitArbiter::weakLevel(uint8_t ch) const {

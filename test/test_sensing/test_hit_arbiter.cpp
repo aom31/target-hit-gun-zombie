@@ -1,5 +1,7 @@
 #include <unity.h>
 
+#include <cmath>
+
 #include "hit_arbiter.h"
 
 using namespace tr;
@@ -200,6 +202,62 @@ void test_quiet_input_has_no_weak_strikes() {
   for (uint8_t ch = 0; ch < kZoneCount; ++ch) TEST_ASSERT_EQUAL_UINT16(0, arb->weakCount(ch));
 }
 
+// A connector moves and a channel rests far from where it was calibrated: one false hit,
+// then the new rest level is learnt and every zone works.
+void test_shifted_rest_level_recovers() {
+  calibrate();
+  Frame f = rest();
+  f[2] = kRest + 400;
+  TEST_ASSERT_EQUAL(1, feed(f, 2000 * 10));
+  TEST_ASSERT_UINT16_WITHIN(5, kRest + 400, arb->baseline(2));
+  for (uint8_t zone = 0; zone < kZoneCount; ++zone) {
+    Frame g = f;
+    g[zone] = static_cast<uint16_t>(g[zone] + 700);
+    Detection d;
+    TEST_ASSERT_EQUAL(1, feed(g, 4, &d) + feed(f, 1000, &d));
+    TEST_ASSERT_EQUAL_UINT8(zone, d.zone);
+  }
+  TEST_ASSERT_FALSE(arb->muted(2));
+}
+
+// Hum on a loose wire swings both ways, so no rest level helps: that channel is left out
+// and the others keep working, until it is quiet again.
+void test_humming_channel_is_muted_until_quiet() {
+  calibrate();
+  int phase = 0;
+  auto hum = [&](int frames, uint16_t onZone0, Detection* d) {
+    int hits = 0;
+    for (int i = 0; i < frames; ++i, ++phase) {
+      Frame f{{2000, 2000, 2000, 2000, 2000}};
+      f[2] = static_cast<uint16_t>(2000 + 600 * std::sin(phase * 2 * 3.14159265 / 40));  // 50 Hz
+      f[0] = static_cast<uint16_t>(2000 + onZone0);
+      hits += feed(f, 1, d);
+    }
+    return hits;
+  };
+  arb->startCalibration(100);
+  feed(Frame{{2000, 2000, 2000, 2000, 2000}}, 100);
+  hum(2000 * 3, 0, nullptr);
+  TEST_ASSERT_TRUE(arb->muted(2));
+  TEST_ASSERT_EQUAL(0, hum(2000 * 10, 0, nullptr));
+  TEST_ASSERT_TRUE(arb->noise(2) > 300 / 4);  // the hub reports it as noisy
+  for (int shot = 0; shot < 10; ++shot) {
+    Detection d;
+    TEST_ASSERT_EQUAL(1, hum(4, 700, &d) + hum(500, 0, &d));
+    TEST_ASSERT_EQUAL_UINT8(0, d.zone);
+  }
+  feed(Frame{{2000, 2000, 2000, 2000, 2000}}, 2000 * 3);
+  TEST_ASSERT_FALSE(arb->muted(2));
+}
+
+void test_full_auto_is_never_muted() {
+  calibrate();
+  int hits = 0;
+  for (int i = 0; i < 150; ++i) hits += strike(1, 1500, 100) + feed(rest(), 103);  // 15 a second, 10 s
+  TEST_ASSERT_EQUAL(150, hits);
+  TEST_ASSERT_FALSE(arb->muted(1));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_calibration_sets_baseline);
@@ -216,5 +274,8 @@ int main(int, char**) {
   RUN_TEST(test_weak_strike_is_counted_not_scored);
   RUN_TEST(test_real_hit_is_not_a_weak_strike);
   RUN_TEST(test_quiet_input_has_no_weak_strikes);
+  RUN_TEST(test_shifted_rest_level_recovers);
+  RUN_TEST(test_humming_channel_is_muted_until_quiet);
+  RUN_TEST(test_full_auto_is_never_muted);
   return UNITY_END();
 }

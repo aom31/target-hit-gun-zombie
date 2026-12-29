@@ -28,11 +28,15 @@ constexpr BaseType_t kCore = 0;           // the app task has core 1
 constexpr uint32_t kFirstCheckMs = 90000;           // after joining the shop Wi-Fi
 constexpr uint32_t kCheckEveryMs = 6UL * 3600 * 1000;
 constexpr uint32_t kRetryCheckMs = 10UL * 60 * 1000;  // after a failed check
+constexpr uint32_t kRepairWaitMs = 60000;             // a game is on: look again after this
 constexpr uint32_t kHttpTimeoutMs = 15000;
 constexpr uint32_t kNodeTimeoutMs = 6UL * 60 * 1000;  // one try: join, download (with resumes), flash
 constexpr uint32_t kNodeSilentMs = 20000;            // no progress for this long = stuck
 constexpr uint32_t kNodeRejoinMs = 60000;            // back online with the new build
 constexpr uint8_t kNodeAttempts = 5;                 // a mannequin that drops mid-download gets the job again
+constexpr uint32_t kResumableBuild = 116;            // older mannequins start again from 0% when cut...
+constexpr uint8_t kOldNodeAttempts = 10;             // ...so they get more tries
+constexpr uint32_t kWifiWaitMs = 60000;              // shop Wi-Fi lost while the mannequins updated
 constexpr uint32_t kNodeSettleMs = 3000;             // online this long before the retry is sent
 constexpr uint8_t kMaxRollbacks = 2;                 // a firmware that won't start won't start on try 5 either
 constexpr size_t kMaxIncidents = 24;
@@ -76,6 +80,7 @@ void OtaManager::begin() {
   const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
   supported_ = next != nullptr && running != nullptr && next->address != running->address;
   webBuild_ = readWebBuild();
+  clearLeftovers();
   detectRollback();
   loadReport();
   Serial.printf("# OTA: hub build %lu, web build %lu, %s\n", static_cast<unsigned long>(kFirmwareBuild),
@@ -83,6 +88,20 @@ void OtaManager::begin() {
   // A board that can't install (the old 4 MB hub) doesn't spend RAM on TLS checks either.
   if (!supported_) return;
   xTaskCreatePinnedToCore(taskEntry, "ota", kTaskStack, this, kTaskPriority, &task_, kCore);
+}
+
+void OtaManager::clearLeftovers() {
+  fs::FS& fs = storage::data();
+  if (fs.exists(kNodePath)) fs.remove(kNodePath);
+  if (!fs.exists(kWebPath)) return;
+  // installWeb() removes this file only once the web partition is written and checked, so
+  // the web UI may be incomplete even if its first page is there. Empty the file (at 2 MB
+  // it leaves no room to download again) but keep it: it marks the web UI as suspect
+  // until an install succeeds, also across more restarts.
+  webSuspect_ = true;
+  webBuild_ = 0;  // so the admin page offers the install
+  fs.open(kWebPath, "w").close();
+  Serial.println("# OTA: the last web UI install was cut short, it will be installed again");
 }
 
 uint32_t OtaManager::readWebBuild() {
@@ -434,13 +453,18 @@ void OtaManager::run() {
     if (checkRequested_.exchange(false) || due) {
       const bool ok = check();
       nextCheckMs = millis() + (ok ? kCheckEveryMs : kRetryCheckMs);
-      // A web UI wiped by an interrupted update repairs itself as soon as it can.
-      if (ok && supported_ && !storage::webReady() && phase_.load() == Phase::Idle) {
-        Manifest m;
-        {
-          std::lock_guard<std::mutex> lock(mutex_);
-          m = manifest_;
-        }
+      Manifest m;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        m = manifest_;
+      }
+      // A web UI wiped by an interrupted update repairs itself as soon as it can. One that
+      // may only be incomplete waits for a manifest that matches this firmware: a newer web
+      // UI would lock the page.
+      const bool repair = !storage::webReady() || (webSuspect_ && m.build == kFirmwareBuild);
+      if (ok && repair && gameActive_.load()) {
+        nextCheckMs = millis() + kRepairWaitMs;
+      } else if (ok && supported_ && repair && phase_.load() == Phase::Idle) {
         phase_ = Phase::Installing;
         bump();
         if (installWeb(m.web)) {
@@ -533,6 +557,12 @@ void OtaManager::install() {
   bool ok = updateNodes(m, left);
   saveReport();  // the steps below can restart the hub
 
+  // The cloud task held off rejoining while the mannequins downloaded: give it time now.
+  if (ok && (hubNeeds || webNeeds) && WiFi.status() != WL_CONNECTED) {
+    setStep("รอ hub ต่อ WiFi ร้าน");
+    for (const uint32_t start = millis(); WiFi.status() != WL_CONNECTED && millis() - start < kWifiWaitMs;) delay(250);
+  }
+
   // The hub last: it serves the mannequins their file, and restarts at the end.
   if (ok && hubNeeds) ok = installHub(m.hub);
   if (ok && webNeeds) {
@@ -609,21 +639,25 @@ bool OtaManager::updateNode(uint8_t node, uint32_t build) {
   const uint8_t i = nodeIdToLane(node);
   const String who = String("หุ่น ") + node;
   uint8_t rollbacks = 0;
+  uint8_t attempts;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    attempts = nodes_[i].build < kResumableBuild ? kOldNodeAttempts : kNodeAttempts;
+  }
   for (uint8_t attempt = 1;; ++attempt) {
     uint16_t hellosBefore;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       hellosBefore = nodeHellos_[i];
     }
-    diag::OtaEvidence e = tryNode(node, build, attempt);
+    diag::OtaEvidence e = tryNode(node, build, attempt, attempts);
     e.apMax = kMaxApClients;
     e.apClients = static_cast<uint8_t>(WiFi.softAPgetStationNum());
     bool back = true;
     if (!e.newBuild) {
       const diag::OtaCause soFar = diag::otaCause(e);
-      if (attempt < kNodeAttempts && soFar != diag::OtaCause::NoSpace) {
-        setStep(who + ": " + diag::describe(soFar) + " รอหุ่นกลับมาแล้วลองใหม่ (" + (attempt + 1) + "/" + kNodeAttempts +
-                ")");
+      if (attempt < attempts && soFar != diag::OtaCause::NoSpace) {
+        setStep(who + ": " + diag::describe(soFar) + " รอหุ่นกลับมาแล้วลองใหม่ (" + (attempt + 1) + "/" + attempts + ")");
       }
       // Wait even after the last try: only its Hello tells why it went away.
       if (soFar != diag::OtaCause::NoSpace) back = waitForNode(node, build);
@@ -636,7 +670,7 @@ bool OtaManager::updateNode(uint8_t node, uint32_t build) {
     const diag::OtaCause cause = diag::otaCause(e);
     noteAttempt(node, attempt, cause, e.apClients);
     if (cause == diag::OtaCause::RolledBack) ++rollbacks;
-    const bool again = back && attempt < kNodeAttempts && rollbacks < kMaxRollbacks && diag::canRetry(cause);
+    const bool again = back && attempt < attempts && rollbacks < kMaxRollbacks && diag::canRetry(cause);
     if (again) continue;
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -673,7 +707,7 @@ bool OtaManager::waitForNode(uint8_t node, uint32_t build) {
   }
 }
 
-diag::OtaEvidence OtaManager::tryNode(uint8_t node, uint32_t build, uint8_t attempt) {
+diag::OtaEvidence OtaManager::tryNode(uint8_t node, uint32_t build, uint8_t attempt, uint8_t attempts) {
   const uint8_t i = nodeIdToLane(node);
   const String who = String("หุ่น ") + node;
   uint16_t hellos;
@@ -687,7 +721,7 @@ diag::OtaEvidence OtaManager::tryNode(uint8_t node, uint32_t build, uint8_t atte
     nodes_[i].updating = true;
     nodes_[i].percent = 0;
   }
-  setStep("อัปเดต" + who + (attempt == 1 ? String() : String(" (ครั้งที่ ") + attempt + "/" + kNodeAttempts + ")"));
+  setStep("อัปเดต" + who + (attempt == 1 ? String() : String(" (ครั้งที่ ") + attempt + "/" + attempts + ")"));
   nodeRequest_ = node;  // the app task sends the OtaMsg
 
   const uint32_t start = millis();
@@ -791,12 +825,13 @@ bool OtaManager::download(const Part& p, const char* step,
 }
 
 bool OtaManager::downloadToFile(const Part& p, const char* path, const char* step) {
+  fs::FS& fs = storage::data();
+  if (fs.exists(path)) fs.remove(path);  // an earlier try must not count against the space
   const storage::Usage u = storage::dataUsage();
   if (u.total < u.used + p.size + 64 * 1024) {
     fail(String(step) + ": พื้นที่ในบอร์ดไม่พอ");
     return false;
   }
-  fs::FS& fs = storage::data();
   File f = fs.open(path, "w");
   if (!f) {
     fail(String(step) + ": เปิดไฟล์ชั่วคราวไม่ได้");
@@ -827,7 +862,10 @@ bool OtaManager::installHub(const Part& p) {
 }
 
 bool OtaManager::installWeb(const Part& p) {
-  if (!downloadToFile(p, kWebPath, "ดาวน์โหลดหน้าเว็บ")) return false;
+  if (!downloadToFile(p, kWebPath, "ดาวน์โหลดหน้าเว็บ")) {
+    if (webSuspect_) storage::data().open(kWebPath, "w").close();  // still suspect after a restart
+    return false;
+  }
   const bool ok = writeWebPartition(kWebPath, p);
   storage::data().remove(kWebPath);
   return ok;

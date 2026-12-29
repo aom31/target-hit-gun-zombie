@@ -18,6 +18,11 @@ using namespace tr::game;
 
 namespace {
 
+constexpr size_t kMembersShown = 30;                  // on the developer page, as at the shop
+constexpr uint32_t kRemoteRebootMs = 6000;            // let the command's log reach Firebase first
+constexpr uint32_t kCloudTrialMs = 5UL * 60 * 1000;   // new internet settings must get online by then
+constexpr const char* kCloudPrevPath = "/cloud-prev.json";
+constexpr const char* kCloudRevertedPath = "/cloud-reverted";
 constexpr uint8_t kOtaBrightness = 10;  // while a mannequin updates
 constexpr uint8_t kRadioQueueDepth = 32;
 constexpr uint8_t kWebQueueDepth = 12;
@@ -35,6 +40,7 @@ constexpr size_t kMaxDeleteGames = 20;  // per delete_games: keeps the cloud upl
 
 constexpr uint32_t kRemoteTuneMs = 10UL * 60000;    // tuning from the public site, at most
 constexpr uint32_t kTuneRetryMs = 2000;
+constexpr uint32_t kConfigRetryMs = 2000;
 constexpr uint32_t kAfterGameMs = 15000;  // stray shots right after a game are not sensor noise
 constexpr uint32_t kBackSettleMs = 5000;  // let a returning node's Hello tell why it was gone
 
@@ -152,6 +158,13 @@ bool App::begin(const HubSettings& settings, bool storageOk) {
   publishAdminData();
   cloud_.begin(settings_.cloud);
   cloud_.publishHello(msg::hello(settings_, false));
+  cloudTrial_ = storageOk_ && settings_.cloud.enabled && storage::data().exists(kCloudPrevPath);
+  if (storageOk_ && storage::data().exists(kCloudRevertedPath)) {
+    storage::data().remove(kCloudRevertedPath);
+    JsonDocument e;
+    e["kind"] = "cloud_reverted";
+    incidents_.add(cloud_, e, 0);
+  }
   ota_.begin();
 
   return xTaskCreatePinnedToCore(taskEntry, "app", kTaskStack, this, kTaskPriority, nullptr, 1) == pdPASS;
@@ -227,7 +240,9 @@ void App::tick(uint32_t nowMs) {
   watchRadio(nowMs);
 
   engine_.tick(nowMs);
-  cloud_.setGameActive(engine_.isActive());
+  // Rejoining the shop Wi-Fi scans every channel, which would also cut a mannequin's download.
+  cloud_.setGameActive(engine_.isActive() || ota_.updatingNode() != 0);
+  ota_.setGameActive(engine_.isActive());
   if (engine_.isActive()) {
     lastActiveMs_ = nowMs;
     everActive_ = true;
@@ -243,6 +258,7 @@ void App::tick(uint32_t nowMs) {
   lights_.update(nowMs);
   tickOta(nowMs);
   runCloudCommands(nowMs);
+  tickCloudTrial(nowMs);
   publishAdminStatus(nowMs);
 
   const bool changed = engine_.revision() != lastBroadcastRev_ || nodesRev_ != broadcastNodesRev_;
@@ -444,14 +460,14 @@ void App::reply(uint32_t client, const String& m) {
 namespace {
 
 // What an admin may do from the public site: look, update, restart, test, and set up the
-// sensors and lights. Prices, game rules, PIN, members and payments stay on the range's
-// own Wi-Fi; so do the Wi-Fi and internet settings, since a mistake there would cut the
-// hub off with no way to undo it from outside.
+// whole system (sensors, lights, Wi-Fi, PINs, internet). What the shop sells stays on the
+// range's own Wi-Fi: prices, guns, payment, game rules, orders and changing members. The
+// public site shows prices, rules and members read only.
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
       "sim_nodes", "save_node", "save_zones", "save_hardware", "tune", "crosstalk_start", "crosstalk_cancel",
-      "apply_suggested", "start", "ready_go", "stop", "pause", "pause_reason", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
+      "apply_suggested", "save_wifi", "save_cloud", "set_pins", "member_search", "start", "ready_go", "stop", "pause", "pause_reason", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -615,9 +631,13 @@ void App::publishAdminStatus(uint32_t nowMs) {
   s += ",\"health\":" + msg::sensorHealth(health_, registry_);
   s += ",\"shots\":" + shotsJson(nowMs);
   s += ",\"hardware\":" + msg::hardware(settings_);
+  s += ",\"settings\":" + msg::cloudSettings(settings_);
   if (crosstalk_.active() || crosstalk_.done()) {
     s += ",\"crosstalk\":" + msg::crosstalk(crosstalk_, hasReport_ ? &lastReport_ : nullptr);
   }
+  if (!cloud_.devSession()) memberQuery_ = "";  // the developer left: back to the latest members
+  s += ",\"members\":" + msg::cloudMembers(members_.book().search(memberQuery_.c_str(), kMembersShown),
+                                            members_.book().all().size(), memberQuery_);
   s += ",\"ota\":" + msg::ota(ota_.status());
   s += ",\"cloud\":" + msg::cloudStatus(cloud_.status());
   s += ",\"link_log\":" + msg::linkLog(linkLog_, nowMs, hasClock_ ? epochOffsetMs_ : 0);
@@ -646,12 +666,64 @@ void App::publishAdminStatus(uint32_t nowMs) {
   cloud_.publishAdminStatus(s);
 }
 
+bool App::keepCloudSettings() {
+  fs::FS& fs = storage::data();
+  // Saved twice before the restart: the first copy is the one known to work.
+  if (fs.exists(kCloudPrevPath) && !cloudTrial_) return true;
+  JsonDocument doc;
+  doc["enabled"] = settings_.cloud.enabled;
+  doc["ssid"] = settings_.cloud.ssid;
+  doc["password"] = settings_.cloud.password;
+  doc["clear_password"] = settings_.cloud.password.length() == 0;  // an open network
+  doc["email"] = settings_.cloud.email;
+  doc["secret"] = settings_.cloud.secret;
+  File f = fs.open(kCloudPrevPath, "w");
+  if (!f) return false;
+  const size_t want = measureJson(doc);
+  const bool ok = serializeJson(doc, f) == want;
+  f.close();
+  if (!ok) fs.remove(kCloudPrevPath);
+  cloudTrial_ = false;  // the next start is the trial; this run is on settings that work
+  return ok;
+}
+
+void App::tickCloudTrial(uint32_t nowMs) {
+  if (!cloudTrial_ || nowMs - lastTrialCheckMs_ < 1000) return;
+  lastTrialCheckMs_ = nowMs;
+  fs::FS& fs = storage::data();
+  if (cloud_.status().everOk) {
+    cloudTrial_ = false;
+    fs.remove(kCloudPrevPath);
+    Serial.println("# cloud: the new internet settings work");
+    return;
+  }
+  if (nowMs < kCloudTrialMs || engine_.isActive() || ota_.busy() || rebootAtMs_ != 0) return;
+  cloudTrial_ = false;
+  JsonDocument doc;
+  File f = fs.open(kCloudPrevPath, "r");
+  const bool read = f && deserializeJson(doc, f) == DeserializationError::Ok;
+  if (f) f.close();
+  fs.remove(kCloudPrevPath);
+  String error;
+  if (!read || !settings_.applyCloud(doc.as<JsonObjectConst>(), error) || !settings_.save()) {
+    Serial.printf("# cloud: could not go back to the previous internet settings %s\n", error.c_str());
+    return;
+  }
+  if (File mark = fs.open(kCloudRevertedPath, "w")) {
+    mark.print("1");
+    mark.close();
+  }
+  Serial.println("# cloud: the new internet settings never got online, going back to the previous ones");
+  rebootAtMs_ = nowMs + 500;
+}
+
 void App::toAdmins(const String& m) {
   for (const AdminSession& a : admins_) web_.sendTo(a.client, m);
 }
 
 bool App::persist(uint32_t client) {
   publishAdminData();
+  adminStatusDue_ = true;  // the developer page shows the settings as they are now
   if (settings_.save()) return true;
   reply(client, msg::error("storage", "บันทึกค่าลงหน่วยความจำไม่สำเร็จ"));
   return false;
@@ -697,6 +769,7 @@ void App::restoreBackup() {
       // History is already replaced, so always reboot: everything (Wi-Fi, engine,
       // node configs) then comes up from what is actually on flash.
       rebootAtMs_ = millis() + kRestoreRebootMs;
+      fs.remove(kCloudPrevPath);  // it belongs to the settings being replaced
       if (restored.save()) {
         toAdmins(msg::ok("restore", String("กู้คืนแล้ว: ประวัติ ") + games + " เกม และค่าตั้งทั้งหมด hub จะรีสตาร์ท"));
       } else {
@@ -1118,6 +1191,7 @@ void App::payImageChanged(uint32_t version) {
 // ---------------------------------------------------------------- members
 
 bool App::saveMembers(uint32_t client) {
+  adminStatusDue_ = true;  // the developer page lists them
   if (members_.save()) return true;
   reply(client, msg::error("storage", "บันทึกข้อมูลสมาชิกไม่สำเร็จ"));
   return false;
@@ -1168,6 +1242,9 @@ void App::onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd
     }
     members_.limiter().succeed(key);
     reply(client, msg::member(*m, members_.tokenFor(*m)));
+  } else if (strcmp(type, "member_suggest") == 0) {
+    const char* typed = cmd["q"] | "";
+    reply(client, msg::memberSuggest(typed, book.suggest(typed, 6)));
   } else if (strcmp(type, "member_check") == 0) {
     // A phone checks the members it remembers; stale ones are dropped there.
     const uint32_t id = cmd["id"] | 0UL;
@@ -1188,6 +1265,12 @@ void App::onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd
 
 void App::onMemberAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd) {
   game::MemberBook& book = members_.book();
+  if (strcmp(type, "member_search") == 0 && client == kCloudClient) {
+    // The result goes out with the status, which is overwritten: the command log would
+    // keep customers' names.
+    memberQuery_ = String(cmd["q"] | "").substring(0, game::kMaxMemberNameBytes);
+    return reply(client, msg::ok(type, String("พบสมาชิก ") + book.search(memberQuery_.c_str(), kMembersShown).size() + " คน"));
+  }
   if (strcmp(type, "member_search") == 0) {
     reply(client, msg::memberList(book.search(cmd["q"] | "", 30)));
     return;
@@ -1241,6 +1324,10 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     nodeLeds(node, static_cast<uint8_t>(1u << zone), kOff, LedColor::Green, kLedTestMs);
   } else if (strcmp(type, "identify") == 0 || strcmp(type, "calibrate") == 0 || strcmp(type, "reboot_node") == 0) {
     if (!validNode(cmd, node)) return reply(client, msg::error("bad_request", "ไม่มีหุ่นหมายเลขนี้"));
+    // They stop the sensors or cover the target lights. A paused game is the time to do it.
+    if (!idle && engine_.state() != GameState::Paused) {
+      return reply(client, msg::error("busy", "กำลังเล่นอยู่ กดพักเกมก่อน"));
+    }
     const proto::CommandOp op = strcmp(type, "identify") == 0    ? proto::CommandOp::Identify
                                 : strcmp(type, "calibrate") == 0 ? proto::CommandOp::Calibrate
                                                                  : proto::CommandOp::Reboot;
@@ -1344,11 +1431,40 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
       web_.broadcast(msg::publicConfig(settings_));
     }
   } else if (strcmp(type, "save_wifi") == 0) {
-    if (!settings_.applyWifi(cmd["wifi"], error)) return reply(client, msg::error("invalid", error));
-    if (persist(client)) reply(client, msg::ok(type, "บันทึกแล้ว รีสตาร์ท hub เพื่อใช้ค่า WiFi ใหม่"));
+    const bool remote = client == kCloudClient;
+    if (remote && !idle) return reply(client, msg::error("busy", "แก้ค่าจากเว็บได้เฉพาะตอนไม่มีเกม"));
+    JsonDocument wifi;
+    wifi.set(cmd["wifi"]);
+    if (String(wifi["password"] | "").length() == 0) wifi["password"] = settings_.wifi.password;  // left blank: keep it
+    if (!settings_.applyWifi(wifi.as<JsonObjectConst>(), error)) return reply(client, msg::error("invalid", error));
+    if (persist(client)) {
+      reply(client, msg::ok(type, remote ? "บันทึก WiFi สนามแล้ว hub กำลังรีสตาร์ท" : "บันทึกแล้ว รีสตาร์ท hub เพื่อใช้ค่า WiFi ใหม่"));
+      if (remote) rebootAtMs_ = nowMs + kRemoteRebootMs;
+    }
   } else if (strcmp(type, "save_cloud") == 0) {
+    if (client == kCloudClient) {
+      if (!idle) return reply(client, msg::error("busy", "แก้ค่าจากเว็บได้เฉพาะตอนไม่มีเกม"));
+      if (!(cmd["cloud"]["enabled"] | false)) {
+        return reply(client, msg::error("invalid", "ปิดอินเทอร์เน็ตจากเว็บไม่ได้ เพราะจะสั่ง hub จากเว็บไม่ได้อีก"));
+      }
+      const CloudSettings before = settings_.cloud;
+      if (!settings_.applyCloud(cmd["cloud"], error)) return reply(client, msg::error("invalid", error));
+      const CloudSettings next = settings_.cloud;
+      settings_.cloud = before;
+      if (!keepCloudSettings()) return reply(client, msg::error("storage", "เก็บค่าเดิมไว้ย้อนกลับไม่ได้ จึงไม่เปลี่ยน"));
+      settings_.cloud = next;
+      if (!persist(client)) {
+        settings_.cloud = before;
+        return;
+      }
+      reply(client, msg::ok(type, "บันทึกแล้ว hub กำลังรีสตาร์ทเพื่อลองค่าใหม่ ถ้าออนไลน์ไม่ได้ใน 5 นาที จะกลับไปใช้ค่าเดิมเอง"));
+      rebootAtMs_ = nowMs + kRemoteRebootMs;
+      return;
+    }
     if (!settings_.applyCloud(cmd["cloud"], error)) return reply(client, msg::error("invalid", error));
     if (persist(client)) {
+      cloudTrial_ = false;  // set by hand at the range: nothing to go back to
+      storage::data().remove(kCloudPrevPath);
       reply(client, msg::ok(type, "บันทึกแล้ว รีสตาร์ท hub เพื่อเชื่อมต่อ WiFi ร้านและ Firebase"));
       reply(client, msg::settings(settings_));
     }
@@ -1429,6 +1545,7 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     fs::FS& fs = storage::data();
     history_.clear();
     fs.remove(MemberStore::kPath);
+    fs.remove(kCloudPrevPath);
     fs.remove(WebServer::kPayImagePath);
     const bool remote = client == kCloudClient;
     if (remote) {
@@ -1499,6 +1616,7 @@ void App::onHeartbeat(uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi) {
   if (!wasOnline) ++nodesRev_;
   if (repair != 0) pushDesiredLeds(node, repair);
   reconcileTuning(node, (m.flags & proto::kFlagTuning) != 0, millis());
+  reconcileConfig(node, millis());
   feedHealth(node, millis());
 }
 
@@ -1523,6 +1641,22 @@ void App::reconcileTuning(uint8_t node, bool nodeTuning, uint32_t nowMs) {
   e["node"] = node;
   e["game"] = engine_.isActive();
   incidents_.add(cloud_, e, epochNow(nowMs));
+}
+
+void App::reconcileConfig(uint8_t node, uint32_t nowMs) {
+  uint32_t& since = configWrongSinceMs_[nodeIdToLane(node)];
+  bool wrong = link_.configUnconfirmed(node);
+  for (uint8_t z = 0; z < kZoneCount; ++z) wrong = wrong || registry_.node(node).threshold[z] != nodeThreshold(node, z);
+  if (!wrong || node == otaNode_) {  // an updating node restarts and gets its settings then
+    since = 0;
+    return;
+  }
+  // Settings just sent take a moment to show in the heartbeats.
+  if (since == 0) since = nowMs | 1u;
+  if (static_cast<int32_t>(nowMs - since) < static_cast<int32_t>(kConfigRetryMs)) return;
+  since = nowMs | 1u;
+  Serial.printf("# node %u: settings missing, sending them again\n", node);
+  pushConfig(node);
 }
 
 // ---------------------------------------------------------------- remote diagnosis
@@ -1700,15 +1834,17 @@ void App::onPeaks(uint8_t node, const proto::PeaksMsg& m) {
   toAdmins(msg::crosstalk(crosstalk_, nullptr));
 }
 
-void App::pushConfig(uint8_t node) {
-  proto::ConfigMsg c = {};
+uint16_t App::nodeThreshold(uint8_t node, uint8_t zone) const {
   const NodeTuning& t = settings_.nodes[nodeIdToLane(node)];
   // An unused zone may have no piezo wired: its floating input must not open the
   // arbiter window or win it over a real hit, so it gets the highest threshold the
   // ADC allows. Tuning mode ignores thresholds, so it can still be tested.
-  for (uint8_t z = 0; z < kZoneCount; ++z) {
-    c.threshold[z] = (t.zonesEnabled & (1u << z)) ? t.threshold[z] : kMutedThreshold;
-  }
+  return (t.zonesEnabled & (1u << zone)) ? t.threshold[zone] : kMutedThreshold;
+}
+
+void App::pushConfig(uint8_t node) {
+  proto::ConfigMsg c = {};
+  for (uint8_t z = 0; z < kZoneCount; ++z) c.threshold[z] = nodeThreshold(node, z);
   c.lockoutMs = settings_.hardware.lockoutMs;
   c.arbiterWindowMs = settings_.hardware.arbiterWindowMs;
   c.brightness = node == otaNode_ ? std::min(settings_.hardware.brightness, kOtaBrightness)
