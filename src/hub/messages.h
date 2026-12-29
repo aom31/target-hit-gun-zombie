@@ -46,6 +46,9 @@ String member(const game::Member& m, const String& token);
 String memberInvalid(uint32_t id);
 // Admin search results.
 String memberList(const std::vector<const game::Member*>& list);
+// For the developer page (/admin/status), read only: whether a member gave a phone number,
+// not its digits. Those are only for the shop, to check who asks for a new PIN.
+String cloudMembers(const std::vector<const game::Member*>& list, size_t total, const String& query);
 // To any phone typing a player name: ids and names only (both already on the boards).
 String memberSuggest(const char* typed, const std::vector<const game::Member*>& list);
 String nodesDetail(const NodeRegistry& nodes, const HubSettings& s);

@@ -7469,6 +7469,16 @@
             </div>
           </details>
           <details class="card admin-sec" data-tab="shopset" open>
+            <summary>สมาชิก<span id="dev-member-total"></span></summary>
+            <div class="stack">
+              <form class="row" id="dev-member-form"><input type="search" id="member-q" maxlength="48" placeholder="ค้นหาชื่อ หรือรหัส เช่น M00012" autocomplete="off">
+                <button class="btn small" type="submit">ค้นหา</button></form>
+              <span class="muted small" id="dev-member-note"></span>
+              <div id="member-list" class="stack"><span class="muted small">กำลังโหลด…</span></div>
+              <p class="dev-lock small">${icon('lock')} ดูอย่างเดียว · ตั้ง PIN ใหม่หรือลบสมาชิก ทำได้ที่หน้าผู้ดูแลของร้าน</p>
+            </div>
+          </details>
+          <details class="card admin-sec" data-tab="shopset" open>
             <summary>ราคา ปืน และการรับเงิน</summary>
             <div class="stack"><p class="dev-lock small">${icon('lock')} ดูอย่างเดียว · แก้ได้ที่หน้าผู้ดูแลของร้านเท่านั้น</p><fieldset class="dev-ro" disabled>${this.priceForm()}</fieldset></div>
           </details>
@@ -7779,6 +7789,16 @@
         label: 'อินเทอร์เน็ตของ hub',
         ask: 'เปลี่ยนอินเทอร์เน็ตของ hub?\nhub จะรีสตาร์ทแล้วลองค่าใหม่ ถ้าออนไลน์ไม่ได้ใน 5 นาที จะกลับไปใช้ค่าเดิมเอง',
       }));
+      this.memberWait = null;
+      $('#dev-member-form', root).addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (this.devAge() > DEV_STALE_S) return toast('hub ออฟไลน์อยู่ ค้นหาไม่ได้', 'bad');
+        const q = $('#member-q', root).value.trim();
+        if (await cmd('member_search', { q }, 'ค้นหาสมาชิก')) {
+          this.memberWait = q;
+          this.drawDevMembers();
+        }
+      });
       $('#cloud-admin', root).addEventListener('click', async (ev) => {
         const pick = ev.target.closest('[data-zone-pick]');
         if (pick) {
@@ -7830,6 +7850,30 @@
         if (form && !form.dataset.dirty) n.threshold.forEach((v, i) => ($(`#dthr-${l + 1}-${i}`).value = v));
       });
     },
+    // The latest members, or what the developer searched for (answered by the hub).
+    drawDevMembers() {
+      const m = this.devStatus?.members;
+      const note = $('#dev-member-note');
+      if (!note) return;
+      if (!m) {
+        note.textContent = this.devStatus ? 'ต้องอัปเดต hub ก่อน จึงจะเห็นสมาชิก' : '';
+        $('#member-list').innerHTML = '';
+        return;
+      }
+      const list = Array.isArray(m.list) ? m.list : Object.values(m.list ?? {}); // Firebase drops an empty list
+      const total = num(m.total) ?? 0;
+      $('#dev-member-total').textContent = ` (${total} คน)`;
+      if (this.memberWait != null && this.memberWait === (m.q ?? '')) this.memberWait = null;
+      note.textContent =
+        this.memberWait != null
+          ? 'กำลังค้นหา รอ hub ตอบ…'
+          : m.q
+            ? `ผลค้นหา "${m.q}" ${list.length} คน · ล้างช่องค้นหาแล้วกดค้นหาเพื่อดูคนล่าสุด`
+            : total > list.length
+              ? `แสดง ${list.length} คนล่าสุด ค้นหาเพื่อดูคนอื่น`
+              : '';
+      this.renderMembers(list);
+    },
     // What the hub answered to the commands sent from here, wherever on the page you are.
     announceResults(log) {
       for (const [id, label] of this.devSent) {
@@ -7869,6 +7913,7 @@
         }
         this.announceResults(log);
         this.drawDevSettings();
+        this.drawDevMembers();
         if (S.storage) this.updateStorage();
         this.updateOta();
         this.updateCloud();
@@ -8230,10 +8275,10 @@
             .map(
               (m) => `<div class="order-row stack">
           <div class="row"><span class="tag num">${esc(memberNo(m))}</span><b>⭐ ${esc(m.name)}</b><span class="spacer"></span>
-            <span class="muted small">${m.last4 ? `เบอร์ลงท้าย ${esc(m.last4)}` : 'ไม่ได้ใส่เบอร์'}</span></div>
-          <span class="muted small">สมัคร ${m.ts ? fmtDate(m.ts) : '-'}</span>
+            <span class="muted small">${m.last4 ? `เบอร์ลงท้าย ${esc(m.last4)}` : m.phone ? 'มีเบอร์' : 'ไม่ได้ใส่เบอร์'}</span></div>
+          <span class="muted small">สมัคร ${m.ts ? fmtDate(num(m.ts)) : '-'}</span>
           ${
-            can(ROLE.manager)
+            can(ROLE.manager) && !CLOUD
               ? `<div class="row">
             <button class="btn small" type="button" data-member-act="pin" data-id="${m.id}" data-name="${esc(m.name)}">ตั้ง PIN ใหม่</button>
             <button class="btn ghost small" type="button" data-member-act="delete" data-id="${m.id}" data-name="${esc(m.name)}">ลบ</button>

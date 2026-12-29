@@ -18,6 +18,7 @@ using namespace tr::game;
 
 namespace {
 
+constexpr size_t kMembersShown = 30;                  // on the developer page, as at the shop
 constexpr uint32_t kRemoteRebootMs = 6000;            // let the command's log reach Firebase first
 constexpr uint32_t kCloudTrialMs = 5UL * 60 * 1000;   // new internet settings must get online by then
 constexpr const char* kCloudPrevPath = "/cloud-prev.json";
@@ -460,13 +461,13 @@ namespace {
 
 // What an admin may do from the public site: look, update, restart, test, and set up the
 // whole system (sensors, lights, Wi-Fi, PINs, internet). What the shop sells stays on the
-// range's own Wi-Fi: prices, guns, payment, game rules, members and orders. The public
-// site shows those read only.
+// range's own Wi-Fi: prices, guns, payment, game rules, orders and changing members. The
+// public site shows prices, rules and members read only.
 bool cloudAllowed(const char* type) {
   static const char* const kAllowed[] = {
       "status", "ota_check", "ota_install", "reboot_hub", "reboot_node", "identify", "led_test", "calibrate",
       "sim_nodes", "save_node", "save_zones", "save_hardware", "tune", "crosstalk_start", "crosstalk_cancel",
-      "apply_suggested", "save_wifi", "save_cloud", "set_pins", "start", "ready_go", "stop", "pause", "pause_reason", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
+      "apply_suggested", "save_wifi", "save_cloud", "set_pins", "member_search", "start", "ready_go", "stop", "pause", "pause_reason", "resume", "reset", "sim_hit", "clear_history", "delete_games", "factory_reset",
   };
   for (const char* t : kAllowed) {
     if (strcmp(type, t) == 0) return true;
@@ -634,6 +635,9 @@ void App::publishAdminStatus(uint32_t nowMs) {
   if (crosstalk_.active() || crosstalk_.done()) {
     s += ",\"crosstalk\":" + msg::crosstalk(crosstalk_, hasReport_ ? &lastReport_ : nullptr);
   }
+  if (!cloud_.devSession()) memberQuery_ = "";  // the developer left: back to the latest members
+  s += ",\"members\":" + msg::cloudMembers(members_.book().search(memberQuery_.c_str(), kMembersShown),
+                                            members_.book().all().size(), memberQuery_);
   s += ",\"ota\":" + msg::ota(ota_.status());
   s += ",\"cloud\":" + msg::cloudStatus(cloud_.status());
   s += ",\"link_log\":" + msg::linkLog(linkLog_, nowMs, hasClock_ ? epochOffsetMs_ : 0);
@@ -1187,6 +1191,7 @@ void App::payImageChanged(uint32_t version) {
 // ---------------------------------------------------------------- members
 
 bool App::saveMembers(uint32_t client) {
+  adminStatusDue_ = true;  // the developer page lists them
   if (members_.save()) return true;
   reply(client, msg::error("storage", "บันทึกข้อมูลสมาชิกไม่สำเร็จ"));
   return false;
@@ -1260,6 +1265,12 @@ void App::onMemberCommand(uint32_t client, const char* type, JsonObjectConst cmd
 
 void App::onMemberAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd) {
   game::MemberBook& book = members_.book();
+  if (strcmp(type, "member_search") == 0 && client == kCloudClient) {
+    // The result goes out with the status, which is overwritten: the command log would
+    // keep customers' names.
+    memberQuery_ = String(cmd["q"] | "").substring(0, game::kMaxMemberNameBytes);
+    return reply(client, msg::ok(type, String("พบสมาชิก ") + book.search(memberQuery_.c_str(), kMembersShown).size() + " คน"));
+  }
   if (strcmp(type, "member_search") == 0) {
     reply(client, msg::memberList(book.search(cmd["q"] | "", 30)));
     return;

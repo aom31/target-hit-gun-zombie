@@ -241,6 +241,7 @@ class App : public game::GameListener {
   uint8_t channelCandidate_ = 0;  // a new channel seen once, not yet taken
   bool routerUp_ = false;
   bool adminStatusDue_ = true;
+  String memberQuery_;       // what a developer searches members for; empty = the latest ones
   bool cloudTrial_ = false;  // running on internet settings that have not worked yet
   uint32_t lastTrialCheckMs_ = 0;
 };
