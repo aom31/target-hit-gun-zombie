@@ -13,6 +13,10 @@ namespace tr::hub::node_image {
 
 namespace {
 
+// AsyncTCP hangs up after 5 s without an ACK, which a few lost packets in a row are
+// enough for. Mannequins wait 8-10 s, and older ones start again from 0% when cut.
+constexpr uint32_t kAckTimeoutMs = 12000;
+
 struct Image {
   uint8_t* ram = nullptr;  // null: read from the file
   size_t size = 0;
@@ -67,6 +71,7 @@ void serve(AsyncWebServerRequest* req) {
   if (req->hasParam("from")) from = strtoul(req->getParam("from")->value().c_str(), nullptr, 10);
   if (from >= image->size) return req->send(416, "text/plain", "past the end");
 
+  req->client()->setAckTimeout(kAckTimeoutMs);
   const size_t len = image->size - from;
   if (image->ram != nullptr) {
     req->send("application/octet-stream", len, [image, from, len](uint8_t* buf, size_t maxLen, size_t index) -> size_t {

@@ -118,6 +118,32 @@ void test_search_matches_part_of_the_name() {
   TEST_ASSERT_EQUAL(2, static_cast<int>(book.search("", 10).size()));
 }
 
+void test_search_lists_the_newest_members_first() {
+  MemberBook book(fakeHash);
+  addOk(book, "One", "1111");
+  const uint32_t two = addOk(book, "Two", "2222");
+  const uint32_t three = addOk(book, "Three", "3333");
+  const auto found = book.search("", 2);
+  TEST_ASSERT_EQUAL(2, static_cast<int>(found.size()));
+  TEST_ASSERT_EQUAL_UINT32(three, found[0]->id);
+  TEST_ASSERT_EQUAL_UINT32(two, found[1]->id);
+}
+
+void test_suggest_puts_names_starting_with_the_text_first() {
+  MemberBook book(fakeHash);
+  addOk(book, "Big Ton", "1111");
+  addOk(book, "Fah", "2222");
+  const uint32_t ton = addOk(book, "Ton Kung", "3333");
+  const auto found = book.suggest(" tON", 6);
+  TEST_ASSERT_EQUAL(2, static_cast<int>(found.size()));
+  TEST_ASSERT_EQUAL_UINT32(ton, found[0]->id);
+  const auto one = book.suggest("ton", 1);
+  TEST_ASSERT_EQUAL(1, static_cast<int>(one.size()));
+  TEST_ASSERT_EQUAL_UINT32(ton, one[0]->id);
+  TEST_ASSERT_EQUAL(0, static_cast<int>(book.suggest("", 6).size()));
+  TEST_ASSERT_EQUAL(0, static_cast<int>(book.suggest("  ", 6).size()));
+}
+
 void test_login_limiter_locks_after_five_fails_then_expires() {
   LoginLimiter lim;
   for (int i = 0; i < kMaxLoginFails - 1; ++i) lim.fail("ต้น", 1000);
@@ -140,6 +166,8 @@ int main(int, char**) {
   RUN_TEST(test_member_number_format_and_parse);
   RUN_TEST(test_search_finds_a_member_by_number_first);
   RUN_TEST(test_search_matches_part_of_the_name);
+  RUN_TEST(test_search_lists_the_newest_members_first);
+  RUN_TEST(test_suggest_puts_names_starting_with_the_text_first);
   RUN_TEST(test_login_limiter_locks_after_five_fails_then_expires);
   return UNITY_END();
 }

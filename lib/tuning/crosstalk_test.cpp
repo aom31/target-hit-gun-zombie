@@ -17,18 +17,13 @@ void CrosstalkTest::start(uint8_t nodeId, uint8_t shotsPerZone) {
   nodeId_ = nodeId;
   zone_ = 0;
   shot_ = 0;
-  shotsPerZone_ = shotsPerZone == 0 ? 1 : shotsPerZone;
-  for (auto& row : sum_) row.fill(0);
+  shotsPerZone_ = shotsPerZone == 0 ? 1 : std::min(shotsPerZone, kMaxShots);
   count_.fill(0);
-  minHit_.fill(0);
 }
 
 bool CrosstalkTest::record(const std::array<uint16_t, kZoneCount>& peaks) {
   if (!active_) return false;
-  for (uint8_t ch = 0; ch < kZoneCount; ++ch) sum_[zone_][ch] += peaks[ch];
-  ++count_[zone_];
-  const uint16_t struck = peaks[zone_];
-  if (minHit_[zone_] == 0 || struck < minHit_[zone_]) minHit_[zone_] = struck;
+  peaks_[zone_][count_[zone_]++] = peaks;
 
   if (++shot_ < shotsPerZone_) return false;
   shot_ = 0;
@@ -43,14 +38,27 @@ bool CrosstalkTest::record(const std::array<uint16_t, kZoneCount>& peaks) {
 CrosstalkReport CrosstalkTest::report(const std::array<uint16_t, kZoneCount>& noise) const {
   CrosstalkReport r;
   for (uint8_t z = 0; z < kZoneCount; ++z) {
-    for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
-      r.avg[z][ch] = count_[z] == 0 ? 0 : static_cast<uint16_t>(sum_[z][ch] / count_[z]);
+    const uint8_t n = count_[z];
+    if (n == 0) continue;
+    std::array<uint16_t, kMaxShots> struck{};
+    for (uint8_t i = 0; i < n; ++i) struck[i] = peaks_[z][i][z];
+    std::sort(struck.begin(), struck.begin() + n);
+    const uint16_t strayBelow = struck[n / 2] / kStrayDiv;
+
+    std::array<uint32_t, kZoneCount> sum{};
+    uint8_t kept = 0;  // never 0: the median itself is kept
+    for (uint8_t i = 0; i < n; ++i) {
+      const auto& shot = peaks_[z][i];
+      if (shot[z] < strayBelow) continue;
+      for (uint8_t ch = 0; ch < kZoneCount; ++ch) sum[ch] += shot[ch];
+      r.minHit[z] = kept == 0 ? shot[z] : std::min(r.minHit[z], shot[z]);
+      ++kept;
     }
+    for (uint8_t ch = 0; ch < kZoneCount; ++ch) r.avg[z][ch] = static_cast<uint16_t>(sum[ch] / kept);
   }
-  r.minHit = minHit_;
   for (uint8_t ch = 0; ch < kZoneCount; ++ch) {
     const uint32_t fromNoise = static_cast<uint32_t>(noise[ch]) * kNoiseFactor;
-    const uint32_t fromHits = static_cast<uint32_t>(minHit_[ch]) * kHitShareX10 / 10;
+    const uint32_t fromHits = static_cast<uint32_t>(r.minHit[ch]) * kHitShareX10 / 10;
     uint32_t t = std::max<uint32_t>(fromNoise, fromHits);
     t = std::max<uint32_t>(t, kMinThreshold);
     r.suggested[ch] = static_cast<uint16_t>(std::min<uint32_t>(t, kMaxThreshold));

@@ -102,6 +102,7 @@ void HubLink::handleFrame(const RawFrame& f, uint32_t nowMs) {
     case MsgType::Ack: {
       AckMsg ack;
       if (!decode(f.data, f.len, ack)) return;
+      if (ack.ackType == MsgType::Config && ack.ackSeq == peer.configSeq) peer.configDue = false;
       for (Pending& p : outbox_) {
         if (p.active && p.node == h.nodeId && p.seq == ack.ackSeq && p.type == ack.ackType) p.active = false;
       }
@@ -213,6 +214,9 @@ bool HubLink::sendLed(uint8_t node, uint8_t zoneMask, const LedSteady& steady, L
 bool HubLink::sendConfig(uint8_t node, const ConfigMsg& body) {
   ConfigMsg m = body;
   fillHeader(m.h, MsgType::Config, kHubNodeId, nextSeq());
+  if (!isMannequinNodeId(node)) return false;
+  peers_[node].configSeq = m.h.seq;
+  peers_[node].configDue = true;
   return enqueue(node, &m, sizeof(m), MsgType::Config, m.h.seq);
 }
 
