@@ -228,7 +228,9 @@ void App::tick(uint32_t nowMs) {
   watchRadio(nowMs);
 
   engine_.tick(nowMs);
-  cloud_.setGameActive(engine_.isActive());
+  // Rejoining the shop Wi-Fi scans every channel, which would also cut a mannequin's download.
+  cloud_.setGameActive(engine_.isActive() || ota_.updatingNode() != 0);
+  ota_.setGameActive(engine_.isActive());
   if (engine_.isActive()) {
     lastActiveMs_ = nowMs;
     everActive_ = true;
