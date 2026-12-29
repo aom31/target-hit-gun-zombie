@@ -138,9 +138,8 @@ std::vector<const Member*> MemberBook::search(const std::string& query, size_t l
   const Member* byNo = find(parseMemberNo(query));
   if (byNo != nullptr && limit > 0) out.push_back(byNo);
   const std::string q = nameKey(query);
-  for (const Member& m : members_) {
-    if (out.size() >= limit) break;
-    if (&m != byNo && (q.empty() || nameKey(m.name).find(q) != std::string::npos)) out.push_back(&m);
+  for (auto it = members_.rbegin(); it != members_.rend() && out.size() < limit; ++it) {
+    if (&*it != byNo && (q.empty() || nameKey(it->name).find(q) != std::string::npos)) out.push_back(&*it);
   }
   return out;
 }

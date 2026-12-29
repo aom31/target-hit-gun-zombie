@@ -65,6 +65,7 @@ class MemberBook {
   Member* findByName(const std::string& name);
   const Member* findByName(const std::string& name) const;
   // Name contains query; a member number ("M00012", "12") also finds that member, first.
+  // Newest first, so an empty query with a limit gives the latest sign-ups.
   std::vector<const Member*> search(const std::string& query, size_t limit) const;
   // For the name box while a player types: names starting with the text first, then names
   // containing it. Nothing for empty text, so nobody gets the whole list.
