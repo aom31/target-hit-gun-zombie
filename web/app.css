@@ -1603,3 +1603,10 @@ body { text-wrap: pretty; }
 .dev-facts { margin: 0; padding-left: 18px; }
 .dev-inc { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid rgb(255 255 255 / 8%); }
 .dev-alert { margin: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--blood); color: var(--blood); font-weight: 600; }
+
+/* Developer page: the owner's shop settings, read only but easy to read. */
+.dev-ro { border: 0; margin: 0; padding: 0; min-width: 0; }
+.dev-ro button, .dev-ro .file-offscreen { display: none; }
+.dev-ro :is(input, select):disabled { opacity: 1; color: var(--ink); -webkit-text-fill-color: var(--ink); cursor: default; }
+.dev-lock { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--amber); }
+.dev-sync { margin: 0; }

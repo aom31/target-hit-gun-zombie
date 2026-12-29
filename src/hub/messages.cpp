@@ -502,6 +502,12 @@ String settings(const HubSettings& s) {
   return serialize(doc);
 }
 
+String cloudSettings(const HubSettings& s) {
+  JsonDocument doc;
+  s.toJson(doc.to<JsonObject>(), false);
+  return serialize(doc);
+}
+
 String storageStatus(const tr::hub::storage::Usage& flash, uint16_t games, uint16_t maxGames, const SdArchive::Status& sd) {
   JsonDocument doc;
   doc["t"] = "storage";

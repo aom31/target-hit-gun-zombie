@@ -1165,7 +1165,7 @@
           emit({ t: 'settings', settings });
           return ok('save_node', `บันทึก threshold หุ่น ${cmd.node} แล้ว`);
         case 'save_wifi':
-          settings.wifi = { ...cmd.wifi };
+          settings.wifi = { ...cmd.wifi, password: cmd.wifi.password || settings.wifi.password }; // blank: keep it
           emit({ t: 'settings', settings });
           return ok('save_wifi', 'บันทึกแล้ว รีสตาร์ท hub เพื่อใช้ค่า WiFi ใหม่');
         case 'set_pins': {

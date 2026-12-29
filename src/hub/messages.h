@@ -59,6 +59,8 @@ String sensorHealth(const diag::SensorHealth& h, const NodeRegistry& nodes);
 // The hardware section alone (no Wi-Fi password in it, unlike settings()).
 String hardware(const HubSettings& s);
 String settings(const HubSettings& s);
+// The same settings for /admin/status: no Wi-Fi password, PIN or other secret in it.
+String cloudSettings(const HubSettings& s);
 // Over-the-air update: versions, what is happening, the last problem (admins only).
 String ota(const OtaManager::Status& s);
 String storageStatus(const tr::hub::storage::Usage& flash, uint16_t games, uint16_t maxGames, const SdArchive::Status& sd);

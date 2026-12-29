@@ -184,6 +184,25 @@
       for (const k of NODE_NUMS) if (k in o) o[k] = num(o[k]);
       return o;
     });
+  // The hub's settings from the cloud. Firebase drops empty lists, and what goes into the
+  // page as a number is made one.
+  const cleanSettings = (s) => {
+    const list = (v) => (Array.isArray(v) ? v : Object.values(v ?? {}));
+    const p = s.pricing ?? {};
+    const g = s.game ?? {};
+    return {
+      ...s,
+      wifi: s.wifi ?? {},
+      hardware: s.hardware ?? {},
+      pricing: {
+        ...p,
+        durations_s: list(p.durations_s).map(num),
+        guns: list(p.guns).map((x) => ({ ...x, mag_rounds: num(x.mag_rounds), prices: list(x.prices).map(num) })),
+      },
+      game: { ...g, zone_points: list(g.zone_points).map(num), difficulty: list(g.difficulty) },
+      nodes: list(s.nodes).map((n) => ({ threshold: five(n.threshold), zones_enabled: num(n.zones_enabled) })),
+    };
+  };
   const cleanRadio = (r) =>
     r && Array.isArray(r.count)
       ? { ...r, channel: num(r.channel), count: r.count.map(num), strongest: (r.strongest ?? []).map(num) }
@@ -1065,6 +1084,8 @@
       S.admin = false;
       S.role = 0;
       S.history = null;
+      S.settings = null;
+      Admin.devStatus = null;
       render();
     },
     message(err) {
@@ -6576,6 +6597,15 @@
       </ul>`,
   };
 
+  // The developer page's tabs, as Admin.tabsFor: [key, label, unused, icon].
+  const DEV_TABS = [
+    ['dev', 'ภาพรวม', 0, 'history'],
+    ['nodes', 'หุ่น', 0, 'crosshair'],
+    ['shopset', 'ร้าน', 0, 'tags'],
+    ['system', 'ระบบ', 0, 'settings'],
+  ];
+  const DEV_STALE_S = 150; // no status for this long: the hub is off or offline
+
   const Admin = {
     html() {
       if (CLOUD) return this.cloudHtml();
@@ -6628,18 +6658,7 @@
             <button class="btn ghost small tw:shrink-0" type="button" id="admin-logout">${icon('log-out')} ออกจากระบบ</button>
           </div>
           <div class="admin-status" id="admin-status"></div>
-          <div class="tw:sticky tw:top-[calc(54px+env(safe-area-inset-top,0px))] tw:z-[6] tw:flex tw:gap-1.5 tw:rounded-2xl tw:border tw:border-line tw:bg-bg/90 tw:p-1.5 tw:backdrop-blur" role="tablist" id="admin-tabs">${tabs
-            .map(
-              ([k, label, , ico]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}"
-                class="tw:flex tw:min-h-11 tw:flex-1 tw:cursor-pointer tw:items-center tw:justify-center tw:gap-1.5 tw:rounded-xl tw:border tw:border-transparent tw:bg-transparent tw:px-2 tw:font-bold tw:whitespace-nowrap tw:text-muted tw:aria-selected:border-toxic tw:aria-selected:bg-toxic/15 tw:aria-selected:text-ink">${icon(
-                  ico,
-                )}<span>${label}</span>${
-                k === 'shop'
-                  ? '<span class="tw:hidden tw:min-w-5 tw:place-items-center tw:rounded-full tw:bg-blood tw:px-1.5 tw:text-xs tw:text-white" id="tab-badge-shop"></span>'
-                  : ''
-              }</button>`,
-            )
-            .join('')}</div>
+          <div class="tw:sticky tw:top-[calc(54px+env(safe-area-inset-top,0px))] tw:z-[6] tw:flex tw:gap-1.5 tw:rounded-2xl tw:border tw:border-line tw:bg-bg/90 tw:p-1.5 tw:backdrop-blur" role="tablist" id="admin-tabs">${this.tabButtons(tabs, tab)}</div>
 
           <div class="admin-links admin-sec" data-tab="shop"${tab === 'shop' ? '' : ' hidden'}>
             ${can(ROLE.director) ? `<a class="btn" href="#report">${icon('history')} รายงานยอดขาย</a>` : ''}
@@ -6665,18 +6684,7 @@
           `, { open: true, help: 'nodes', about: 'ดูว่าหุ่นแต่ละตัวต่อกับ hub อยู่ไหม สัญญาณดีแค่ไหน และสั่งหุ่นทีละตัวได้' })}
           ${sec('nodes', 'จุดที่ให้ยิงของแต่ละหุ่น', `
             <div class="stack">
-              ${Array.from({ length: LANES }, (_, l) => l + 1)
-                .map(
-                  (id) => `<div data-zone-node="${id}">
-                    <div class="row"><b>หุ่น ${id}</b><span class="muted small" id="zone-sum-${id}"></span></div>
-                    <fieldset class="tw:m-0 tw:min-w-0 tw:border-0 tw:p-0 tw:disabled:opacity-60" ${canZones ? '' : 'disabled'}><div class="chips" style="margin-top:6px">${ZONES.map(
-                      (z, i) => `<button class="chip" type="button" data-zone-pick="${id}:${i}" aria-pressed="true">${i + 1} ${z}</button>`,
-                    ).join('')}</div></fieldset>
-                    ${canZones ? `<button class="btn primary small" type="button" data-zone-save="${id}" style="margin-top:8px">บันทึกหุ่น ${id}</button>` : ''}
-                  </div>`,
-                )
-                .join('')}
-              <p class="small" id="zone-duel-note" hidden>หมายเหตุ: หุ่นสองตัวเปิดจุดไม่เหมือนกัน โหมดดวลยังเล่นได้ แต่สองฝั่งยิงคนละจุด อาจไม่ยุติธรรม ควรเปิดให้เหมือนกัน</p>
+              ${this.zonesForm(canZones)}
               <p class="muted small">เปลี่ยนได้เฉพาะตอนไม่มีเกม</p>
             </div>
           `, { id: 'zones-card', locked: !canZones, help: 'zones', about: 'เลือกว่าหุ่นแต่ละตัวจะให้ยิงจุดไหนบ้าง เช่น ถ้าเซนเซอร์จุดไหนเสีย ให้ปิดจุดนั้นไว้ก่อน เกมยังเล่นได้ด้วยจุดที่เหลือ' })}
@@ -6722,87 +6730,16 @@
 
           ${can(ROLE.director) ? `
           ${sec('shopset', 'ราคา ปืน และการรับเงิน', `
-            <form id="price-form" class="stack">
-              <label class="toggle"><input type="checkbox" id="price-on"> เปิดระบบราคา: ลูกค้าเห็นราคาก่อนเล่น และเริ่มเกมได้หลังพนักงานยืนยันว่ารับเงินแล้ว · ปิด = ทุกคนเล่นฟรี</label>
-              <label class="field">เวลาเล่นที่ให้ลูกค้าเลือก (วินาที) พิมพ์คั่นด้วยจุลภาค เช่น 30, 60, 90 ได้สูงสุด 6 แบบ<input type="text" id="price-durations" inputmode="numeric" placeholder="30, 60, 90, 120"></label>
-              <div class="grid-2">
-                <label class="field">รอบทดลองเล่น: นานกี่วินาที<input type="number" min="10" max="600" id="trial-s" required></label>
-                <label class="field">รอบทดลองเล่น: ราคา (บาท/คน ราคาเดียวทุกปืน)<input type="number" min="0" max="100000" id="trial-price" required></label>
-              </div>
-              <label class="field">ราคาโหมด IPSC test speed (บาท/คน/รอบ ราคาเดียวไม่ขึ้นกับปืนและเวลา)<input type="number" min="0" max="100000" id="ipsc-price" required></label>
-              <label class="field">พร้อมเพย์สำหรับรับเงิน: ระบบสร้าง QR พร้อมยอดเงินให้ลูกค้าสแกนจ่าย ใส่เบอร์มือถือ (10 หลัก) เลขบัตรประชาชน/เลขภาษี (13 หลัก) หรือ e-wallet (15 หลัก)<input type="text" id="pp-id" inputmode="numeric" maxlength="20" placeholder="เว้นว่าง = ไม่ใช้พร้อมเพย์"></label>
-              <label class="field">ชื่อผู้รับเงิน: แสดงใต้ QR ให้ลูกค้าตรวจก่อนโอนว่าโอนถูกร้าน<input type="text" id="pp-name" maxlength="30"></label>
-              <div class="field">รูปรับเงิน (ไม่บังคับ): เช่น รูป QR ของร้าน หรือรูปเลขบัญชีธนาคาร ลูกค้าจะเห็นรูปนี้ที่หน้าชำระเงิน
-                <div id="pay-image-box" class="stack" style="margin-top:6px"></div>
-                <input type="file" id="pay-image-file" class="file-offscreen" accept="image/*">
-              </div>
-              <label class="toggle"><input type="checkbox" id="price-cash"> รับเงินสด: ลูกค้าเลือก "เงินสด" แล้วมาจ่ายที่เคาน์เตอร์ พนักงานกด "ได้รับเงินสดแล้ว"</label>
-              <div id="gun-table" class="stack"></div>
-              <button class="btn small" type="button" id="gun-add">+ เพิ่มปืน</button>
-              <p class="muted small">ปืนแต่ละแบบตั้งราคาตามเวลาเล่นได้ ราคาเป็นบาทต่อผู้เล่น 1 คน · ดวล 2 คนคิดราคาปืนของแต่ละคนรวมกัน · ปืนไม่มีผลกับเวลาและคะแนน ใช้คิดราคาและบันทึกในประวัติเท่านั้น</p>
-              <button class="btn primary" type="submit">บันทึกราคา</button>
-            </form>
+            ${this.priceForm()}
           `, { open: true, help: 'price', about: 'ตั้งราคา เวลาเล่น ปืน และช่องทางรับเงิน (พร้อมเพย์ รูป QR เงินสด) สิ่งที่ตั้งที่นี่คือสิ่งที่ลูกค้าเห็นตอนเลือกเกมและจ่ายเงิน' })}
           ${sec('shopset', 'กติกาเกม', `
-            <form id="game-form" class="stack">
-              <div><span class="mini-label" style="text-align:left">คะแนนต่อโซน</span>
-                <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="0" max="100" id="pts-${i}" required></label>`).join('')}</div>
-              </div>
-              <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
-              <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
-              <label class="field">พักเปลี่ยนแม็ก (มิลลิวินาที, 0 = ไม่พัก): ปืนที่แม็กจุไม่พอทั้งเกม จะได้พักกลางเกมตามจำนวนแม็กที่ต้องเปลี่ยน (ไม่เกิน 3 ครั้ง) ไฟเป้าหยุดและเวลาเกมหยุดรอ ไม่ใช้กับ IPSC<input type="number" min="0" max="15000" step="500" id="reload-break" required></label>
-              <label class="toggle"><input type="checkbox" id="ready-check"> เช็กความพร้อมก่อนเริ่ม: หลังกดเริ่ม ไฟหัวหุ่นจะกะพริบเหลือง ผู้เล่นยิงหัวเมื่อแม็ก แก๊ส และแว่นพร้อม แล้วจึงนับถอยหลัง (ดวล: รอครบทั้งสองคน · ไม่ใช้กับ IPSC · หน้าเกมมีปุ่ม "เริ่มเลย" ไม่ต้องรอ)</label>
-              ${DIFFICULTY.map((d, i) =>
-                i === HARD
-                  ? `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที (ไฟติดนานเท่าไรตั้งที่ "ยาก: ไฟสุ่ม" ด้านล่าง)</span>
-                      <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
-                      <p class="muted small" id="pace-${i}"></p></div>`
-                  : `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที · ไฟแต่ละเป้าติดนานกี่มิลลิวินาที</span>
-                      <div class="grid-2">
-                        <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
-                        <input type="number" min="300" max="20000" id="act-${i}" required>
-                      </div>
-                      <p class="muted small" id="pace-${i}"></p></div>`,
-              ).join('')}
-              <fieldset class="panel stack-sm hard-random">
-                <b>ยาก: ไฟสุ่ม (เดาไม่ได้ว่าไฟจะติดตอนไหน ติดจุดไหน ติดนานแค่ไหน)</b>
-                <p class="muted small">ระดับยากติดไฟแบบสุ่มเสมอ · ติดทีละ 1 หรือ 2 ดวงพร้อมกัน (ไม่เกิน 2) แต่ละดวงติดนานไม่เท่ากัน
-                  และเวลาที่ไฟดวงถัดไปจะติดก็สุ่ม (ไฟดับอย่างน้อย 1 วินาทีเสมอ) · จำนวนเป้าต่อเกมยังเท่าเดิมตามเป้าต่อนาทีของระดับยาก อันดับจึงยังยุติธรรม</p>
-                <div class="grid-2">
-                  <label class="field small">ไฟติดดวงเดียว ต่ำสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-min" required></label>
-                  <label class="field small">ไฟติดดวงเดียว สูงสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-max" required></label>
-                  <label class="field small">ติด 2 ดวงพร้อมกัน: แต่ละดวงติดไม่ต่ำกว่า (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-pair" required></label>
-                  <label class="field small">โอกาสที่ไฟจะติด 2 ดวงพร้อมกัน (%)<input type="number" min="0" max="100" step="1" id="hr-pct" required></label>
-                </div>
-                <p class="muted small" id="hr-preview"></p>
-              </fieldset>
-              <p class="muted small">จำนวนเป้าในเกมขึ้นกับระดับและเวลาเล่นเท่านั้น ยิงเร็วหรือช้าก็ได้จำนวนเป้าเท่ากัน (ดวล: คนละเท่านี้ · คนเดียว: รวมทั้ง 2 หุ่น)
-                · ลูกค้าเห็นจำนวนเป้าก่อนจ่ายเงิน และรายการที่จ่ายแล้วจะเล่นตามกติกาตอนจ่าย
-                · ระหว่างเป้าแต่ละลูกต้องมีช่วงไฟดับอย่างน้อย ${MIN_GAP_MS / 1000} วินาที ไฟจึงติดได้นานสุด 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} มิลลิวินาที</p>
-              <button class="btn primary" type="submit">บันทึกกติกา</button>
-            </form>
+            ${this.rulesForm()}
           `, { help: 'rules', about: 'ตั้งคะแนนของแต่ละจุดบนหุ่น และความเร็วของเป้าในแต่ละระดับความยาก มีผลกับเกมถัดไป ไม่กระทบเกมที่เล่นอยู่' })}
 
           ${sec('system', 'WiFi, PIN และระบบ', `
             <div class="stack">
-              <form id="wifi-form" class="stack">
-                <h3>WiFi ของสนาม</h3>
-                <p class="muted small">WiFi ที่ลูกค้าและพนักงานต่อเพื่อเข้าเกม (ไม่มีอินเทอร์เน็ต) · บันทึกแล้วต้องรีสตาร์ท hub ทุกเครื่องต้องต่อ WiFi ใหม่ และต้องพิมพ์ป้าย QR ใหม่</p>
-                <label class="field">ชื่อ WiFi<input type="text" id="wifi-ssid" maxlength="31" required></label>
-                <label class="field">รหัส WiFi (อย่างน้อย 8 ตัว)<input type="password" id="wifi-pass" minlength="8" maxlength="63" required></label>
-                <label class="field">ช่องสัญญาณ (1–13) ปกติใช้ 1, 6 หรือ 11 · ถ้าหุ่นหลุดบ่อย ให้เปลี่ยนตามที่หัวข้อ "สถานะหุ่น" แนะนำ<input type="number" min="1" max="13" id="wifi-ch" required></label>
-                <button class="btn" type="submit">บันทึก WiFi</button>
-              </form>
-              <form id="pin-change" class="stack">
-                <h3>PIN ของแต่ละระดับ</h3>
-                <p class="muted small">PIN ใช้เข้าหน้าผู้ดูแล แต่ละระดับทำได้ไม่เท่ากัน · เว้นว่าง = ไม่เปลี่ยน · ตัวเลข 4–8 หลัก ทั้งสามระดับต้องไม่ซ้ำกัน · เครื่องที่ใช้ PIN เดิมอยู่จะถูกออกจากระบบ ต้องใส่ PIN ใหม่</p>
-                <div class="tw:grid tw:gap-2.5 tw:sm:grid-cols-3">
-                  <label class="field small">เจ้าของ<input type="password" id="pin-director" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
-                  <label class="field small">ผู้จัดการ<input type="password" id="pin-manager" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
-                  <label class="field small">พนักงาน<input type="password" id="pin-staff" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
-                </div>
-                <button class="btn" type="submit">บันทึก PIN</button>
-              </form>
+              ${this.wifiForm()}
+              ${this.pinForm()}
               <button class="btn danger" type="button" id="reboot-hub">รีสตาร์ท hub</button>
               <p class="muted small">รีสตาร์ท hub: ใช้เมื่อระบบค้าง หรือหลังเปลี่ยน WiFi · เกมที่เล่นอยู่จะหยุด ทุกเครื่องหลุดไปครู่หนึ่ง (ไม่เกินประมาณ 30 วินาที) แล้วกลับมาใช้ได้เอง</p>
             </div>
@@ -6894,6 +6831,106 @@
         <div class="links"><a class="btn ghost" href="#home">หน้าแรก</a></div>`;
     },
 
+    // The owner's forms, also shown on the developer page (cloudHtml): one copy, so both
+    // always have the same fields. fillForms() fills whichever are on the page.
+    priceForm() {
+      return `<form id="price-form" class="stack">
+              <label class="toggle"><input type="checkbox" id="price-on"> เปิดระบบราคา: ลูกค้าเห็นราคาก่อนเล่น และเริ่มเกมได้หลังพนักงานยืนยันว่ารับเงินแล้ว · ปิด = ทุกคนเล่นฟรี</label>
+              <label class="field">เวลาเล่นที่ให้ลูกค้าเลือก (วินาที) พิมพ์คั่นด้วยจุลภาค เช่น 30, 60, 90 ได้สูงสุด 6 แบบ<input type="text" id="price-durations" inputmode="numeric" placeholder="30, 60, 90, 120"></label>
+              <div class="grid-2">
+                <label class="field">รอบทดลองเล่น: นานกี่วินาที<input type="number" min="10" max="600" id="trial-s" required></label>
+                <label class="field">รอบทดลองเล่น: ราคา (บาท/คน ราคาเดียวทุกปืน)<input type="number" min="0" max="100000" id="trial-price" required></label>
+              </div>
+              <label class="field">ราคาโหมด IPSC test speed (บาท/คน/รอบ ราคาเดียวไม่ขึ้นกับปืนและเวลา)<input type="number" min="0" max="100000" id="ipsc-price" required></label>
+              <label class="field">พร้อมเพย์สำหรับรับเงิน: ระบบสร้าง QR พร้อมยอดเงินให้ลูกค้าสแกนจ่าย ใส่เบอร์มือถือ (10 หลัก) เลขบัตรประชาชน/เลขภาษี (13 หลัก) หรือ e-wallet (15 หลัก)<input type="text" id="pp-id" inputmode="numeric" maxlength="20" placeholder="เว้นว่าง = ไม่ใช้พร้อมเพย์"></label>
+              <label class="field">ชื่อผู้รับเงิน: แสดงใต้ QR ให้ลูกค้าตรวจก่อนโอนว่าโอนถูกร้าน<input type="text" id="pp-name" maxlength="30"></label>
+              <div class="field">รูปรับเงิน (ไม่บังคับ): เช่น รูป QR ของร้าน หรือรูปเลขบัญชีธนาคาร ลูกค้าจะเห็นรูปนี้ที่หน้าชำระเงิน
+                <div id="pay-image-box" class="stack" style="margin-top:6px"></div>
+                <input type="file" id="pay-image-file" class="file-offscreen" accept="image/*">
+              </div>
+              <label class="toggle"><input type="checkbox" id="price-cash"> รับเงินสด: ลูกค้าเลือก "เงินสด" แล้วมาจ่ายที่เคาน์เตอร์ พนักงานกด "ได้รับเงินสดแล้ว"</label>
+              <div id="gun-table" class="stack"></div>
+              <button class="btn small" type="button" id="gun-add">+ เพิ่มปืน</button>
+              <p class="muted small">ปืนแต่ละแบบตั้งราคาตามเวลาเล่นได้ ราคาเป็นบาทต่อผู้เล่น 1 คน · ดวล 2 คนคิดราคาปืนของแต่ละคนรวมกัน · ปืนไม่มีผลกับเวลาและคะแนน ใช้คิดราคาและบันทึกในประวัติเท่านั้น</p>
+              <button class="btn primary" type="submit">บันทึกราคา</button>
+            </form>`;
+    },
+    rulesForm() {
+      return `<form id="game-form" class="stack">
+              <div><span class="mini-label" style="text-align:left">คะแนนต่อโซน</span>
+                <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="0" max="100" id="pts-${i}" required></label>`).join('')}</div>
+              </div>
+              <label class="field">คะแนนที่หักเมื่อยิงผิดจุด (ยิงจุดที่ไฟไม่ได้ติด)<input type="number" min="0" max="100" id="penalty" required></label>
+              <label class="field">ช่วงผ่อนผันหลังไฟดับ (มิลลิวินาที, 1000 = 1 วินาที): ลูกยิงที่ยิงทันแต่ไปถึงเป้าหลังไฟดับไม่เกินเท่านี้ ยังนับว่าโดน<input type="number" min="0" max="1000" id="grace" required></label>
+              <label class="field">พักเปลี่ยนแม็ก (มิลลิวินาที, 0 = ไม่พัก): ปืนที่แม็กจุไม่พอทั้งเกม จะได้พักกลางเกมตามจำนวนแม็กที่ต้องเปลี่ยน (ไม่เกิน 3 ครั้ง) ไฟเป้าหยุดและเวลาเกมหยุดรอ ไม่ใช้กับ IPSC<input type="number" min="0" max="15000" step="500" id="reload-break" required></label>
+              <label class="toggle"><input type="checkbox" id="ready-check"> เช็กความพร้อมก่อนเริ่ม: หลังกดเริ่ม ไฟหัวหุ่นจะกะพริบเหลือง ผู้เล่นยิงหัวเมื่อแม็ก แก๊ส และแว่นพร้อม แล้วจึงนับถอยหลัง (ดวล: รอครบทั้งสองคน · ไม่ใช้กับ IPSC · หน้าเกมมีปุ่ม "เริ่มเลย" ไม่ต้องรอ)</label>
+              ${DIFFICULTY.map((d, i) =>
+                i === HARD
+                  ? `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที (ไฟติดนานเท่าไรตั้งที่ "ยาก: ไฟสุ่ม" ด้านล่าง)</span>
+                      <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
+                      <p class="muted small" id="pace-${i}"></p></div>`
+                  : `<div><span class="mini-label" style="text-align:left">${d}: จำนวนเป้าต่อนาที · ไฟแต่ละเป้าติดนานกี่มิลลิวินาที</span>
+                      <div class="grid-2">
+                        <input type="number" min="${MIN_TARGETS_PER_MIN}" max="${MAX_TARGETS_PER_MIN}" id="tpm-${i}" required>
+                        <input type="number" min="300" max="20000" id="act-${i}" required>
+                      </div>
+                      <p class="muted small" id="pace-${i}"></p></div>`,
+              ).join('')}
+              <fieldset class="panel stack-sm hard-random">
+                <b>ยาก: ไฟสุ่ม (เดาไม่ได้ว่าไฟจะติดตอนไหน ติดจุดไหน ติดนานแค่ไหน)</b>
+                <p class="muted small">ระดับยากติดไฟแบบสุ่มเสมอ · ติดทีละ 1 หรือ 2 ดวงพร้อมกัน (ไม่เกิน 2) แต่ละดวงติดนานไม่เท่ากัน
+                  และเวลาที่ไฟดวงถัดไปจะติดก็สุ่ม (ไฟดับอย่างน้อย 1 วินาทีเสมอ) · จำนวนเป้าต่อเกมยังเท่าเดิมตามเป้าต่อนาทีของระดับยาก อันดับจึงยังยุติธรรม</p>
+                <div class="grid-2">
+                  <label class="field small">ไฟติดดวงเดียว ต่ำสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-min" required></label>
+                  <label class="field small">ไฟติดดวงเดียว สูงสุด (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-max" required></label>
+                  <label class="field small">ติด 2 ดวงพร้อมกัน: แต่ละดวงติดไม่ต่ำกว่า (วินาที)<input type="number" min="0.3" max="20" step="0.001" id="hr-pair" required></label>
+                  <label class="field small">โอกาสที่ไฟจะติด 2 ดวงพร้อมกัน (%)<input type="number" min="0" max="100" step="1" id="hr-pct" required></label>
+                </div>
+                <p class="muted small" id="hr-preview"></p>
+              </fieldset>
+              <p class="muted small">จำนวนเป้าในเกมขึ้นกับระดับและเวลาเล่นเท่านั้น ยิงเร็วหรือช้าก็ได้จำนวนเป้าเท่ากัน (ดวล: คนละเท่านี้ · คนเดียว: รวมทั้ง 2 หุ่น)
+                · ลูกค้าเห็นจำนวนเป้าก่อนจ่ายเงิน และรายการที่จ่ายแล้วจะเล่นตามกติกาตอนจ่าย
+                · ระหว่างเป้าแต่ละลูกต้องมีช่วงไฟดับอย่างน้อย ${MIN_GAP_MS / 1000} วินาที ไฟจึงติดได้นานสุด 60000 ÷ เป้าต่อนาที − ${MIN_GAP_MS} มิลลิวินาที</p>
+              <button class="btn primary" type="submit">บันทึกกติกา</button>
+            </form>`;
+    },
+    wifiForm() {
+      return `<form id="wifi-form" class="stack">
+                <h3>WiFi ของสนาม</h3>
+                <p class="muted small">WiFi ที่ลูกค้าและพนักงานต่อเพื่อเข้าเกม (ไม่มีอินเทอร์เน็ต) · ${CLOUD ? 'บันทึกแล้ว hub จะรีสตาร์ทเอง' : 'บันทึกแล้วต้องรีสตาร์ท hub'} ทุกเครื่องต้องต่อ WiFi ใหม่ และต้องพิมพ์ป้าย QR ใหม่</p>
+                <label class="field">ชื่อ WiFi<input type="text" id="wifi-ssid" maxlength="31" required></label>
+                <label class="field">รหัส WiFi (อย่างน้อย 8 ตัว · เว้นว่าง = ใช้รหัสเดิม)<input type="password" id="wifi-pass" minlength="8" maxlength="63" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
+                <label class="field">ช่องสัญญาณ (1–13) ปกติใช้ 1, 6 หรือ 11 · ถ้าหุ่นหลุดบ่อย ให้เปลี่ยนตามที่หัวข้อ "สถานะหุ่น" แนะนำ<input type="number" min="1" max="13" id="wifi-ch" required></label>
+                <button class="btn" type="submit">บันทึก WiFi</button>
+              </form>`;
+    },
+    pinForm() {
+      return `<form id="pin-change" class="stack">
+                <h3>PIN ของแต่ละระดับ</h3>
+                <p class="muted small">PIN ใช้เข้าหน้าผู้ดูแล แต่ละระดับทำได้ไม่เท่ากัน · เว้นว่าง = ไม่เปลี่ยน · ตัวเลข 4–8 หลัก ทั้งสามระดับต้องไม่ซ้ำกัน · เครื่องที่ใช้ PIN เดิมอยู่จะถูกออกจากระบบ ต้องใส่ PIN ใหม่</p>
+                <div class="tw:grid tw:gap-2.5 tw:sm:grid-cols-3">
+                  <label class="field small">เจ้าของ<input type="password" id="pin-director" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
+                  <label class="field small">ผู้จัดการ<input type="password" id="pin-manager" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
+                  <label class="field small">พนักงาน<input type="password" id="pin-staff" inputmode="numeric" minlength="4" maxlength="8" autocomplete="new-password" placeholder="ไม่เปลี่ยน"></label>
+                </div>
+                <button class="btn" type="submit">บันทึก PIN</button>
+              </form>`;
+    },
+    zonesForm(canZones) {
+      return `${Array.from({ length: LANES }, (_, l) => l + 1)
+                .map(
+                  (id) => `<div data-zone-node="${id}">
+                    <div class="row"><b>หุ่น ${id}</b><span class="muted small" id="zone-sum-${id}"></span></div>
+                    <fieldset class="tw:m-0 tw:min-w-0 tw:border-0 tw:p-0 tw:disabled:opacity-60" ${canZones ? '' : 'disabled'}><div class="chips" style="margin-top:6px">${ZONES.map(
+                      (z, i) => `<button class="chip" type="button" data-zone-pick="${id}:${i}" aria-pressed="true">${i + 1} ${z}</button>`,
+                    ).join('')}</div></fieldset>
+                    ${canZones ? `<button class="btn primary small" type="button" data-zone-save="${id}" style="margin-top:8px">บันทึกหุ่น ${id}</button>` : ''}
+                  </div>`,
+                )
+                .join('')}
+              <p class="small" id="zone-duel-note" hidden>หมายเหตุ: หุ่นสองตัวเปิดจุดไม่เหมือนกัน โหมดดวลยังเล่นได้ แต่สองฝั่งยิงคนละจุด อาจไม่ยุติธรรม ควรเปิดให้เหมือนกัน</p>`;
+    },
+
     tab: saved.get('adminTab', 'shop'),
     // [key, label, lowest level that sees it, Lucide icon]
     tabsFor(role) {
@@ -6903,6 +6940,20 @@
         ['shopset', 'ราคา', ROLE.director, 'tags'],
         ['system', 'ระบบ', ROLE.director, 'settings'],
       ].filter(([, , min]) => role >= min);
+    },
+    tabButtons(tabs, tab) {
+      return tabs
+            .map(
+              ([k, label, , ico]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}"
+                class="tw:flex tw:min-h-11 tw:flex-1 tw:cursor-pointer tw:items-center tw:justify-center tw:gap-1.5 tw:rounded-xl tw:border tw:border-transparent tw:bg-transparent tw:px-2 tw:font-bold tw:whitespace-nowrap tw:text-muted tw:aria-selected:border-toxic tw:aria-selected:bg-toxic/15 tw:aria-selected:text-ink">${icon(
+                  ico,
+                )}<span>${label}</span>${
+                k === 'shop'
+                  ? '<span class="tw:hidden tw:min-w-5 tw:place-items-center tw:rounded-full tw:bg-blood tw:px-1.5 tw:text-xs tw:text-white" id="tab-badge-shop"></span>'
+                  : ''
+              }</button>`,
+            )
+            .join('');
     },
     showTab(key) {
       this.tab = key;
@@ -7247,7 +7298,15 @@
       </div>`;
     },
 
-    // Public site: sign in with the Firebase admin account, then a read-only overview.
+    // Public site: sign in with the Firebase admin account. The developer sees every
+    // setting the owner does; what the shop sells (prices, rules) is read only.
+    devTab: saved.get('devTab', 'dev'),
+    showDevTab(key) {
+      this.devTab = key;
+      saved.set('devTab', key);
+      $$('#dev-tabs [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === key)));
+      $$('#cloud-admin .admin-sec').forEach((el) => (el.hidden = el.dataset.tab !== key));
+    },
     cloudHtml() {
       if (!S.admin) {
         const email = saved.get('cloudAdmin', null)?.email || window.TR_CLOUD?.adminEmail || '';
@@ -7274,8 +7333,10 @@
             <a class="btn" href="#screen">${icon('trophy')} จอกลางสนาม</a>
             <a class="btn" href="#history">${icon('clock')} ประวัติทุกเกม</a>
           </div>
+          <div id="dev-offline"></div>
+          <p class="small muted dev-sync" id="dev-sync">กำลังอ่านค่าจาก hub…</p>
+          <div class="tw:sticky tw:top-[calc(54px+env(safe-area-inset-top,0px))] tw:z-[6] tw:flex tw:gap-1.5 tw:rounded-2xl tw:border tw:border-line tw:bg-bg/90 tw:p-1.5 tw:backdrop-blur" role="tablist" id="dev-tabs">${this.tabButtons(DEV_TABS, this.devTab)}</div>
           ${this.devHtml()}
-          <p class="muted small">ราคา กติกาเกม WiFi, PIN สมาชิก และยืนยันชำระเงิน ทำได้ที่หน้าผู้ดูแลบนมือถือที่ต่อ WiFi สนามเท่านั้น</p>
           <button class="btn ghost block" type="button" id="ca-out">ออกจากระบบ</button>
         </div>`;
     },
@@ -7283,7 +7344,7 @@
     // Remote check, update and test for developers (commands go through /admin/q).
     devHtml() {
       return `
-          <details class="card" open>
+          <details class="card admin-sec" data-tab="dev" open>
             <summary>ทดสอบเล่นแบบสนามจริง (จำลอง)</summary>
             <div class="stack">
               <p class="muted small">เปิดหน้าเว็บแบบที่ลูกค้าเห็นที่สนาม เล่นได้ทุกโหมด (เดี่ยว ดวล IPSC ทดลองเล่น) ตั้งแต่เลือกเกม จ่ายเงิน สมัครสมาชิก จนดูผลและอันดับ ใช้ราคา ค่าเกม จุดที่ให้ยิง และประวัติเกมของร้านจริง แต่หุ่นเป็นแบบจำลอง: แตะโซนบนหุ่นในหน้าเกมเพื่อยิง หรือเปิดบอทยิง ทุกอย่างอยู่ในแท็บนี้เท่านั้น ไม่ส่งอะไรไปที่ hub หรือฐานข้อมูล</p>
@@ -7291,17 +7352,15 @@
               <a class="btn primary small" href="?demo=shop" target="_blank" rel="noopener">${icon('crosshair')} เปิดโหมดทดสอบ</a>
             </div>
           </details>
-          <details class="card" open>
+          <details class="card admin-sec" data-tab="dev" open>
             <summary>สถานะระบบ (ระยะไกล)</summary>
             <div class="stack">
-              <div id="dev-offline"></div>
               <div id="dev-sys" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
-              <div id="cloud-status" class="stack-sm"></div>
               <button class="btn small" type="button" data-dev="status">ขอสถานะล่าสุดจาก hub</button>
               <p class="muted small">hub ส่งสถานะทุก 1 นาที หลังสั่งคำสั่งใดก็ตาม จะรับคำสั่งและส่งสถานะทุกไม่กี่วินาทีเป็นเวลา 10 นาที คำสั่งแรกอาจรอได้ถึง 30 วินาที</p>
             </div>
           </details>
-          <details class="card" open>
+          <details class="card admin-sec" data-tab="nodes" open>
             <summary>สุขภาพเซนเซอร์</summary>
             <div class="stack">
               <p class="muted small">ระบบเดาจากการยิงจริง กดที่โซนเพื่อดูหลักฐานและวิธีแก้ แก้ค่าได้เฉพาะตอนไม่มีเกม</p>
@@ -7309,7 +7368,7 @@
               <div id="dev-zone" class="stack-sm"></div>
             </div>
           </details>
-          <details class="card" id="dev-test">
+          <details class="card admin-sec" data-tab="nodes" id="dev-test">
             <summary>ทดสอบเซนเซอร์กับคนที่สนาม</summary>
             <div class="stack">
               <p class="muted small">โทรหาคนที่สนามแล้วให้เคาะหรือยิงทีละโซน สัญญาณขึ้นช้าราว 5–10 วินาที ระหว่างทดสอบ hub จะไม่ให้เริ่มเกม (crosstalk) และปิดเองใน 10 นาที</p>
@@ -7325,7 +7384,7 @@
               <div id="xt-report" class="stack-sm"></div>
             </div>
           </details>
-          <details class="card" open>
+          <details class="card admin-sec" data-tab="dev" open>
             <summary>ประวัติปัญหา</summary>
             <div class="stack">
               <div class="row">
@@ -7335,7 +7394,7 @@
               <div id="dev-incidents" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
             </div>
           </details>
-          <details class="card">
+          <details class="card admin-sec" data-tab="nodes">
             <summary>ค่าฮาร์ดแวร์ (มีผลกับหุ่นทุกตัว)</summary>
             <form class="stack" id="dev-hw">
               <label class="stack-sm small">ช่วงพักหลังนับ 1 นัด (lockout, ms) <input name="lockout_ms" type="number" min="20" max="1000" required></label>
@@ -7346,7 +7405,7 @@
               <button class="btn small" type="submit" disabled>บันทึกและส่งไปที่หุ่น</button>
             </form>
           </details>
-          <details class="card" open>
+          <details class="card admin-sec" data-tab="system" open>
             <summary>อัปเดตซอฟต์แวร์ทั้งระบบ</summary>
             <div class="stack">
               <p class="muted small">merge เข้า main แล้ว CI จะ build hub, หน้าเว็บ และหุ่น ขึ้น Firebase Hosting ภายในราว 5 นาที กดตรวจแล้วติดตั้งจากที่นี่ได้ hub จะอัปเดตหุ่นทีละตัว แล้วอัปเดตตัวเองและรีสตาร์ท (2–5 นาที) ติดตั้งได้เฉพาะตอนไม่มีเกม ถ้า hub ใหม่ล่มภายใน 1 นาที จะกลับไปใช้เวอร์ชันเดิมเอง</p>
@@ -7357,7 +7416,7 @@
               </div>
             </div>
           </details>
-          <details class="card">
+          <details class="card admin-sec" data-tab="nodes">
             <summary>หุ่นและการทดสอบ</summary>
             <div class="stack">
               <div id="nodes-detail" class="stack"></div>
@@ -7367,35 +7426,98 @@
                 <button class="btn small" type="button" data-dev="stop">หยุดเกม</button>
                 <a class="btn small ghost" href="#play">ดูเกมสด</a>
               </div>
-              <button class="btn small ghost" type="button" data-dev="reboot_hub">รีสตาร์ท hub</button>
               <p class="muted small">สั่งจากระยะไกลมีคนอยู่ที่สนามหรือไม่ก็ได้ แต่ควรแจ้งพนักงานก่อนเริ่มเกมทดสอบหรือรีสตาร์ท</p>
             </div>
           </details>
-          <details class="card" open>
+          <details class="card admin-sec" data-tab="dev" open>
             <summary>ปัญหาล่าสุดที่สนาม</summary>
             <p class="muted small">error ที่ hub ตอบกลับมือถือในร้าน (ลูกค้าและพนักงาน) · 12 รายการล่าสุดนับตั้งแต่ hub เปิดเครื่อง</p>
             <div id="dev-problems" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
           </details>
-          <details class="card" open>
+          <details class="card admin-sec" data-tab="dev" open>
             <summary>คำสั่งล่าสุด</summary>
             <p class="muted small">คำสั่งที่สั่งจากหน้านี้ กดแต่ละรายการเพื่อดูรายละเอียด</p>
             <div id="dev-log" class="stack-sm"><span class="muted small">กำลังโหลด…</span></div>
             <button class="btn small ghost" type="button" data-wipe="log">ล้าง log คำสั่ง</button>
           </details>
-          <details class="card">
+          <details class="card admin-sec" data-tab="nodes" open>
+            <summary>ค่าความไวเซนเซอร์ (threshold)</summary>
+            <div class="stack">
+              <p class="muted small">เลขน้อย = ไวขึ้น · เลขมาก = ไวน้อยลง · แก้ได้เฉพาะตอนไม่มีเกม</p>
+              ${[1, 2]
+                .map(
+                  (id) => `<form class="stack-sm" data-dev-thr="${id}">
+                <b>หุ่น ${id}</b>
+                <div class="grid-5">${ZONES.map((z, i) => `<label><span class="mini-label">${z}</span><input type="number" min="10" max="4095" id="dthr-${id}-${i}" required></label>`).join('')}</div>
+                <button class="btn small" type="submit">บันทึกหุ่น ${id}</button>
+              </form>`,
+                )
+                .join('')}
+            </div>
+          </details>
+          <details class="card admin-sec" data-tab="nodes" open>
+            <summary>จุดที่ให้ยิงของแต่ละหุ่น</summary>
+            <div class="stack">${this.zonesForm(true)}</div>
+          </details>
+          <details class="card admin-sec" data-tab="nodes">
+            <summary>ทดสอบไฟ</summary>
+            <div class="stack">
+              <p class="muted small">กดชื่อจุดให้ไฟจุดนั้นติดสีเขียวครู่หนึ่ง ต้องมีคนที่สนามช่วยดู</p>
+              ${[1, 2]
+                .map((id) => `<div><b>หุ่น ${id}</b><div class="chips" style="margin-top:6px">${ZONES.map((z, i) => `<button class="chip" type="button" data-led="${id}:${i}">${i + 1} ${z}</button>`).join('')}</div></div>`)
+                .join('')}
+            </div>
+          </details>
+          <details class="card admin-sec" data-tab="shopset" open>
+            <summary>ราคา ปืน และการรับเงิน</summary>
+            <div class="stack"><p class="dev-lock small">${icon('lock')} ดูอย่างเดียว · แก้ได้ที่หน้าผู้ดูแลของร้านเท่านั้น</p><fieldset class="dev-ro" disabled>${this.priceForm()}</fieldset></div>
+          </details>
+          <details class="card admin-sec" data-tab="shopset" open>
+            <summary>กติกาเกม</summary>
+            <div class="stack"><p class="dev-lock small">${icon('lock')} ดูอย่างเดียว · แก้ได้ที่หน้าผู้ดูแลของร้านเท่านั้น</p><fieldset class="dev-ro" disabled>${this.rulesForm()}</fieldset></div>
+          </details>
+          <details class="card admin-sec" data-tab="system">
+            <summary>WiFi สนาม</summary>
+            ${this.wifiForm()}
+            <p class="muted small">ระหว่าง hub ต่อเน็ต ช่องสัญญาณจะตาม router ของร้านเสมอ ค่าช่องที่ตั้งไว้ใช้เมื่อปิดอินเทอร์เน็ต</p>
+          </details>
+          <details class="card admin-sec" data-tab="system">
+            <summary>PIN</summary>
+            ${this.pinForm()}
+          </details>
+          <details class="card admin-sec" data-tab="system">
+            <summary>อินเทอร์เน็ตของ hub (WiFi ร้าน)</summary>
+            <div class="stack">
+              <div id="cloud-status" class="stack-sm"></div>
+              <form id="cloud-form" class="stack">
+                <p class="muted small">hub จะรีสตาร์ทแล้วลองค่าใหม่ ถ้าออนไลน์ไม่ได้ใน 5 นาที จะกลับไปใช้ค่าเดิมเอง · ช่องรหัสที่เว้นว่าง = ใช้รหัสเดิม</p>
+                <label class="field">ชื่อ WiFi ร้าน (2.4 GHz เท่านั้น)<input type="text" id="cloud-ssid" maxlength="32" autocomplete="off" required></label>
+                <label class="field">รหัส WiFi ร้าน<input type="password" id="cloud-pass" minlength="8" maxlength="63" autocomplete="new-password"></label>
+                <label class="field">อีเมลบัญชี hub<input type="email" id="cloud-email" maxlength="96" autocomplete="off" required></label>
+                <label class="field">รหัสผ่านบัญชี hub<input type="password" id="cloud-secret" minlength="6" maxlength="96" autocomplete="new-password"></label>
+                <button class="btn" type="submit">บันทึกและลองต่อ</button>
+              </form>
+            </div>
+          </details>
+          <details class="card admin-sec" data-tab="system">
+            <summary>พื้นที่เก็บข้อมูลและ SD card</summary>
+            <div class="stack"><div id="storage-status" class="stack"></div><div id="sd-status" class="stack"></div></div>
+          </details>
+          <button class="btn ghost block admin-sec" data-tab="system" type="button" data-dev="reboot_hub">รีสตาร์ท hub</button>
+          <details class="card admin-sec" data-tab="system">
             <summary>ล้างข้อมูลบน cloud</summary>
             <div class="stack">
               <p class="muted small">ลบประวัติเกม ยอดขาย และรายการเกมของสมาชิกบนเว็บ (หน้าดูสด อันดับ ประวัติจากบ้าน) ข้อมูลใน hub และ SD card ไม่ถูกลบ เกมใหม่จะขึ้นเว็บต่อตามปกติ</p>
               <button class="btn danger small" type="button" data-wipe="cloud">ล้างประวัติเกมบน cloud</button>
             </div>
           </details>
-          <details class="card">
+          <details class="card admin-sec" data-tab="system">
             <summary>ล้างข้อมูลใน hub</summary>
             <div class="stack">
               <p class="muted small">ส่งเป็นคำสั่งให้ hub ทำได้เฉพาะตอนไม่มีเกม SD card ไม่ถูกลบ และเลขเกมนับต่อ</p>
               <button class="btn danger small" type="button" data-dev="hub_clear">ล้างประวัติเกมและยอดขายใน hub</button>
               <button class="btn danger small" type="button" data-dev="hub_reset">รีเซ็ต hub เป็นค่าเริ่มต้น</button>
-              <p class="muted small">รีเซ็ตจากเว็บ: ลบประวัติ สมาชิก ราคา ค่าจูน และ PIN กลับเป็น 1234 แต่<b>คง WiFi สนามและการต่อเน็ตไว้</b> hub จึงกลับมาออนไลน์เองหลังรีสตาร์ท (รีเซ็ตทั้งหมดจริงต้องทำที่หน้าผู้ดูแลบน WiFi สนาม)</p>
+              <p class="muted small">รีเซ็ตจากเว็บ: ลบประวัติ สมาชิก ราคา ค่าจูน และ PIN กลับเป็นค่าเริ่มต้น (เจ้าของ 1922) แต่<b>คง WiFi สนามและการต่อเน็ตไว้</b> hub จึงกลับมาออนไลน์เองหลังรีสตาร์ท (รีเซ็ตทั้งหมดจริงต้องทำที่หน้าผู้ดูแลบน WiFi สนาม)</p>
             </div>
           </details>`;
     },
@@ -7432,7 +7554,8 @@
     devMount(root) {
       const cmd = async (t, args, label) => {
         try {
-          await CloudAuth.command(t, args);
+          const sent = await CloudAuth.command(t, args);
+          if (sent?.name) this.devSent.set(sent.name, label ?? t);
           toast(`${label ?? t}: ส่งแล้ว รอ hub รับคำสั่ง`, 'ok');
           this.devPending = (this.devPending ?? 0) + 1;
           this.devRefresh();
@@ -7445,11 +7568,25 @@
       // A settings change is built from the last status, so a second one has to wait until
       // the hub has reported the first: otherwise it would put the old values back.
       const change = async (t, args, label) => {
-        if (this.devLock) return toast('รอ hub ยืนยันค่าที่เพิ่งส่งก่อน', 'bad');
+        const refuse = (why) => {
+          toast(why, 'bad');
+          return false;
+        };
+        if (this.devLock) return refuse('รอ hub ยืนยันค่าที่เพิ่งส่งก่อน');
+        // It would wait in the queue (passwords too) and be dropped as too old anyway.
+        if (this.devAge() > DEV_STALE_S) return refuse('hub ออฟไลน์อยู่ ส่งค่าไม่ได้');
         this.devLock = { at: this.devStatus?.at ?? 0 };
-        if (!(await cmd(t, args, label))) this.devLock = null;
+        const ok = await cmd(t, args, label);
+        if (!ok) this.devLock = null;
         this.drawDevZone();
+        return ok;
       };
+      this.devSent = new Map(); // commands sent from this page, until their result is shown
+      this.devFilled = '';
+      this.zonesEditing.clear();
+      this.priceDirty = false;
+      this.mountDevSettings(root, change, cmd);
+      this.showDevTab(DEV_TABS.some(([k]) => k === this.devTab) ? this.devTab : 'dev');
       this.devLock = null;
       this.devDraft = null;
       this.devHwDirty = false;
@@ -7580,6 +7717,129 @@
       }, 5000);
       this.devRefresh();
     },
+    // Seconds since the hub's last status (its settings are as old as that).
+    devAge() {
+      return this.devStatus?.at ? Math.max(0, Math.round((Date.now() - this.devStatus.at) / 1000)) : Infinity;
+    },
+    // The settings forms: a form being edited is left alone until it has been sent.
+    mountDevSettings(root, change, cmd) {
+      $('#dev-tabs', root).addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-tab]');
+        if (b) this.showDevTab(b.dataset.tab);
+      });
+      const onSubmit = (form, build) => {
+        form.addEventListener('input', () => (form.dataset.dirty = '1'));
+        form.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const req = build();
+          if (!req || !confirm(req.ask)) return;
+          if (!(await change(req.t, req.args, req.label))) return;
+          delete form.dataset.dirty;
+          $$('input[type="password"]', form).forEach((i) => (i.value = ''));
+          this.devFilled = ''; // show what the hub really has next time, even if it refuses
+        });
+      };
+      $$('[data-dev-thr]', root).forEach((form) => {
+        const node = Number(form.dataset.devThr);
+        onSubmit(form, () => ({
+          t: 'save_node',
+          args: { node, threshold: ZONES.map((_, i) => Number($(`#dthr-${node}-${i}`).value)) },
+          label: `ค่าความไวหุ่น ${node}`,
+          ask: `บันทึกค่าความไวของหุ่น ${node}?`,
+        }));
+      });
+      onSubmit($('#wifi-form', root), () => ({
+        t: 'save_wifi',
+        args: { wifi: { ssid: $('#wifi-ssid').value.trim(), password: $('#wifi-pass').value, channel: Number($('#wifi-ch').value) } },
+        label: 'WiFi สนาม',
+        ask: 'เปลี่ยน WiFi สนาม?\nhub จะรีสตาร์ท มือถือทุกเครื่องที่ร้านต้องต่อ WiFi ใหม่ และต้องพิมพ์ป้าย QR ใหม่ แจ้งร้านก่อน',
+      }));
+      onSubmit($('#pin-change', root), () => {
+        const pins = {};
+        for (const k of ['director', 'manager', 'staff']) {
+          const v = $(`#pin-${k}`).value.trim();
+          if (!v) continue;
+          if (!/^\d{4,8}$/.test(v)) return toast('PIN ต้องเป็นตัวเลข 4–8 หลัก', 'bad');
+          pins[k] = v;
+        }
+        if (!Object.keys(pins).length) return toast('ยังไม่ได้ใส่ PIN ใหม่', 'bad');
+        return { t: 'set_pins', args: { pins }, label: 'PIN', ask: 'เปลี่ยน PIN ของร้าน?\nเครื่องที่ใช้ PIN เดิมจะถูกออกจากระบบ อย่าลืมแจ้งร้าน' };
+      });
+      onSubmit($('#cloud-form', root), () => ({
+        t: 'save_cloud',
+        args: {
+          cloud: {
+            enabled: true,
+            ssid: $('#cloud-ssid').value.trim(),
+            password: $('#cloud-pass').value,
+            email: $('#cloud-email').value.trim(),
+            secret: $('#cloud-secret').value,
+          },
+        },
+        label: 'อินเทอร์เน็ตของ hub',
+        ask: 'เปลี่ยนอินเทอร์เน็ตของ hub?\nhub จะรีสตาร์ทแล้วลองค่าใหม่ ถ้าออนไลน์ไม่ได้ใน 5 นาที จะกลับไปใช้ค่าเดิมเอง',
+      }));
+      $('#cloud-admin', root).addEventListener('click', async (ev) => {
+        const pick = ev.target.closest('[data-zone-pick]');
+        if (pick) {
+          pick.setAttribute('aria-pressed', String(pick.getAttribute('aria-pressed') !== 'true'));
+          const node = Number(pick.dataset.zonePick.split(':')[0]);
+          this.zonesEditing.add(node);
+          this.updateZoneSummary(node);
+        }
+        const save = ev.target.closest('[data-zone-save]');
+        if (save) {
+          const node = Number(save.dataset.zoneSave);
+          const mask = this.zoneDraft(node);
+          if (!mask) return toast('ต้องเลือกจุดที่ให้ยิงอย่างน้อย 1 จุด', 'bad');
+          if (await change('save_zones', { node, zones_enabled: mask }, `จุดที่ให้ยิงหุ่น ${node}`)) {
+            this.zonesEditing.delete(node);
+            this.devFilled = '';
+          }
+        }
+        const led = ev.target.closest('[data-led]');
+        if (led) {
+          const [node, zone] = led.dataset.led.split(':').map(Number);
+          cmd('led_test', { node, zone }, `ทดสอบไฟหุ่น ${node} ${ZONES[zone]}`);
+        }
+      });
+    },
+    // Puts the hub's settings on the page when they changed, and says how fresh they are.
+    drawDevSettings() {
+      const st = this.devStatus;
+      const line = $('#dev-sync');
+      if (!line) return;
+      const has = Boolean(st?.settings);
+      const age = this.devAge();
+      const ago = age < 60 ? `${age} วิ` : fmtUptime(age);
+      line.textContent = has
+        ? `ค่าทั้งหมดมาจาก hub เมื่อ ${ago} ที่แล้ว · อัปเดตเองเมื่อ hub ออนไลน์และทุกครั้งที่ร้านแก้ค่า`
+        : st
+          ? 'hub เฟิร์มแวร์นี้ยังไม่ส่งค่าตั้งขึ้นมา ต้องอัปเดต hub ก่อน จึงจะเห็นและแก้ค่าได้'
+          : 'hub ยังไม่เคยส่งค่าขึ้นมา';
+      const sent = $$('#cloud-admin [data-dev-thr] button, #wifi-form button, #pin-change button, #cloud-form button, [data-zone-save]');
+      sent.forEach((b) => (b.disabled = !has || Boolean(this.devLock)));
+      S.settings = has ? cleanSettings(st.settings) : null;
+      if (!has || this.devLock) return; // sent, not confirmed: the status still has the old values
+      const now = JSON.stringify(st.settings);
+      if (now === this.devFilled) return;
+      this.devFilled = now;
+      this.fillForms();
+      S.settings.nodes.forEach((n, l) => {
+        const form = $(`[data-dev-thr="${l + 1}"]`);
+        if (form && !form.dataset.dirty) n.threshold.forEach((v, i) => ($(`#dthr-${l + 1}-${i}`).value = v));
+      });
+    },
+    // What the hub answered to the commands sent from here, wherever on the page you are.
+    announceResults(log) {
+      for (const [id, label] of this.devSent) {
+        const e = log?.[id];
+        if (!e) continue;
+        this.devSent.delete(id);
+        const why = (e.replies ?? []).filter((r) => r?.t === (e.ok ? 'ok' : 'error')).map((r) => r.msg).filter(Boolean).join(' · ');
+        toast(`${label}: ${why || (e.ok ? 'hub ทำแล้ว' : 'hub ทำไม่สำเร็จ')}`, e.ok ? 'ok' : 'bad');
+      }
+    },
     async devRefresh() {
       try {
         const [status, log, queue] = await Promise.all([
@@ -7605,7 +7865,11 @@
           S.radio = cleanRadio(status.nodes?.radio);
           S.linkLog = cleanLinkLog(status.link_log?.items);
           S.linkLogAt = Date.now();
+          S.storage = status.storage ?? null;
         }
+        this.announceResults(log);
+        this.drawDevSettings();
+        if (S.storage) this.updateStorage();
         this.updateOta();
         this.updateCloud();
         this.updateNodes();
@@ -7776,6 +8040,7 @@
         return { tag: r[0], title: `ติดตั้ง #${num(e.target)} ${r[1]}`, detail: [`hub เดิม #${num(e.from)}`, e.left ? `หุ่นค้าง ${num(e.left)} ตัว` : '', e.error ?? ''].filter(Boolean).join(' · ') };
       }
       if (e.kind === 'tuning_stuck') return { tag: 'bad', title: `${who} ค้างโหมดจูน`, detail: 'ยิงแล้วไม่นับคะแนนระหว่างค้าง · hub สั่งปิดให้แล้ว' };
+      if (e.kind === 'cloud_reverted') return { tag: 'warn', title: 'hub กลับไปใช้ค่าอินเทอร์เน็ตเดิม', detail: 'ค่าใหม่ที่ส่งจากเว็บออนไลน์ไม่ได้ใน 5 นาที: ตรวจชื่อและรหัส WiFi ร้าน และบัญชี hub' };
       if (e.kind === 'hub_boot') return { tag: ['poweron', 'software'].includes(e.reset) ? '' : 'bad', title: 'hub เปิดเครื่อง', detail: `สาเหตุ ${e.reset}` };
       return { tag: '', title: String(e.kind), detail: '' };
     },
@@ -8017,6 +8282,10 @@
       const box = $('#pay-image-box');
       const p = S.settings?.pricing;
       if (!box || !p) return;
+      if (CLOUD) {
+        box.innerHTML = `<span class="small">${p.pay_image ? 'มีรูปแล้ว (รูปเก็บอยู่ใน hub ดูได้ที่หน้าร้าน)' : 'ยังไม่มีรูป'}</span>`;
+        return;
+      }
       // A label, not a scripted click: some phone browsers ignore input.click() on a hidden input.
       const pick = (text) => `<label class="btn small" for="pay-image-file" role="button" tabindex="0">${text}</label>`;
       box.innerHTML = `${
@@ -8164,11 +8433,11 @@
 
     fillForms() {
       const s = S.settings;
-      if (!s || !$('#admin-root')) return; // sections this level cannot see are not on the page
+      if (!s || !($('#admin-root') || $('#cloud-admin'))) return; // sections this level cannot see are not on the page
       this.fillPrice(s.pricing);
       const set = (id, v) => {
         const el = $(`#${id}`);
-        if (el && document.activeElement !== el) el.value = v;
+        if (el && document.activeElement !== el && !el.closest('form')?.dataset.dirty) el.value = v;
       };
       if (s.cloud) {
         const on = $('#cloud-on');

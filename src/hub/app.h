@@ -97,6 +97,11 @@ class App : public game::GameListener {
   static constexpr uint32_t kCloudClient = 0xFFFFFFFFu;
   void runCloudCommands(uint32_t nowMs);
   void publishAdminStatus(uint32_t nowMs);
+  // New internet settings sent from the public site are on trial after the restart: if the
+  // hub can't get online with them, it goes back to the ones that worked (nobody could
+  // reach it to put them right otherwise).
+  bool keepCloudSettings();
+  void tickCloudTrial(uint32_t nowMs);
 
   // Node traffic.
   void onHello(uint8_t node, const proto::HelloMsg& m);
@@ -236,6 +241,8 @@ class App : public game::GameListener {
   uint8_t channelCandidate_ = 0;  // a new channel seen once, not yet taken
   bool routerUp_ = false;
   bool adminStatusDue_ = true;
+  bool cloudTrial_ = false;  // running on internet settings that have not worked yet
+  uint32_t lastTrialCheckMs_ = 0;
 };
 
 }  // namespace tr::hub
