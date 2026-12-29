@@ -35,6 +35,7 @@ constexpr size_t kMaxDeleteGames = 20;  // per delete_games: keeps the cloud upl
 
 constexpr uint32_t kRemoteTuneMs = 10UL * 60000;    // tuning from the public site, at most
 constexpr uint32_t kTuneRetryMs = 2000;
+constexpr uint32_t kConfigRetryMs = 2000;
 constexpr uint32_t kAfterGameMs = 15000;  // stray shots right after a game are not sensor noise
 constexpr uint32_t kBackSettleMs = 5000;  // let a returning node's Hello tell why it was gone
 
@@ -1244,6 +1245,10 @@ void App::onAdminCommand(uint32_t client, const char* type, JsonObjectConst cmd,
     nodeLeds(node, static_cast<uint8_t>(1u << zone), kOff, LedColor::Green, kLedTestMs);
   } else if (strcmp(type, "identify") == 0 || strcmp(type, "calibrate") == 0 || strcmp(type, "reboot_node") == 0) {
     if (!validNode(cmd, node)) return reply(client, msg::error("bad_request", "ไม่มีหุ่นหมายเลขนี้"));
+    // They stop the sensors or cover the target lights. A paused game is the time to do it.
+    if (!idle && engine_.state() != GameState::Paused) {
+      return reply(client, msg::error("busy", "กำลังเล่นอยู่ กดพักเกมก่อน"));
+    }
     const proto::CommandOp op = strcmp(type, "identify") == 0    ? proto::CommandOp::Identify
                                 : strcmp(type, "calibrate") == 0 ? proto::CommandOp::Calibrate
                                                                  : proto::CommandOp::Reboot;
@@ -1502,6 +1507,7 @@ void App::onHeartbeat(uint8_t node, const proto::HeartbeatMsg& m, int8_t rssi) {
   if (!wasOnline) ++nodesRev_;
   if (repair != 0) pushDesiredLeds(node, repair);
   reconcileTuning(node, (m.flags & proto::kFlagTuning) != 0, millis());
+  reconcileConfig(node, millis());
   feedHealth(node, millis());
 }
 
@@ -1526,6 +1532,22 @@ void App::reconcileTuning(uint8_t node, bool nodeTuning, uint32_t nowMs) {
   e["node"] = node;
   e["game"] = engine_.isActive();
   incidents_.add(cloud_, e, epochNow(nowMs));
+}
+
+void App::reconcileConfig(uint8_t node, uint32_t nowMs) {
+  uint32_t& since = configWrongSinceMs_[nodeIdToLane(node)];
+  bool wrong = link_.configUnconfirmed(node);
+  for (uint8_t z = 0; z < kZoneCount; ++z) wrong = wrong || registry_.node(node).threshold[z] != nodeThreshold(node, z);
+  if (!wrong || node == otaNode_) {  // an updating node restarts and gets its settings then
+    since = 0;
+    return;
+  }
+  // Settings just sent take a moment to show in the heartbeats.
+  if (since == 0) since = nowMs | 1u;
+  if (static_cast<int32_t>(nowMs - since) < static_cast<int32_t>(kConfigRetryMs)) return;
+  since = nowMs | 1u;
+  Serial.printf("# node %u: settings missing, sending them again\n", node);
+  pushConfig(node);
 }
 
 // ---------------------------------------------------------------- remote diagnosis
@@ -1703,15 +1725,17 @@ void App::onPeaks(uint8_t node, const proto::PeaksMsg& m) {
   toAdmins(msg::crosstalk(crosstalk_, nullptr));
 }
 
-void App::pushConfig(uint8_t node) {
-  proto::ConfigMsg c = {};
+uint16_t App::nodeThreshold(uint8_t node, uint8_t zone) const {
   const NodeTuning& t = settings_.nodes[nodeIdToLane(node)];
   // An unused zone may have no piezo wired: its floating input must not open the
   // arbiter window or win it over a real hit, so it gets the highest threshold the
   // ADC allows. Tuning mode ignores thresholds, so it can still be tested.
-  for (uint8_t z = 0; z < kZoneCount; ++z) {
-    c.threshold[z] = (t.zonesEnabled & (1u << z)) ? t.threshold[z] : kMutedThreshold;
-  }
+  return (t.zonesEnabled & (1u << zone)) ? t.threshold[zone] : kMutedThreshold;
+}
+
+void App::pushConfig(uint8_t node) {
+  proto::ConfigMsg c = {};
+  for (uint8_t z = 0; z < kZoneCount; ++z) c.threshold[z] = nodeThreshold(node, z);
   c.lockoutMs = settings_.hardware.lockoutMs;
   c.arbiterWindowMs = settings_.hardware.arbiterWindowMs;
   c.brightness = node == otaNode_ ? std::min(settings_.hardware.brightness, kOtaBrightness)

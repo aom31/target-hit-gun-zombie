@@ -428,7 +428,14 @@ void GameEngine::onHit(uint8_t laneIndex, uint8_t zone, uint32_t hitMs, uint32_t
     for (uint8_t k = 0; k < kMaxLitAtOnce; ++k) {
       const LitTarget& t = lane.lit[k];
       if (t.zone != static_cast<int8_t>(zone)) continue;
-      const uint32_t rt = static_cast<int32_t>(hitMs - t.litAt) > 0 ? hitMs - t.litAt : 0;
+      if (static_cast<int32_t>(hitMs - t.litAt) < 0) {
+        // Struck while the zone was still dark; only the report came after it lit. A
+        // wrong shot like any other on a dark zone, and the target stays lit.
+        scoreWrong(laneIndex, zone);
+        bump();
+        return;
+      }
+      const uint32_t rt = hitMs - t.litAt;
       scoreHit(laneIndex, zone, rt, false);
       targetDone(laneIndex, k, nowMs, true);
       return;
@@ -755,9 +762,11 @@ void GameEngine::ipscHit(uint8_t l, uint8_t zone, uint32_t hitMs) {
   const uint8_t bit = zoneBit(zone);
   // A target that is already out: extra rounds neither count nor punish.
   if ((lane.litMask & bit) == 0) return;
+  // Struck before the start signal, reported after it.
+  if (static_cast<int32_t>(hitMs - runStartMs_) < 0) return;
 
   const bool second = (lane.tapMask & bit) != 0;
-  const uint32_t at = static_cast<int32_t>(hitMs - runStartMs_) > 0 ? hitMs - runStartMs_ : 0;
+  const uint32_t at = hitMs - runStartMs_;
   if (shotCount_ < kMaxIpscShots) shots_[shotCount_++] = IpscShot{l, zone, static_cast<uint8_t>(second ? 2 : 1), at};
 
   GameEvent ev;

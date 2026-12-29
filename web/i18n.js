@@ -129,6 +129,7 @@
     'สมาชิกที่ชื่อตรงกับที่พิมพ์': 'Members matching what you typed',
     'แตะแล้วใส่ PIN': 'Tap, then enter PIN',
     'แตะเพื่อเลือก': 'Tap to choose',
+    'กำลังเล่นอยู่ กดพักเกมก่อน': 'A game is on: pause it first',
     'หลัก': 'digits',
     'เข้าสู่ระบบ': 'Sign in',
     'ชื่อสมาชิก (ขึ้นในตารางอันดับ)': 'Member name (shown on the ranking)',

@@ -106,6 +106,10 @@ class App : public game::GameListener {
   void onPeaks(uint8_t node, const proto::PeaksMsg& m);
   void tickOta(uint32_t nowMs);
   void pushConfig(uint8_t node);
+  uint16_t nodeThreshold(uint8_t node, uint8_t zone) const;  // what the node should use
+  // A node that missed its settings (radio trouble, or away when they were saved) would
+  // keep the old ones until it restarts: send them again.
+  void reconcileConfig(uint8_t node, uint32_t nowMs);
   void pushDesiredLeds(uint8_t node, uint8_t zoneMask);
   void nodeLeds(uint8_t node, uint8_t zoneMask, const LedSteady& steady, LedColor flash = LedColor::Off,
                 uint16_t flashMs = 0);
@@ -171,6 +175,7 @@ class App : public game::GameListener {
   uint32_t lastOrderSweepMs_ = 0;
   uint8_t tuningMask_ = 0;  // bit n = node n in live tuning mode
   std::array<uint32_t, kLaneCount> tuneWrongSinceMs_{};  // 0 = the node agrees with tuningMask_
+  std::array<uint32_t, kLaneCount> configWrongSinceMs_{};  // 0 = the node has its settings
   uint8_t tuneReported_ = 0;       // bit n = this episode is in the incident log
   uint32_t remoteTuneOffAtMs_ = 0; // tuning started from the public site ends by itself; 0 = none
   diag::SensorHealth health_;

@@ -1068,9 +1068,13 @@
             nodes: [1, 2].map((id) => ({ id, online: online[id - 1], build: 105, updating: false, percent: 0 })) });
         case 'ota_install': return toast('(จำลอง) ไม่มีอะไรต้องติดตั้ง');
         case 'led_test': return toast(`(จำลอง) ไฟโซน ${cmd.zone + 1} ของหุ่น ${cmd.node} ติดสีเขียว 2 วินาที`);
-        case 'identify': return ok('identify', `(จำลอง) หุ่น ${cmd.node} กระพริบไฟ`);
-        case 'calibrate': return ok('calibrate', `(จำลอง) หุ่น ${cmd.node} calibrate แล้ว`);
-        case 'reboot_node': return ok('reboot_node', `(จำลอง) รีสตาร์ทหุ่น ${cmd.node}`);
+        case 'identify':
+        case 'calibrate':
+        case 'reboot_node':
+          if (['countdown', 'running'].includes(g.state)) return error('busy', 'กำลังเล่นอยู่ กดพักเกมก่อน');
+          if (cmd.t === 'calibrate') return ok('calibrate', `(จำลอง) หุ่น ${cmd.node} calibrate แล้ว`);
+          if (cmd.t === 'reboot_node') return ok('reboot_node', `(จำลอง) รีสตาร์ทหุ่น ${cmd.node}`);
+          return ok('identify', `(จำลอง) หุ่น ${cmd.node} กระพริบไฟ`);
         case 'tune':
           tuning[cmd.node - 1] = Boolean(cmd.on);
           emit(nodesDetail());
